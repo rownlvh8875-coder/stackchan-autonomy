@@ -31,6 +31,7 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 [추가 주파수 집계 준비](validation/2026-11-24-k151-speaker-live.md#2026-11-29-es7210-실패-쌍의-추가-주파수-집계-준비) ·
 [추가 21개 집계 실물 결과](validation/2026-11-24-k151-speaker-live.md#2026-11-29-es7210-추가-21개-주파수-집계-실물-결과) ·
 [광대역 성분과 MIC3 이득 오프라인 대조](validation/2026-11-29-k151-aec-gain-offline.ko.md) ·
+[MIC3 24dB 진단 이미지와 복구 검토](validation/2026-11-29-k151-aec-gain-offline.ko.md#mic3-24db-진단-이미지) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
 
