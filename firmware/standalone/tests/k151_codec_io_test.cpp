@@ -187,6 +187,7 @@ bool switch_off_seen_with_codec_clock = false;
 std::array<std::array<uint8_t, 2>, 16> amp_registers{};
 unsigned aec_amp_volume_calls = 0;
 std::array<uint8_t, 256> aec_adc_registers{};
+bool aec_adc_enabled = false;
 bool ctrl_open(const audio_codec_ctrl_if_t* h) {assert(h==&controls[0] || h==&controls[1]);return true;}
 int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,bool write) {
   assert(h==&controls[0] || h==&controls[1]);const bool out=h==&controls[0];
@@ -211,6 +212,11 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
     auto& stored = aec_adc_registers.at(reg);
     if (!write) {
       bytes[0] = stored;
+    } else if (reg == 0x02 && mode.starts_with("aec_prepare_adc_1x_")) {
+      assert(stored == 0xc1 && bytes[0] == 0x81);
+      assert(!aec_adc_enabled && rx.enabled && !tx.enabled && !speaker_unmuted);
+      if (mode == "aec_prepare_adc_1x_write_error") return ESP_CODEC_DEV_DRV_ERR;
+      if (mode != "aec_prepare_adc_1x_lost_write") stored = bytes[0];
     } else if (reg == 0x45 && bytes[0] != stored) {
       assert(rx.enabled && !tx.enabled && !speaker_unmuted);
       if (mode == "aec_prepare_gain_write_error") return ESP_CODEC_DEV_DRV_ERR;
@@ -913,14 +919,19 @@ extern "C" const audio_codec_if_t* es7210_codec_new(es7210_codec_cfg_t* cfg) {
   if (aec_prepare_probe()) {
     assert(cfg->mic_selected == ES7210_SEL_MIC3 && cfg->mclk_div == 512);
     aec_adc_registers[0x02] = 0xc1;
-    aec_adc_registers[0x07] = 0x20;
+    aec_adc_registers[0x07] = mode == "aec_prepare_adc_1x_wrong_osr" ? 0x21 : 0x20;
+    aec_adc_registers[0x08] = mode == "aec_prepare_adc_1x_wrong_mode" ? 0x01 : 0x00;
     codecs[1].set_fs = [](const audio_codec_if_t*, esp_codec_dev_sample_info_t* fs) -> int {
       assert(fs->sample_rate == 24'000 && fs->bits_per_sample == 16 && fs->channel == 4);
       aec_adc_registers[0x11] = 0x60;
       return ESP_CODEC_DEV_OK;
     };
     codecs[1].enable = [](const audio_codec_if_t*, bool enable) -> int {
-      if (enable) aec_adc_registers[0x45] = 0x10;
+      aec_adc_enabled = enable;
+      if (enable) {
+        aec_adc_registers[0x45] = 0x10;
+        if (mode == "aec_prepare_adc_1x_reverted_on_enable") aec_adc_registers[0x02] = 0xc1;
+      }
       return ESP_CODEC_DEV_OK;
     };
     codecs[1].set_mic_channel_gain = [](const audio_codec_if_t*, uint16_t mask, float db) -> int {

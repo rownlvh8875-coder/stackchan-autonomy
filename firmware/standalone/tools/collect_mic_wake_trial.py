@@ -300,6 +300,9 @@ AEC_PREPARATION_STAGES = {
 AEC_REFERENCE_STAGES = {
     "es7210_admission",
     "es7210_format",
+    "es7210_adc_1x_precheck",
+    "es7210_adc_1x_write",
+    "es7210_adc_1x_readback",
     "es7210_enable",
     "es7210_format_readback",
     "es7210_slot_readback",
@@ -1441,6 +1444,7 @@ def _aec_levels_passed(
     require_residual_spectrum=False,
     require_reference_gain_24db=False,
     require_phase_continuity=False,
+    require_adc_clock_1x=False,
 ):
     evidence = report.get("reference_observations", {})
     return (
@@ -1454,6 +1458,7 @@ def _aec_levels_passed(
         and (not require_residual_spectrum or "residual_spectrum" in evidence)
         and (not require_reference_gain_24db or evidence.get("reference_gain_reg45") == 0x18)
         and (not require_phase_continuity or "phase_continuity" in evidence)
+        and (not require_adc_clock_1x or evidence.get("adc_clock") == [0x81, 0x20])
     )
 
 
@@ -1474,6 +1479,7 @@ def main():
     parser.add_argument("--require-residual-spectrum", action="store_true")
     parser.add_argument("--require-reference-gain-24db", action="store_true")
     parser.add_argument("--require-phase-continuity", action="store_true")
+    parser.add_argument("--require-adc-clock-1x", action="store_true")
     args = parser.parse_args()
     if not args.speaker and args.speaker_protocol != SPEAKER_PROTOCOL:
         parser.error("--speaker-protocol requires --speaker")
@@ -1487,6 +1493,8 @@ def main():
         parser.error("--require-reference-gain-24db requires --aec-levels")
     if args.require_phase_continuity and not args.aec_levels:
         parser.error("--require-phase-continuity requires --aec-levels")
+    if args.require_adc_clock_1x and not args.aec_levels:
+        parser.error("--require-adc-clock-1x requires --aec-levels")
     try:
         port_name, digest = verified_port(
             args.review_dir,
@@ -1579,6 +1587,7 @@ def main():
                 require_residual_spectrum=args.require_residual_spectrum,
                 require_reference_gain_24db=args.require_reference_gain_24db,
                 require_phase_continuity=args.require_phase_continuity,
+                require_adc_clock_1x=args.require_adc_clock_1x,
             )
         )
     expected = (

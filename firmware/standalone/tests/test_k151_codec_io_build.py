@@ -77,6 +77,7 @@ def _build_port(
     speaker_probe=False,
     aec_probe=False,
     aec_gain=False,
+    aec_adc_1x=False,
     conversation=False,
 ):
     sources = [
@@ -115,6 +116,8 @@ def _build_port(
         sources += [app / "k151_aec_dma.cpp"]
     if aec_gain:
         command += ["-DSTACKCHAN_K151_AEC_REFERENCE_GAIN_24DB=1"]
+    if aec_adc_1x:
+        command += ["-DSTACKCHAN_K151_AEC_REFERENCE_ADC_1X=1"]
     if conversation:
         command += ["-DSTACKCHAN_K151_CONVERSATION_IMAGE=1"]
     for directory in [
@@ -181,6 +184,45 @@ def aec_gain_binary(tmp_path_factory):
         pytest.skip("C++20 compiler required")
     binary = tmp_path_factory.mktemp("aec-gain-probe") / "aec-gain-probe"
     return _build_port(compiler, binary, BASE / "esp_app/main", aec_probe=True, aec_gain=True)
+
+
+@pytest.fixture(scope="module")
+def aec_adc_1x_binary(tmp_path_factory):
+    compiler = shutil.which("g++")
+    if not compiler:
+        pytest.skip("C++20 compiler required")
+    binary = tmp_path_factory.mktemp("aec-adc-1x-probe") / "aec-adc-1x-probe"
+    return _build_port(compiler, binary, BASE / "esp_app/main", aec_probe=True, aec_adc_1x=True)
+
+
+@pytest.mark.parametrize(
+    ("case", "stage", "clock"),
+    [
+        ("verified", None, [0x81, 0x20]),
+        ("wrong_mode", "es7210_adc_1x_precheck", None),
+        ("wrong_osr", "es7210_adc_1x_precheck", None),
+        ("write_error", "es7210_adc_1x_write", None),
+        ("lost_write", "es7210_adc_1x_readback", None),
+        ("reverted_on_enable", "es7210_adc_1x_readback", [0xC1, 0x20]),
+    ],
+)
+def test_aec_adc_clock_comparison_checks_before_playback(aec_adc_1x_binary, case, stage, clock):
+    process = subprocess.run(
+        [str(aec_adc_1x_binary), f"aec_prepare_adc_1x_{case}"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert process.returncode == 0, process.stderr
+    cue, observations, _, _, _, _, result = map(json.loads, process.stdout.splitlines())
+    assert cue["mic_trial"] == "SPEAKER_STOP_ARMED"
+    assert observations["adc_clock"] == clock
+    assert result["pcm_blocks"] == 0 and result["operating_admission"] is False
+    assert result["failure_stage"] == stage
+    if stage is None:
+        assert result["reference_failure"] == "baseline_timeout"
+    else:
+        assert result["result"] == "reference_setup_failed"
 
 
 @pytest.mark.parametrize("case", ["gain_readback", "gain_write_error", "gain_mismatch"])

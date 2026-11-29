@@ -515,10 +515,31 @@ bool K151CodecPort::start_aec_reference() {
   fs.sample_rate = K151AecStopProbe::kSampleRate;
   aec_setup_stage_ = "es7210_format";
   if (in_codec_->set_fs(in_codec_, &fs) != ESP_CODEC_DEV_OK || !input_allowed()) return false;
+  const auto* control = in_control_.interface();
+#ifdef STACKCHAN_K151_AEC_REFERENCE_ADC_1X
+  // Compare only the ADC multiplier with the pinned SDK's 12.288 MHz/24 kHz
+  // clock coefficient. ESP32-S3 still supplies MCLK, BCLK and LRCK.
+  constexpr std::array<uint8_t, 2> clock_1x{0x81, 0x20};
+  const auto read_register = [&](int reg, uint8_t& value) {
+    return input_allowed() &&
+        control->read_reg(control, reg, 1, &value, 1) == ESP_CODEC_DEV_OK && input_allowed();
+  };
+  uint8_t mode{}, adc{}, osr{};
+  aec_setup_stage_ = "es7210_adc_1x_precheck";
+  if (!read_register(0x08, mode) || (mode & 0x03) != 0 ||
+      !read_register(0x02, adc) || adc != 0xc1 ||
+      !read_register(0x07, osr) || osr != clock_1x[1])
+    return false;
+  aec_setup_stage_ = "es7210_adc_1x_write";
+  auto multiplier = clock_1x[0];
+  if (control->write_reg(control, 0x02, 1, &multiplier, 1) != ESP_CODEC_DEV_OK ||
+      !input_allowed()) return false;
+  aec_setup_stage_ = "es7210_adc_1x_readback";
+  if (!read_register(0x02, adc) || adc != clock_1x[0]) return false;
+#endif
   aec_setup_stage_ = "es7210_enable";
   if (in_codec_->enable(in_codec_, true) != ESP_CODEC_DEV_OK || !input_allowed())
     return false;
-  const auto* control = in_control_.interface();
   // The pinned driver selects ordinary I²S for MIC3 alone. Keep its analog
   // selection and explicitly request its four-slot serial format instead.
   uint8_t tdm = 0x02, observed{};
@@ -556,6 +577,12 @@ bool K151CodecPort::start_aec_reference() {
       input_allowed() &&
       in_ctrl_->read_reg(in_ctrl_, 0x07, 1, &clock[1], 1) == ESP_CODEC_DEV_OK)
     aec_clock_registers_ = clock;
+#ifdef STACKCHAN_K151_AEC_REFERENCE_ADC_1X
+  // Verify that enabling the ADC did not restore the SDK's default clock.
+  aec_setup_stage_ = "es7210_adc_1x_readback";
+  if (aec_clock_registers_ != clock_1x) return false;
+  aec_setup_stage_ = "es7210_dma_start";
+#endif
   return input_allowed() && in_control_.healthy() && begin_k151_aec_dma();
 }
 

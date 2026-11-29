@@ -135,6 +135,7 @@ def test_aec_reference_stop_has_its_own_project_and_authorization(model_fixture)
     phase = amp + b'"aec_phase_continuity"\0"phase_continuity"\0'
     result = inspect_image(image(phase, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
     assert result["reference_phase_continuity"] is True
+    assert "reference_adc_clock_1x" not in result
     with pytest.raises(ValueError, match="Incomplete AEC phase continuity"):
         inspect_image(
             image(amp + b'"aec_phase_continuity"\0', project=project),
@@ -142,7 +143,21 @@ def test_aec_reference_stop_has_its_own_project_and_authorization(model_fixture)
             SLOT_CSV,
             aec_stop=True,
         )
-    gain = extended + b'"reference_gain_reg45"\0es7210_gain_readback\0'
+    clock_markers = b"es7210_adc_1x_precheck\0es7210_adc_1x_write\0es7210_adc_1x_readback\0"
+    result = inspect_image(
+        image(phase + clock_markers, project=project), ELF_SHA, SLOT_CSV, aec_stop=True
+    )
+    assert result["reference_adc_clock_1x"] is True
+    gain_markers = b'"reference_gain_reg45"\0es7210_gain_readback\0'
+    for markers_with_wrong_clock in (
+        phase + b"es7210_adc_1x_write\0",
+        phase + clock_markers + gain_markers,
+    ):
+        with pytest.raises(ValueError, match="Incompatible AEC ADC clock comparison"):
+            inspect_image(
+                image(markers_with_wrong_clock, project=project), ELF_SHA, SLOT_CSV, aec_stop=True
+            )
+    gain = extended + gain_markers
     result = inspect_image(image(gain, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
     assert result["reference_gain_db"] == 24
     assert result["install_authorized"] is False

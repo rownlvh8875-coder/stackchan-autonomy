@@ -72,6 +72,17 @@ def inspect_image(
         phase_marker = b'"aec_phase_continuity"' in app
         if phase_marker != (b'"phase_continuity"' in app):
             raise ValueError("Incomplete AEC phase continuity marker")
+        adc_1x_markers = tuple(
+            marker in app
+            for marker in (
+                b"es7210_adc_1x_precheck\0",
+                b"es7210_adc_1x_write\0",
+                b"es7210_adc_1x_readback\0",
+            )
+        )
+        adc_1x = all(adc_1x_markers)
+        if any(adc_1x_markers) != adc_1x or (adc_1x and gain_marker):
+            raise ValueError("Incompatible AEC ADC clock comparison markers")
         return {
             **envelope,
             **validate_slot(partition_csv, SLOT_OFFSET, envelope["erase_span_bytes"]),
@@ -98,6 +109,7 @@ def inspect_image(
             **({"reference_gain_db": 24} if gain_marker else {}),
             **({"reference_amp_format_readback": True} if amp_marker else {}),
             **({"reference_phase_continuity": True} if phase_marker else {}),
+            **({"reference_adc_clock_1x": True} if adc_1x else {}),
             "microphone_enabled": False,
             "raw_pcm_exported": False,
             "cloud_enabled": False,

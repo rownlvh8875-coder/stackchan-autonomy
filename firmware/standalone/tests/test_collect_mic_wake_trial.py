@@ -1035,6 +1035,9 @@ AUTO_STOP_REPORT = {
         ("preparation_failed", "es7210_create", False),
         ("reference_setup_failed", "es7210_slot_readback", True),
         ("reference_setup_failed", "es7210_gain_readback", True),
+        ("reference_setup_failed", "es7210_adc_1x_precheck", True),
+        ("reference_setup_failed", "es7210_adc_1x_write", True),
+        ("reference_setup_failed", "es7210_adc_1x_readback", True),
         ("cleanup_failed", "i2s_rx_callback", False),
     ],
 )
@@ -1214,6 +1217,8 @@ def test_aec_levels_report_keeps_counts_without_accepting_pcm(receiver, aec_leve
         "missing_residual",
         "gain_readback",
         "missing_gain",
+        "adc_clock_1x",
+        "stale_adc_clock",
     ],
 )
 def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
@@ -1249,7 +1254,7 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
     expected = aec_levels_report
     if mode not in {"legacy", "missing_evidence"}:
         evidence = {
-            "adc_clock": [193, 32],
+            "adc_clock": [0x81, 0x20] if mode == "adc_clock_1x" else [0xC1, 0x20],
             "spectrum": None,
             "stop_source": None,
             "coherence_failures": None,
@@ -1294,11 +1299,19 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
                 if mode in {"gain_readback", "missing_gain"}
                 else []
             ),
+            *(["--require-adc-clock-1x"] if mode in {"adc_clock_1x", "stale_adc_clock"} else []),
         ],
     )
     assert receiver.main() == (
         1
-        if mode in {"missing_evidence", "missing_spectrum", "missing_residual", "missing_gain"}
+        if mode
+        in {
+            "missing_evidence",
+            "missing_spectrum",
+            "missing_residual",
+            "missing_gain",
+            "stale_adc_clock",
+        }
         else 0
     )
     assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
