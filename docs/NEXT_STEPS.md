@@ -45,8 +45,10 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 대조했다. 실물에서 `0x81/0x20` 읽기, 위상 일관성 99.93%와
 연속 정합 2,415ms를 확인해 10ms 기준을 충족했다. 순정 OTA1의
 독립 해시와 재부팅 후 COM3 정상 상태를 확인했다.
-같은 이미지로 안내에 맞춰 앞면을 한 번 터치하는 STOP 시험과
-순정 복구를 오프라인에서 준비했다.
+같은 이미지로 앞면 STOP을 한 번 시험해 STOP 표본과 앰프 대기를
+확인했다. STOP 뒤 지속 저에너지 조건을 확인하지 못해
+`reference_quiet_unverified`가 기록됐고 중단 시점은 미확정이다.
+순정 OTA1을 복구하고 독립 해시, 재부팅 뒤 COM3 상태를 확인했다.
 이 진단은 통합 대화의 전원·리셋 근거를 별도로
 대체할 수 없다. 운영 경로의 오프라인 검증에는 공개 HOLD 빌드와
 모의 입력을 사용한다. Windows에서 재부팅 부팅 정책, 음성·STOP,
@@ -69,6 +71,7 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 [위상 집계 실물 진단과 순정 복구](validation/2026-11-29-k151-aec-gain-offline.ko.md#위상-집계-실물-진단과-순정-복구) ·
 [ES7210 내부 ADC 배수 대조](validation/2026-11-29-k151-aec-gain-offline.ko.md#es7210-내부-adc-배수-대조) ·
 [ADC ×1 실물 결과와 순정 복구](validation/2026-11-29-k151-aec-gain-offline.ko.md#adc-1-실물-결과와-순정-복구) ·
+[ADC ×1 앞면 STOP 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#adc-1-앞면-stop-실물-결과와-순정-복구) ·
 [위상 진단과 부팅·복구 재검증](K151_NATIVE_INSTALL_PREP.ko.md#위상-진단과-부팅복구-재검증) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
