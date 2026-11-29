@@ -52,6 +52,11 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 후속 `77d6b9d` 진단은 STOP이 들어 있는 DMA 블록 다음의
 DC·1kHz 에너지와 저에너지 지속 길이를 집계한다. 오프라인 대조,
 ESP32-S3 이미지와 순정 OTA1 복구 범위를 검증했다.
+2026-11-30 앞면 STOP 1회에서 후속 DMA 구간 120ms의
+에너지는 DC 95.63%, 1kHz 투영 2.95%였다. 기존 기준을 만족한
+마지막 톤은 그 구간의 첫 2ms 안에 있었다. 지속 저에너지
+판정은 미충족이고 소리 중단 시점은 미확정이다. 시험 뒤
+순정 OTA1 해시와 재부팅 이후 COM3 상태를 확인했다.
 이 진단은 통합 대화의 전원·리셋 근거를 별도로
 대체할 수 없다. 운영 경로의 오프라인 검증에는 공개 HOLD 빌드와
 모의 입력을 사용한다. Windows에서 재부팅 부팅 정책, 음성·STOP,
@@ -76,6 +81,7 @@ ESP32-S3 이미지와 순정 OTA1 복구 범위를 검증했다.
 [ADC ×1 실물 결과와 순정 복구](validation/2026-11-29-k151-aec-gain-offline.ko.md#adc-1-실물-결과와-순정-복구) ·
 [ADC ×1 앞면 STOP 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#adc-1-앞면-stop-실물-결과와-순정-복구) ·
 [STOP 이후 신호 집계 진단](validation/2026-11-29-k151-aec-gain-offline.ko.md#stop-이후-신호-집계-진단) ·
+[STOP 이후 신호 실물 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#2026-11-30-stop-이후-신호-실물-결과) ·
 [위상 진단과 부팅·복구 재검증](K151_NATIVE_INSTALL_PREP.ko.md#위상-진단과-부팅복구-재검증) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)

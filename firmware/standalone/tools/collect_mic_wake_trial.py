@@ -492,7 +492,8 @@ def validate_aec_failure_spectrum(summary, spectrum, failures, *, complete):
 def validate_aec_post_stop_levels(record, post):
     if (
         not isinstance(post, dict)
-        or set(post) != {
+        or set(post)
+        != {
             "windows",
             "quiet_limit",
             "quiet_windows",

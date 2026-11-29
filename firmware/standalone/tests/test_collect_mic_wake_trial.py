@@ -1432,8 +1432,16 @@ def test_aec_phase_continuity_record(receiver, aec_levels_report, case):
 @pytest.mark.parametrize(
     "case",
     [
-        "dc", "tone", "duplicate", "energy_overflow", "impossible_run", "wrong_limit",
-        "no_stop", "bool", "early", "embedded",
+        "dc",
+        "tone",
+        "duplicate",
+        "energy_overflow",
+        "impossible_run",
+        "wrong_limit",
+        "no_stop",
+        "bool",
+        "early",
+        "embedded",
     ],
 )
 def test_aec_post_stop_levels_record(receiver, aec_levels_report, case):
