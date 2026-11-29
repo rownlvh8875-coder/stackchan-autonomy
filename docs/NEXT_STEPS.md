@@ -28,6 +28,11 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 기대한 24kHz·16비트·Philips I²S·64fs 설정과 일치했다. 최장 정합은
 5ms였고 10ms 기준에 미달했다. 순정 OTA1 전체를 복구한 뒤 독립
 해시와 재부팅 후 COM3 상태를 확인했다.
+후속 오프라인 대조에서 완전한 10ms 송신 무음 블록은 적어도
+9개의 에너지 미달 구간을 만들었다. 실물은 에너지 미달 23개와
+에너지를 유지한 정합 실패 2,079개를 보였다. 1kHz 위상이 일정한
+합성과 2ms마다 위상이 바뀌는 합성은 기존 집계가 서로 같았고
+별도 10ms 위상 집계에서 구분됐다.
 이 진단은 통합 대화의 전원·리셋 근거를 별도로
 대체할 수 없다. 운영 경로의 오프라인 검증에는 공개 HOLD 빌드와
 모의 입력을 사용한다. Windows에서 재부팅 부팅 정책, 음성·STOP,
@@ -45,6 +50,7 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 [집중도 진단 1회 검토 묶음](validation/2026-11-29-k151-aec-gain-offline.ko.md#실물-1회-검토-묶음) ·
 [집중도 진단 실물 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#단일-표본-집중도-실물-결과) ·
 [AW88298 형식 진단과 실물 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#aw88298-형식-읽기-실물-결과) ·
+[송신 블록 무음과 1kHz 위상 대조](validation/2026-11-29-k151-aec-gain-offline.ko.md#송신-블록-무음과-1khz-위상의-오프라인-대조) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
 
@@ -78,6 +84,13 @@ APT 오류는 `Could not wait for server fd - select (11: Resource temporarily u
 549개 통과, 11개 건너뜀으로 끝났다.
 [push Ubuntu 실패 로그](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46243989755/job/141286884810) ·
 [PR Windows 실패 로그](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46243993953/job/141286897742)
+
+`16aa65c`의 PR·push는 Ubuntu·Windows Python 3.11·3.12
+여덟 조합이 모두 통과했다. PR의 Linux Assist 복구와 ESP32-S3
+빌드도 성공했다. push의 Assist는 워크플로 조건에 따라 건너뛰었다.
+[PR CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46245056002) ·
+[push CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46245051372) ·
+[ESP32-S3 빌드](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46245056007)
 
 ## 2026-11-29 Windows 3.11 Mock CLI 시간 초과
 
