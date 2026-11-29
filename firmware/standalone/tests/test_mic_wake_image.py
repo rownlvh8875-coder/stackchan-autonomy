@@ -121,9 +121,13 @@ def test_aec_reference_stop_has_its_own_project_and_authorization(model_fixture)
     assert manifest["reference_failure_spectrum"] is True
     assert "reference_residual_spectrum" not in manifest
     assert "reference_gain_db" not in manifest
+    assert "reference_sample_concentration" not in manifest
     extended = markers + b'"aec_residual_spectrum"\0"residual_spectrum"\0'
     result = inspect_image(image(extended, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
     assert result["reference_residual_spectrum"] is True
+    concentration = extended + b'"dominant_sample_windows"\0'
+    result = inspect_image(image(concentration, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
+    assert result["reference_sample_concentration"] is True
     gain = extended + b'"reference_gain_reg45"\0es7210_gain_readback\0'
     result = inspect_image(image(gain, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
     assert result["reference_gain_db"] == 24

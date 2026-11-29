@@ -32,6 +32,7 @@ class K151AecStopProbe final {
   struct CoherenceFailures {
     uint32_t windows = 0;
     uint32_t centered_pass_windows = 0;
+    uint32_t dominant_sample_windows = 0;
     uint64_t total_energy = 0;
     uint64_t dc_energy = 0;
     uint64_t residual_energy = 0;
@@ -133,6 +134,7 @@ class K151AecStopProbe final {
   bool observe_window(uint32_t first, std::span<const int16_t> window) {
     uint64_t energy = 0;
     int64_t sine = 0, cosine = 0, sum = 0;
+    int64_t low = std::numeric_limits<int16_t>::max(), high = std::numeric_limits<int16_t>::min();
     for (uint32_t i = 0; i < kWindowFrames; ++i) {
       const int64_t sample = window[i * kSlots + kReferenceSlot];
       if (sample == std::numeric_limits<int16_t>::min() ||
@@ -142,6 +144,8 @@ class K151AecStopProbe final {
       sine += sample * kSine[i];
       cosine += sample * kSine[(i + kWindowFrames / 4) % kWindowFrames];
       sum += sample;
+      low = std::min(low, sample);
+      high = std::max(high, sample);
     }
     if (phase_ == Phase::baseline) {
       levels_.baseline_energy_max = std::max(levels_.baseline_energy_max, energy);
@@ -175,6 +179,12 @@ class K151AecStopProbe final {
         ++failures.windows;
         failures.centered_pass_windows += ac_scaled >= kWindowFrames * tone_floor &&
                                           projection >= ac_scaled * 1024;
+        // The sample furthest from the mean is an endpoint. Scale both
+        // energies by the square of the window length to keep this exact.
+        const auto peak = std::max(high * kWindowFrames - sum, sum - low * kWindowFrames);
+        const auto peak_energy_scaled = static_cast<uint64_t>(peak * peak);
+        failures.dominant_sample_windows += ac_scaled != 0 &&
+                                            2 * peak_energy_scaled >= kWindowFrames * ac_scaled;
         failures.total_energy += energy;
         failures.dc_energy += dc_energy;
         failures.residual_energy += ac_energy - std::min(ac_energy, tone_energy);

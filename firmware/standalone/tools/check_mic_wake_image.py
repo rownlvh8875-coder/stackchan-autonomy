@@ -82,6 +82,11 @@ def inspect_image(
             "reference_level_statistics": True,
             "reference_observations": True,
             "reference_coherence_failures": True,
+            **(
+                {"reference_sample_concentration": True}
+                if b'"dominant_sample_windows"' in app
+                else {}
+            ),
             "reference_failure_spectrum": True,
             **({"reference_residual_spectrum": True} if residual_marker else {}),
             **({"reference_gain_db": 24} if gain_marker else {}),

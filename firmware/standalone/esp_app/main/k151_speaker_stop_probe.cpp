@@ -115,9 +115,11 @@ void print_aec_observations(const Report& report) {
   const auto& failures = report.reference_levels.coherence_failures;
   if (failures.windows)
     std::snprintf(failed, sizeof(failed),
-                  "{\"windows\":%u,\"centered_pass_windows\":%u,\"total_energy\":%llu,"
+                  "{\"windows\":%u,\"centered_pass_windows\":%u,\"dominant_sample_windows\":%u,"
+                  "\"total_energy\":%llu,"
                   "\"dc_energy\":%llu,\"residual_energy\":%llu}",
                   unsigned(failures.windows), unsigned(failures.centered_pass_windows),
+                  unsigned(failures.dominant_sample_windows),
                   static_cast<unsigned long long>(failures.total_energy),
                   static_cast<unsigned long long>(failures.dc_energy),
                   static_cast<unsigned long long>(failures.residual_energy));

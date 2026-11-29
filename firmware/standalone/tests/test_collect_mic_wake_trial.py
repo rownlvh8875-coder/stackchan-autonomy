@@ -1363,6 +1363,10 @@ def test_aec_observation_record_is_bounded_and_bound_to_result(receiver, aec_lev
         "low_count",
         "high_count",
         "centered_count",
+        "valid_concentration",
+        "too_many_dominant_samples",
+        "boolean_dominant_samples",
+        "dc_only_dominant_samples",
         "overlapping_energy",
         "below_floor",
         "above_peak",
@@ -1391,6 +1395,14 @@ def test_aec_coherence_failures_bind_energy_to_the_same_windows(receiver, aec_le
         "low_count": {"windows": 1944},
         "high_count": {"windows": 1969},
         "centered_count": {"centered_pass_windows": 1946},
+        "valid_concentration": {"dominant_sample_windows": 1200},
+        "too_many_dominant_samples": {"dominant_sample_windows": 1946},
+        "boolean_dominant_samples": {"dominant_sample_windows": True},
+        "dc_only_dominant_samples": {
+            "dc_energy": 90_000_000,
+            "residual_energy": 0,
+            "dominant_sample_windows": 1,
+        },
         "overlapping_energy": {"dc_energy": 65_000_000},
         "below_floor": {"total_energy": 64 * 1945 - 1, "dc_energy": 0, "residual_energy": 0},
         "above_peak": {"total_energy": 69651 * 1945 + 1},
@@ -1407,7 +1419,7 @@ def test_aec_coherence_failures_bind_energy_to_the_same_windows(receiver, aec_le
     wire = {"aec_observations": protocol} | evidence
     port = FakeSerial([challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, wire, report, HOLD])
     options = {"speaker": True, "speaker_protocol": protocol}
-    if case == "valid":
+    if case in {"valid", "valid_concentration"}:
         assert receiver.receive_once(port, lambda: None, **options) == (
             report | {"reference_observations": evidence}
         )
@@ -1447,11 +1459,13 @@ def test_largest_aec_observation_record_stays_within_the_serial_limit(receiver, 
         "coherence_failures": {
             "windows": 2970,
             "centered_pass_windows": 2970,
+            "dominant_sample_windows": 2970,
             "total_energy": total,
             "dc_energy": total // 4,
             "residual_energy": total // 4,
         },
     }
+    evidence["reference_gain_reg45"] = 0x18
     line = (
         json.dumps(
             {"aec_observations": receiver.AEC_STOP_PROTOCOL} | evidence, separators=(",", ":")

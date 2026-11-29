@@ -15,7 +15,7 @@ namespace {
 using Probe = K151AecStopProbe;
 constexpr auto tone = k151_probe_tone<Probe::kFramesPerBlock * 3>();
 enum class Signal { quiet, tone, weak_tone, mic_only, clipped, wrong_frequency,
-                    biased_tone, biased_weak_tone, dc };
+                    biased_tone, biased_weak_tone, dc, single_pulse, two_equal_pulses };
 
 bool feed(Probe& probe, uint32_t first, Signal signal, size_t tone_frames = Probe::kFramesPerBlock) {
   std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots> dma{};
@@ -30,6 +30,9 @@ bool feed(Probe& probe, uint32_t first, Signal signal, size_t tone_frames = Prob
     if (signal == Signal::biased_tone) reference = value - 600;
     if (signal == Signal::biased_weak_tone) reference = value / 64 + 600;
     if (signal == Signal::dc) reference = 32766;
+    if (signal == Signal::single_pulse) reference = frame % 24 ? 31000 : -31000;
+    if (signal == Signal::two_equal_pulses)
+      reference = frame % 24 == 0 ? 15000 : frame % 24 == 12 ? -15000 : 0;
     if (signal == Signal::clipped) reference = 32767;
     dma[frame * Probe::kSlots + 2] = value;
   }
@@ -214,6 +217,7 @@ int main() {
     assert(levels.energy_pass_windows == 10 && levels.coherent_windows == 0);
     assert(failures.windows == 10 && failures.total_energy == 10 * levels.playback_energy_max);
     assert(failures.centered_pass_windows == (signal == Signal::biased_tone ? 10u : 0u));
+    assert(failures.dominant_sample_windows == 0);
     assert(failures.dc_energy + failures.residual_energy <= failures.total_energy);
     if (signal == Signal::wrong_frequency) {
       assert(failures.dc_energy == 0 && failures.residual_energy == failures.total_energy);
@@ -223,6 +227,17 @@ int main() {
       assert(failures.dc_energy == 10u * 24 * 600 * 600);
     }
     assert(!probe.mark_stop(960) && probe.fault() == Probe::Fault::tone_missing);
+  }
+
+  for (auto signal : {Signal::single_pulse, Signal::two_equal_pulses}) {
+    Probe probe;
+    establish_baseline(probe);
+    assert(feed(probe, 720, signal));
+    const auto& levels = probe.reference_levels();
+    assert(levels.longest_tone_run == 0);
+    assert(levels.coherence_failures.windows == 10);
+    // Two equal, opposite samples each account for exactly half the AC energy.
+    assert(levels.coherence_failures.dominant_sample_windows == 10);
   }
 
   Probe good;

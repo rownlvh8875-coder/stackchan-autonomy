@@ -423,7 +423,7 @@ def validate_aec_coherence_failures(record, summary):
         return
     if (
         not isinstance(summary, dict)
-        or set(summary)
+        or set(summary) - {"dominant_sample_windows"}
         != {"windows", "centered_pass_windows", "total_energy", "dc_energy", "residual_energy"}
         or any(type(value) is not int for value in summary.values())
         or not record["pcm_blocks"]
@@ -434,9 +434,12 @@ def validate_aec_coherence_failures(record, summary):
     total = summary["total_energy"]
     dc = summary["dc_energy"]
     residual = summary["residual_energy"]
+    dominant = summary.get("dominant_sample_windows", 0)
     if (
         not max(1, least) <= windows <= most
         or not 0 <= summary["centered_pass_windows"] <= windows
+        or not 0 <= dominant <= windows
+        or (dominant and total == dc)
         or not windows * floor <= total <= windows * peak
         or not 0 <= dc <= total
         or not 0 <= residual <= total - dc
