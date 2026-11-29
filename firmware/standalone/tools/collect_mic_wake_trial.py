@@ -39,6 +39,7 @@ AEC_STOP_MODE = "AEC_REFERENCE_SCREEN_STOP"
 AEC_STOP_OK = "reference_cutoff_bracketed"
 AEC_PLAYBACK_WINDOWS_MAX = 2970
 AEC_WINDOW_ENERGY_MAX = 24 * 32768**2
+AEC_RESIDUAL_BIN_COUNT = 21
 AEC_LEVELS_SCOPE = "ONE_AEC_REFERENCE_LEVELS_AND_OTA1_RESTORE"
 AEC_LEVELS_MODE = "AEC_REFERENCE_LEVELS_NO_TOUCH"
 AEC_LEVELS_KIND = "REVIEW_ONLY_AEC_REFERENCE_LEVELS_V1"
@@ -484,6 +485,7 @@ def validate_aec_observations(record):
     if not isinstance(evidence, dict) or set(evidence) - {
         "coherence_failures",
         "failure_spectrum",
+        "residual_spectrum",
     } != {
         "adc_clock",
         "spectrum",
@@ -526,6 +528,18 @@ def validate_aec_observations(record):
             evidence["coherence_failures"],
             complete=record["result"] == "ended_without_screen_stop",
         )
+    if "residual_spectrum" in evidence:
+        residual = evidence["residual_spectrum"]
+        if "failure_spectrum" not in evidence:
+            raise ValueError("AEC residual spectrum needs a failure spectrum")
+        summary = evidence["failure_spectrum"]
+        if summary is None:
+            if residual is not None:
+                raise ValueError("Unexpected AEC residual spectrum without failed pairs")
+        else:
+            remaining = summary["ac_energy"] - sum(summary["band_energy"])
+            if not vector(residual, AEC_RESIDUAL_BIN_COUNT, remaining) or sum(residual) > remaining:
+                raise ValueError("Invalid AEC residual spectrum")
     if source is not None and (
         record.get("screen_stop_sampled") is not True
         or (not record["standby_confirmed"] and record["result"] != "cleanup_failed")
@@ -1135,6 +1149,7 @@ def receive_once(
                     or report is not None
                     or aec_observations is not None
                     or "failure_spectrum" in record
+                    or "residual_spectrum" in record
                     or record.pop("aec_observations") != AEC_STOP_PROTOCOL
                 ):
                     raise ValueError("Unexpected or repeated AEC observations")
@@ -1149,6 +1164,17 @@ def receive_once(
                 ):
                     raise ValueError("Unexpected or repeated AEC failure spectrum")
                 aec_observations["failure_spectrum"] = record["failure_spectrum"]
+            elif "aec_residual_spectrum" in record:
+                if (
+                    aec_observations is None
+                    or report is not None
+                    or "failure_spectrum" not in aec_observations
+                    or "residual_spectrum" in aec_observations
+                    or set(record) != {"aec_residual_spectrum", "residual_spectrum"}
+                    or record["aec_residual_spectrum"] != AEC_STOP_PROTOCOL
+                ):
+                    raise ValueError("Unexpected or repeated AEC residual spectrum")
+                aec_observations["residual_spectrum"] = record["residual_spectrum"]
             elif (
                 "tx_dma_probe" in record or "speaker_probe" in record or "aec_stop_trial" in record
             ):
@@ -1333,7 +1359,13 @@ def _auto_stop_passed(report):
     )
 
 
-def _aec_levels_passed(report, *, require_coherence_failures=False, require_failure_spectrum=False):
+def _aec_levels_passed(
+    report,
+    *,
+    require_coherence_failures=False,
+    require_failure_spectrum=False,
+    require_residual_spectrum=False,
+):
     evidence = report.get("reference_observations", {})
     return (
         report["result"] == "ended_without_screen_stop"
@@ -1343,6 +1375,7 @@ def _aec_levels_passed(report, *, require_coherence_failures=False, require_fail
         and isinstance(report.get("reference_levels"), dict)
         and (not require_coherence_failures or "coherence_failures" in evidence)
         and (not require_failure_spectrum or "failure_spectrum" in evidence)
+        and (not require_residual_spectrum or "residual_spectrum" in evidence)
     )
 
 
@@ -1360,6 +1393,7 @@ def main():
     parser.add_argument("--aec-levels", action="store_true")
     parser.add_argument("--require-coherence-failures", action="store_true")
     parser.add_argument("--require-failure-spectrum", action="store_true")
+    parser.add_argument("--require-residual-spectrum", action="store_true")
     args = parser.parse_args()
     if not args.speaker and args.speaker_protocol != SPEAKER_PROTOCOL:
         parser.error("--speaker-protocol requires --speaker")
@@ -1367,6 +1401,8 @@ def main():
         parser.error("--require-coherence-failures requires --aec-levels")
     if args.require_failure_spectrum and not args.aec_levels:
         parser.error("--require-failure-spectrum requires --aec-levels")
+    if args.require_residual_spectrum and not args.aec_levels:
+        parser.error("--require-residual-spectrum requires --aec-levels")
     try:
         port_name, digest = verified_port(
             args.review_dir,
@@ -1456,6 +1492,7 @@ def main():
                 report,
                 require_coherence_failures=args.require_coherence_failures,
                 require_failure_spectrum=args.require_failure_spectrum,
+                require_residual_spectrum=args.require_residual_spectrum,
             )
         )
     expected = (

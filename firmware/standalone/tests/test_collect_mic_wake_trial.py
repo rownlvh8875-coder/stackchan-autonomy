@@ -1202,7 +1202,16 @@ def test_aec_levels_report_keeps_counts_without_accepting_pcm(receiver, aec_leve
 
 
 @pytest.mark.parametrize(
-    "mode", ["legacy", "new_evidence", "missing_evidence", "spectrum_evidence", "missing_spectrum"]
+    "mode",
+    [
+        "legacy",
+        "new_evidence",
+        "missing_evidence",
+        "spectrum_evidence",
+        "missing_spectrum",
+        "residual_evidence",
+        "missing_residual",
+    ],
 )
 def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
     receiver, aec_levels_report, monkeypatch, tmp_path, capsys, mode
@@ -1235,7 +1244,7 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
     records = [challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING]
     expected = aec_levels_report
-    if mode in {"new_evidence", "spectrum_evidence", "missing_spectrum"}:
+    if mode not in {"legacy", "missing_evidence"}:
         evidence = {
             "adc_clock": [193, 32],
             "spectrum": None,
@@ -1243,9 +1252,12 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
             "coherence_failures": None,
         }
         records.append({"aec_observations": protocol} | evidence)
-        if mode == "spectrum_evidence":
+        if mode in {"spectrum_evidence", "residual_evidence", "missing_residual"}:
             records.append({"aec_failure_spectrum": protocol, "failure_spectrum": None})
             evidence["failure_spectrum"] = None
+        if mode == "residual_evidence":
+            records.append({"aec_residual_spectrum": protocol, "residual_spectrum": None})
+            evidence["residual_spectrum"] = None
         expected = expected | {"reference_observations": evidence}
     port = FakeSerial([*records, aec_levels_report, HOLD])
     port.close = lambda: None
@@ -1267,9 +1279,16 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
                 if mode in {"spectrum_evidence", "missing_spectrum"}
                 else []
             ),
+            *(
+                ["--require-residual-spectrum"]
+                if mode in {"residual_evidence", "missing_residual"}
+                else []
+            ),
         ],
     )
-    assert receiver.main() == (1 if mode in {"missing_evidence", "missing_spectrum"} else 0)
+    assert receiver.main() == (
+        1 if mode in {"missing_evidence", "missing_spectrum", "missing_residual"} else 0
+    )
     assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
     assert json.loads(capsys.readouterr().out) == expected
     assert json.loads((tmp_path / "speaker-result.json").read_bytes()) == expected
@@ -1468,6 +1487,12 @@ def test_largest_aec_observation_record_stays_within_the_serial_limit(receiver, 
         "too_much_band_energy",
         "inconsistent_peak",
         "null",
+        "residual",
+        "residual_duplicate",
+        "residual_out_of_order",
+        "residual_excess",
+        "residual_wrong_length",
+        "residual_inline",
     ],
 )
 def test_aec_failure_spectrum_is_bound_to_observed_pairs(receiver, aec_levels_report, case):
@@ -1514,19 +1539,37 @@ def test_aec_failure_spectrum_is_bound_to_observed_pairs(receiver, aec_levels_re
         "failure_spectrum": summary,
     }
     parent = {"aec_observations": protocol} | evidence
+    residual = [0] * 21
+    residual[2] = 34 if case == "residual_excess" else 33
+    if case == "residual_wrong_length":
+        residual.pop()
+    more = {"aec_residual_spectrum": protocol, "residual_spectrum": residual}
+    largest = more | {"residual_spectrum": [1500 * 48 * 32768**2] * 21}
+    assert (
+        len(json.dumps(largest, separators=(",", ":")).encode("ascii")) + 1 <= receiver.WIRE_LIMIT
+    )
     tail = {
         "duplicate": [parent, wire, wire, report],
         "late": [parent, report, wire],
         "missing_parent": [wire, report],
         "inline": [parent | {"failure_spectrum": summary}, report],
+        "residual": [parent, wire, more, report],
+        "residual_duplicate": [parent, wire, more, more, report],
+        "residual_out_of_order": [parent, more, wire, report],
+        "residual_excess": [parent, wire, more, report],
+        "residual_wrong_length": [parent, wire, more, report],
+        "residual_inline": [parent | {"residual_spectrum": residual}, wire, report],
     }.get(case, [parent, wire, report])
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
     port = FakeSerial([challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, *tail, HOLD])
     assert len(json.dumps(wire).encode("ascii")) < receiver.WIRE_LIMIT
     options = {"speaker": True, "speaker_protocol": protocol}
-    if case == "valid":
+    if case in {"valid", "residual"}:
+        expected = evidence | {"failure_spectrum": summary}
+        if case == "residual":
+            expected["residual_spectrum"] = residual
         assert receiver.receive_once(port, lambda: None, **options) == (
-            report | {"reference_observations": evidence | {"failure_spectrum": summary}}
+            report | {"reference_observations": expected}
         )
         assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
     else:

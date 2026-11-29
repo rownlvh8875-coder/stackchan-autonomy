@@ -62,7 +62,7 @@ void test_failure_spectrum() {
     assert(std::ranges::all_of(block, [](int16_t sample) { return sample == 0; }));
     return accepted;
   };
-  for (auto frequency : {500u, 2000u, 3000u, 0u}) {
+  for (auto frequency : {500u, 2000u, 3000u, 11000u, 12000u, 0u}) {
     Probe probe;
     establish_baseline(probe);
     assert(feed(probe, 720, Signal::quiet));
@@ -70,6 +70,7 @@ void test_failure_spectrum() {
     Block block{};
     for (unsigned frame = 0; frame < Probe::kFramesPerBlock; ++frame) {
       auto sample = frequency ? 350 * sine(frequency, frame) : 0.0;
+      if (frequency == 12000) sample = frame % 2 ? -350 : 350;
       if (!frequency)
         for (unsigned mixed : {3000u, 4500u, 5500u, 6500u, 8000u, 9500u})
           sample += 90 * sine(mixed, frame);
@@ -84,6 +85,16 @@ void test_failure_spectrum() {
     } else {
       const auto& e = result.band_energy;
       assert((e[0] + e[1] + e[2]) * 100 <= result.ac_energy);
+    }
+    uint64_t attributed = 0;
+    for (const auto energy : result.band_energy) attributed += energy;
+    for (const auto energy : result.residual_energy) attributed += energy;
+    assert(attributed <= result.ac_energy);
+    if (frequency >= 3000) {
+      const auto bin = std::ranges::find(K151AecSpectrum::kResidualBins, frequency / 500);
+      assert(bin != K151AecSpectrum::kResidualBins.end());
+      const auto index = bin - K151AecSpectrum::kResidualBins.begin();
+      assert(result.residual_energy[index] * 100 >= result.ac_energy * 98);
     }
   }
 
@@ -144,6 +155,7 @@ int main() {
     spectrum.observe(pcm);
     const auto measured = spectrum.summary();
     assert(measured.windows == 5 && measured.max_energy > 930000);
+    assert(std::ranges::all_of(measured.failure_spectrum.residual_energy, [](auto n) { return n == 0; }));
     for (unsigned i = 0; i < measured.peak_energy.size(); ++i) {
       if ((500u << i) == static_cast<unsigned>(frequency))
         assert(measured.peak_energy[i] > 900000 &&

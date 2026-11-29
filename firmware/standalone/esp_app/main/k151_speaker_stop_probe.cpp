@@ -63,6 +63,29 @@ void format_aec_pair(char (&text)[10], const std::optional<std::array<uint8_t, 2
     std::snprintf(text, sizeof(text), "[%u,%u]", unsigned((*pair)[0]), unsigned((*pair)[1]));
 }
 
+void print_aec_residual_spectrum(const K151AecSpectrum::FailureSummary& summary) {
+  constexpr auto prefix = "{\"aec_residual_spectrum\":\"K151_AEC_REFERENCE_STOP_V1\","
+                          "\"residual_spectrum\":";
+  if (!summary.windows) {
+    std::printf("%snull}\n", prefix);
+    return;
+  }
+  // Playback limits each sum to 14 decimal digits. Allow space for uint64_t
+  // values as well so formatting stays bounded if those limits change.
+  char bins[K151AecSpectrum::kResidualBins.size() * 21 + 2];
+  size_t used = 1;
+  bins[0] = '[';
+  for (size_t i = 0; i < summary.residual_energy.size(); ++i) {
+    const auto written = std::snprintf(bins + used, sizeof(bins) - used, "%s%llu", i ? "," : "",
+                                       static_cast<unsigned long long>(summary.residual_energy[i]));
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(bins) - used - 1) return;
+    used += static_cast<size_t>(written);
+  }
+  bins[used] = ']';
+  bins[used + 1] = '\0';
+  std::printf("%s%s}\n", prefix, bins);
+}
+
 void print_aec_observations(const Report& report) {
   char clock[10] = "null", bands[128] = "null", stop[128] = "null", failed[176] = "null";
   format_aec_pair(clock, report.adc_clock);
@@ -112,6 +135,7 @@ void print_aec_observations(const Report& report) {
   } else {
     std::puts("{\"aec_failure_spectrum\":\"K151_AEC_REFERENCE_STOP_V1\",\"failure_spectrum\":null}");
   }
+  print_aec_residual_spectrum(related);
 }
 #endif
 }

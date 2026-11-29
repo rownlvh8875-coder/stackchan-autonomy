@@ -60,6 +60,9 @@ def inspect_image(
             marker in app for marker in forbidden
         ):
             raise ValueError("Unexpected AEC reference STOP diagnostic image")
+        residual_marker = b'"aec_residual_spectrum"' in app
+        if residual_marker != (b'"residual_spectrum"' in app):
+            raise ValueError("Incomplete AEC residual spectrum marker")
         return {
             **envelope,
             **validate_slot(partition_csv, SLOT_OFFSET, envelope["erase_span_bytes"]),
@@ -77,6 +80,7 @@ def inspect_image(
             "reference_observations": True,
             "reference_coherence_failures": True,
             "reference_failure_spectrum": True,
+            **({"reference_residual_spectrum": True} if residual_marker else {}),
             "microphone_enabled": False,
             "raw_pcm_exported": False,
             "cloud_enabled": False,

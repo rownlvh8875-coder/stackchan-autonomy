@@ -119,6 +119,17 @@ def test_aec_reference_stop_has_its_own_project_and_authorization(model_fixture)
     assert manifest["reference_observations"] is True
     assert manifest["reference_coherence_failures"] is True
     assert manifest["reference_failure_spectrum"] is True
+    assert "reference_residual_spectrum" not in manifest
+    extended = markers + b'"aec_residual_spectrum"\0"residual_spectrum"\0'
+    result = inspect_image(image(extended, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
+    assert result["reference_residual_spectrum"] is True
+    with pytest.raises(ValueError, match="Incomplete AEC residual spectrum"):
+        inspect_image(
+            image(markers + b'"aec_residual_spectrum"\0', project=project),
+            ELF_SHA,
+            SLOT_CSV,
+            aec_stop=True,
+        )
     assert manifest["adc_reference_slot"] == 1
     assert manifest["install_authorized"] is manifest["raw_pcm_exported"] is False
     with pytest.raises(ValueError):
