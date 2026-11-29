@@ -160,16 +160,21 @@ void print_aec_observations(const Report& report) {
               unsigned(phase.blocks), static_cast<unsigned long long>(phase.vector_sum_sq),
               static_cast<unsigned long long>(phase.window_sum_sq));
   const auto& post = report.post_stop_levels;
+  const auto& centered = post.centered;
   if (post.windows)
     std::printf("{\"aec_post_stop_levels\":\"K151_AEC_REFERENCE_STOP_V1\","
                 "\"post_stop_levels\":{\"windows\":%u,\"quiet_limit\":%llu,\"quiet_windows\":%u,"
                 "\"longest_quiet_run\":%u,\"last_tone_end_ms\":%u,\"total_energy\":%llu,"
-                "\"dc_energy\":%llu,\"tone_energy\":%llu}}\n",
+                "\"dc_energy\":%llu,\"tone_energy\":%llu,"
+                "\"centered\":{\"first_frame\":%u,\"quiet_windows\":%u,\"longest_quiet_run\":%u,"
+                "\"trailing_quiet_run\":%u,\"last_tone_end_ms\":%u}}}\n",
                 unsigned(post.windows), static_cast<unsigned long long>(post.quiet_limit),
                 unsigned(post.quiet_windows), unsigned(post.longest_quiet_run),
                 unsigned(post.last_tone_end_ms), static_cast<unsigned long long>(post.total_energy),
                 static_cast<unsigned long long>(post.dc_energy),
-                static_cast<unsigned long long>(post.tone_energy));
+                static_cast<unsigned long long>(post.tone_energy), unsigned(centered.first_frame),
+                unsigned(centered.quiet_windows), unsigned(centered.longest_quiet_run),
+                unsigned(centered.trailing_quiet_run), unsigned(centered.last_tone_end_ms));
 }
 #endif
 }

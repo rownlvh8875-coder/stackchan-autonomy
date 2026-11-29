@@ -1429,6 +1429,67 @@ def test_aec_phase_continuity_record(receiver, aec_levels_report, case):
         assert port.writes[-1] == b"STOP\n"
 
 
+@pytest.mark.parametrize("case", ["valid", "false_raw", "bad_run", "tone_in_quiet", "bad_origin"])
+def test_aec_centered_post_stop_record(receiver, aec_levels_report, case):
+    protocol = receiver.AEC_STOP_PROTOCOL
+    terminal = aec_levels_report | {
+        "result": "reference_unverified",
+        "reference_failure": "reference_quiet_unverified",
+        "screen_stop_sampled": True,
+        "reference_levels": aec_levels_report["reference_levels"]
+        | {"baseline_energy_max": 0, "energy_windows": 2490},
+    }
+    centered = {
+        "first_frame": 1200,
+        "quiet_windows": 106,
+        "longest_quiet_run": 10,
+        "trailing_quiet_run": 10,
+        "last_tone_end_ms": 2,
+    }
+    post = {
+        "windows": 120,
+        "quiet_limit": 4,
+        "quiet_windows": 0,
+        "longest_quiet_run": 0,
+        "last_tone_end_ms": 2,
+        "total_energy": 534000,
+        "dc_energy": 510696,
+        "tone_energy": 15770,
+        "centered": centered,
+    }
+    if case == "false_raw":
+        post.update(quiet_windows=107, longest_quiet_run=10)
+    elif case == "bad_run":
+        centered["trailing_quiet_run"] = 11
+    elif case == "tone_in_quiet":
+        centered["last_tone_end_ms"] = 112
+    elif case == "bad_origin":
+        centered["first_frame"] = 1201
+    evidence = {
+        "aec_observations": protocol,
+        "adc_clock": [129, 32],
+        "spectrum": None,
+        "stop_source": None,
+    }
+    marker = {"aec_post_stop_levels": protocol, "post_stop_levels": post}
+    challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
+    terminal_wire = json.dumps(terminal, separators=(",", ":")).encode("ascii") + b"\n"
+    assert len(json.dumps(marker).encode("ascii")) < receiver.WIRE_LIMIT
+    port = FakeSerial(
+        [challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, evidence, marker, terminal_wire, HOLD]
+    )
+    options = {"speaker": True, "speaker_protocol": protocol}
+    if case == "valid":
+        report = receiver.receive_once(port, lambda: None, **options)
+        assert report["reference_observations"]["post_stop_levels"]["centered"] == centered
+        assert report["reference_timing"] is None
+        assert report["result"] == "reference_unverified" and report["operating_admission"] is False
+    else:
+        with pytest.raises(ValueError, match="centered"):
+            receiver.receive_once(port, lambda: None, **options)
+        assert port.writes[-1] == b"STOP\n"
+
+
 @pytest.mark.parametrize(
     "case",
     [

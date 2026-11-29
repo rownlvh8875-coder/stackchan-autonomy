@@ -58,6 +58,14 @@ class K151AecStopProbe final {
   const ReferenceLevels& reference_levels() const { return levels_; }
 
   struct PostStopLevels {
+    struct Centered {
+      uint32_t first_frame = 0;
+      uint32_t quiet_windows = 0;
+      uint32_t longest_quiet_run = 0;
+      uint32_t trailing_quiet_run = 0;
+      uint32_t last_tone_end_ms = 0;
+    };
+
     uint32_t windows = 0;
     uint32_t quiet_windows = 0;
     uint32_t longest_quiet_run = 0;
@@ -66,6 +74,7 @@ class K151AecStopProbe final {
     uint64_t total_energy = 0;
     uint64_t dc_energy = 0;
     uint64_t tone_energy = 0;
+    Centered centered{};
   };
   const PostStopLevels& post_stop_levels() const { return post_stop_; }
 
@@ -138,7 +147,7 @@ class K151AecStopProbe final {
     if (tone_run_ < kStableToneWindows) return reject(Fault::tone_missing);
     if (frame > planned_end_frame_ - kAfterStopFrames) return reject(Fault::near_natural_end);
     stop_frame_ = frame;
-    post_stop_first_frame_ = next_frame_ + kFramesPerBlock;
+    post_stop_.centered.first_frame = next_frame_ + kFramesPerBlock;
     phase_ = Phase::after_stop;
     return true;
   }
@@ -248,13 +257,14 @@ class K151AecStopProbe final {
     } else {
       quiet_run_ = 0;
     }
-    if (first >= post_stop_first_frame_)
-      observe_post_stop(energy, static_cast<uint64_t>(sum * sum) / kWindowFrames, projection, tone);
+    if (first >= post_stop_.centered.first_frame)
+      observe_post_stop(energy, static_cast<uint64_t>(sum * sum), projection, tone);
     return true;
   }
 
-  void observe_post_stop(uint64_t energy, uint64_t dc, uint64_t projection, bool tone) {
+  void observe_post_stop(uint64_t energy, uint64_t dc_scaled, uint64_t projection, bool tone) {
     // Exclude the descriptor containing STOP. It can contain pre-STOP tone.
+    const auto dc = dc_scaled / kWindowFrames;
     ++post_stop_.windows;
     post_stop_.total_energy += energy;
     post_stop_.dc_energy += dc;
@@ -265,6 +275,21 @@ class K151AecStopProbe final {
       post_stop_.longest_quiet_run =
           std::max(post_stop_.longest_quiet_run, std::min(quiet_run_, post_stop_.windows));
     }
+
+    // Track ordered evidence without rounding the mean or rewriting PCM.
+    // These counters are diagnostic only and never feed the existing cutoff.
+    auto& centered = post_stop_.centered;
+    const auto ac_scaled = kWindowFrames * energy - dc_scaled;
+    const auto limit_scaled = kWindowFrames * quiet_limit_;
+    if (ac_scaled <= limit_scaled) {
+      ++centered.quiet_windows;
+      ++centered.trailing_quiet_run;
+      centered.longest_quiet_run = std::max(centered.longest_quiet_run, centered.trailing_quiet_run);
+    } else {
+      centered.trailing_quiet_run = 0;
+    }
+    if (ac_scaled >= 16 * limit_scaled && projection >= ac_scaled * 1024)
+      centered.last_tone_end_ms = post_stop_.windows;
   }
 
   bool reject(Fault fault = Fault::sequence) {
@@ -278,7 +303,6 @@ class K151AecStopProbe final {
   uint32_t next_frame_ = 0;
   uint32_t planned_end_frame_ = 0;
   uint32_t stop_frame_ = 0;
-  uint32_t post_stop_first_frame_ = 0;
   uint32_t last_tone_frame_ = 0;
   uint32_t tone_run_ = 0;
   uint32_t quiet_run_ = 0;

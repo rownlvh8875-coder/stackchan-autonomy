@@ -492,7 +492,7 @@ def validate_aec_failure_spectrum(summary, spectrum, failures, *, complete):
 def validate_aec_post_stop_levels(record, post):
     if (
         not isinstance(post, dict)
-        or set(post)
+        or set(post) - {"centered"}
         != {
             "windows",
             "quiet_limit",
@@ -503,7 +503,9 @@ def validate_aec_post_stop_levels(record, post):
             "dc_energy",
             "tone_energy",
         }
-        or any(type(value) is not int or value < 0 for value in post.values())
+        or any(
+            type(value) is not int or value < 0 for key, value in post.items() if key != "centered"
+        )
         or record["result"] not in {AEC_STOP_OK, "reference_unverified"}
         or record.get("screen_stop_sampled") is not True
         or record["standby_confirmed"] is not True
@@ -531,6 +533,45 @@ def validate_aec_post_stop_levels(record, post):
         or post["dc_energy"] + post["tone_energy"] > total
     ):
         raise ValueError("Inconsistent AEC post-STOP levels")
+    if "centered" in post:
+        validate_aec_centered_levels(post, post["centered"])
+
+
+def validate_aec_centered_levels(post, centered):
+    if (
+        not isinstance(centered, dict)
+        or set(centered)
+        != {
+            "first_frame",
+            "quiet_windows",
+            "longest_quiet_run",
+            "trailing_quiet_run",
+            "last_tone_end_ms",
+        }
+        or any(type(value) is not int or value < 0 for value in centered.values())
+    ):
+        raise ValueError("Invalid AEC centered post-STOP levels")
+    windows = post["windows"]
+    first = centered["first_frame"]
+    quiet = centered["quiet_windows"]
+    longest = centered["longest_quiet_run"]
+    trailing = centered["trailing_quiet_run"]
+    window_frames = 24
+    block_frames = window_frames * AEC_PHASE_WINDOWS_PER_BLOCK
+    earliest = 5 * block_frames  # Three baseline blocks, a stable tone, and the STOP block.
+    latest = (SPEAKER_STOP_BLOCKS - 1) * block_frames  # Leave the existing 50 ms STOP margin.
+    if (
+        not earliest <= first <= latest
+        or first % block_frames
+        or first + windows * window_frames > 72_000
+        or not 0 <= trailing <= longest <= quiet <= windows
+        or quiet < post["quiet_windows"]
+        or longest < post["longest_quiet_run"]
+        or bool(longest) != bool(quiet)
+        or (quiet == windows and trailing != windows)
+        or centered["last_tone_end_ms"] > windows - trailing
+    ):
+        raise ValueError("Inconsistent AEC centered post-STOP levels")
 
 
 def validate_aec_observations(record):
@@ -769,6 +810,9 @@ def validate_aec_report(record):
         or quiet_by + (stable_windows - 1) * window_frames > planned_end
     ):
         raise ValueError("Unaligned AEC timing evidence")
+    post = record.get("reference_observations", {}).get("post_stop_levels", {})
+    if "centered" in post and post["centered"]["first_frame"] != hi:
+        raise ValueError("Unaligned AEC centered post-STOP origin")
     return record
 
 

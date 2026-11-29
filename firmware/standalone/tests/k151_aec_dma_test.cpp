@@ -184,7 +184,7 @@ Replay replay_tail(const Tail& tail, bool separate_dc) {
       for (size_t j = 0; j < Probe::kFramesPerBlock / kWindowSamples; ++j) {
         const auto& window = tail[offset + j];
         const int sum = std::accumulate(window.begin(), window.end(), 0);
-        assert(sum % static_cast<int>(kWindowSamples) == 0);
+        if (separate_dc) assert(sum % static_cast<int>(kWindowSamples) == 0);
         const int dc = separate_dc ? sum / static_cast<int>(kWindowSamples) : 0;
         for (size_t i = 0; i < window.size(); ++i)
           pcm[(j * kWindowSamples + i) * Probe::kSlots + Probe::kReferenceSlot] = window[i] - dc;
@@ -221,6 +221,11 @@ void check_dc_separation() {
   assert(centered.timing && centered.timing->stop_frame == kStopBlock);
   assert(centered.timing->first_possible_frame == kPostStart + kWindowSamples &&
          centered.timing->quiet_by_frame == kPostStart + 3 * kWindowSamples);
+  assert(raw.levels.centered.first_frame == kPostStart &&
+         raw.levels.centered.quiet_windows == 118 &&
+         raw.levels.centered.longest_quiet_run == 118 &&
+         raw.levels.centered.trailing_quiet_run == 118 &&
+         raw.levels.centered.last_tone_end_ms == 2);
 
   // The raw summaries match, including the last coherent tone. Their order
   // alone decides whether the unchanged detector can confirm quiet.
@@ -234,6 +239,11 @@ void check_dc_separation() {
     assert(ac.levels.dc_energy == 0 && ac.levels.quiet_windows == 106 &&
            ac.levels.total_energy == unfiltered.levels.total_energy - unfiltered.levels.dc_energy &&
            ac.levels.tone_energy == unfiltered.levels.tone_energy);
+    const auto& measured = unfiltered.levels.centered;
+    assert(measured.first_frame == kPostStart && measured.quiet_windows == ac.levels.quiet_windows &&
+           measured.longest_quiet_run == ac.levels.longest_quiet_run &&
+           measured.trailing_quiet_run == ac.levels.longest_quiet_run &&
+           measured.last_tone_end_ms == ac.levels.last_tone_end_ms);
     if (pattern == TailPattern::nine_quiet) {
       assert(ac.levels.longest_quiet_run == 9 && !ac.timing);
     } else {
@@ -246,6 +256,19 @@ void check_dc_separation() {
   const auto still_playing = replay_tail(make_tail(TailPattern::sustained_tone), true);
   assert(!still_playing.timing && still_playing.levels.dc_energy == 0 &&
          still_playing.levels.quiet_windows == 0 && still_playing.levels.last_tone_end_ms == 120);
+  assert(still_playing.levels.centered.quiet_windows == 0 &&
+         still_playing.levels.centered.last_tone_end_ms == 120);
+
+  auto fractional = dc_tail;
+  for (size_t ms = 2; ms < fractional.size(); ++ms)
+    for (size_t i = 0; i < 5; ++i) ++fractional[ms][i];
+  // For five unit increments AC energy is 95/24, just below the unchanged limit.
+  auto measured = replay_tail(fractional, false).levels;
+  assert(measured.quiet_windows == 0 && measured.centered.trailing_quiet_run == 118);
+  for (size_t ms = 2; ms < fractional.size(); ++ms) ++fractional[ms][5];
+  // The sixth increment raises AC energy to 4.5.
+  measured = replay_tail(fractional, false).levels;
+  assert(measured.quiet_windows == 0 && measured.centered.trailing_quiet_run == 0);
 }
 
 void check_bad_baseline(std::string_view scenario) {
