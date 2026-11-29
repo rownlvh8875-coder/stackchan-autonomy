@@ -21,6 +21,9 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 시험에서 MIC3 24dB를 읽어 확인했다. 실패 쌍의 평균 에너지는
 약 26.4배였고, 1kHz 에너지 비율은 31.16%에서 26.95%로 낮아졌다.
 최장 정합은 두 시험 모두 4ms였다.
+`55d272f` 후속 실물에서는 최장 정합이 5ms였다. 에너지 조건을
+통과하고 정합에 실패한 1,947개 중 한 표본이 DC 제외 에너지의
+절반 이상을 차지한 구간은 없었다.
 이 진단은 통합 대화의 전원·리셋 근거를 별도로
 대체할 수 없다. 운영 경로의 오프라인 검증에는 공개 HOLD 빌드와
 모의 입력을 사용한다. Windows에서 재부팅 부팅 정책, 음성·STOP,
@@ -36,8 +39,19 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 [MIC3 24dB 실물 대조](validation/2026-11-29-k151-aec-gain-offline.ko.md#mic3-24db-실물-대조) ·
 [단일 표본 집중도와 통합 복구 오프라인 검증](validation/2026-11-29-k151-aec-gain-offline.ko.md#단일-표본-집중도와-통합-복구-오프라인-검증) ·
 [집중도 진단 1회 검토 묶음](validation/2026-11-29-k151-aec-gain-offline.ko.md#실물-1회-검토-묶음) ·
+[집중도 진단 실물 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#단일-표본-집중도-실물-결과) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
+
+## 2026-11-29 Ubuntu CI 패키지 색인 다운로드 실패
+
+`142a1fa`의 PR·push Python CI에서 Windows 3.11·3.12 네 작업은
+통과했다. Ubuntu 3.11·3.12 네 작업은 `Install Linux codec` 중
+`archive.ubuntu.com`의 `InRelease` 색인 다운로드에 실패했다.
+APT 오류는 `Could not wait for server fd - select (11: Resource temporarily unavailable)`이며
+종료 코드는 100이다. 해당 Ubuntu 테스트는 시작하지 못했다.
+[PR Linux 3.12 작업](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46241706868/job/141279758906) ·
+[push Linux 3.11 작업](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46241702261/job/141279745886)
 
 ## 2026-11-29 Windows 3.11 Mock CLI 시간 초과
 
