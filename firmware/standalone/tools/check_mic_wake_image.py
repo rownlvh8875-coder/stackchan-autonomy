@@ -44,6 +44,7 @@ def inspect_image(
             b'"reference_levels"',
             b'"aec_observations"',
             b'"coherence_failures"',
+            b'"aec_failure_spectrum"',
             b'"rx_eof_us"',
             b'"operating_admission":false',
         )
@@ -75,6 +76,7 @@ def inspect_image(
             "reference_level_statistics": True,
             "reference_observations": True,
             "reference_coherence_failures": True,
+            "reference_failure_spectrum": True,
             "microphone_enabled": False,
             "raw_pcm_exported": False,
             "cloud_enabled": False,

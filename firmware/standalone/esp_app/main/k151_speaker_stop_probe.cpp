@@ -99,6 +99,19 @@ void print_aec_observations(const Report& report) {
   std::printf("{\"aec_observations\":\"K151_AEC_REFERENCE_STOP_V1\",\"adc_clock\":%s,"
               "\"spectrum\":%s,\"stop_source\":%s,\"coherence_failures\":%s}\n",
               clock, bands, stop, failed);
+  const auto& related = spectrum.failure_spectrum;
+  if (related.windows) {
+    std::printf("{\"aec_failure_spectrum\":\"K151_AEC_REFERENCE_STOP_V1\","
+                "\"failure_spectrum\":{\"windows_2ms\":%u,\"failed_windows_1ms\":%u,"
+                "\"ac_energy\":%llu,\"band_energy\":[%llu,%llu,%llu]}}\n",
+                unsigned(related.windows), unsigned(related.failed_windows),
+                static_cast<unsigned long long>(related.ac_energy),
+                static_cast<unsigned long long>(related.band_energy[0]),
+                static_cast<unsigned long long>(related.band_energy[1]),
+                static_cast<unsigned long long>(related.band_energy[2]));
+  } else {
+    std::puts("{\"aec_failure_spectrum\":\"K151_AEC_REFERENCE_STOP_V1\",\"failure_spectrum\":null}");
+  }
 }
 #endif
 }

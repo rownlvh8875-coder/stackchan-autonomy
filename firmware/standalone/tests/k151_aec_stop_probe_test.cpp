@@ -48,9 +48,90 @@ void establish_tone(Probe& probe) {
   establish_baseline(probe);
   assert(feed(probe, 720, Signal::tone));
 }
+
+void test_failure_spectrum() {
+  using Block = std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots>;
+  constexpr double kTwoPi = 6.283185307179586;
+  const auto sine = [](unsigned hz, unsigned frame) {
+    return std::sin(kTwoPi * hz * frame / Probe::kSampleRate);
+  };
+  const auto feed_and_measure = [](Probe& probe, K151AecSpectrum& spectrum, Block& block) {
+    const bool accepted = probe.observe(960, block, [&](auto pcm, uint16_t failed_windows) {
+      spectrum.observe(pcm, failed_windows);
+    });
+    assert(std::ranges::all_of(block, [](int16_t sample) { return sample == 0; }));
+    return accepted;
+  };
+  for (auto frequency : {500u, 2000u, 3000u, 0u}) {
+    Probe probe;
+    establish_baseline(probe);
+    assert(feed(probe, 720, Signal::quiet));
+    K151AecSpectrum spectrum;
+    Block block{};
+    for (unsigned frame = 0; frame < Probe::kFramesPerBlock; ++frame) {
+      auto sample = frequency ? 350 * sine(frequency, frame) : 0.0;
+      if (!frequency)
+        for (unsigned mixed : {3000u, 4500u, 5500u, 6500u, 8000u, 9500u})
+          sample += 90 * sine(mixed, frame);
+      block[frame * Probe::kSlots + Probe::kReferenceSlot] = static_cast<int16_t>(sample);
+    }
+    assert(feed_and_measure(probe, spectrum, block));
+    const auto& result = spectrum.failure_summary();
+    assert(result.windows == 5 && result.failed_windows == 10 && result.ac_energy > 0);
+    if (frequency == 500 || frequency == 2000) {
+      const auto band = frequency == 500 ? 0 : 2;
+      assert(result.band_energy[band] * 100 >= result.ac_energy * 98);
+    } else {
+      const auto& e = result.band_energy;
+      assert((e[0] + e[1] + e[2]) * 100 <= result.ac_energy);
+    }
+  }
+
+  Probe alternating;
+  establish_baseline(alternating);
+  assert(feed(alternating, 720, Signal::quiet));
+  K151AecSpectrum paired_spectrum;
+  Block mixed{};
+  for (unsigned frame = 0; frame < Probe::kFramesPerBlock; ++frame) {
+    // Two full 1 ms failures in one pair and a single failure in the next.
+    const bool interferes = frame >= 48 && frame < 120;
+    const auto sample = frame < 144 ? 350 * sine(interferes ? 2000 : 1000, frame) : 0;
+    mixed[frame * Probe::kSlots + Probe::kReferenceSlot] = static_cast<int16_t>(sample);
+  }
+  assert(feed_and_measure(alternating, paired_spectrum, mixed));
+  assert(alternating.reference_levels().coherence_failures.windows == 3);
+  assert(paired_spectrum.summary().windows == 5);
+  assert(paired_spectrum.failure_summary().windows == 2);
+  assert(paired_spectrum.failure_summary().failed_windows == 3);
+
+  Probe terminal;
+  establish_tone(terminal);
+  K151AecSpectrum terminal_spectrum;
+  Block lost{};
+  for (unsigned frame = 0; frame < Probe::kFramesPerBlock; ++frame)
+    lost[frame * Probe::kSlots + Probe::kReferenceSlot] = 310;
+  assert(!feed_and_measure(terminal, terminal_spectrum, lost));
+  assert(terminal.fault() == Probe::Fault::tone_lost);
+  assert(terminal.reference_levels().coherence_failures.windows == 1);
+  assert(terminal_spectrum.failure_summary().windows == 0);
+
+  Probe clipped;
+  establish_baseline(clipped);
+  assert(feed(clipped, 720, Signal::quiet));
+  K151AecSpectrum clipped_spectrum;
+  Block partial_pair{};
+  for (unsigned frame = 0; frame < 24; ++frame)
+    partial_pair[frame * Probe::kSlots + Probe::kReferenceSlot] = 310;
+  partial_pair[24 * Probe::kSlots + Probe::kReferenceSlot] = INT16_MAX;
+  assert(!feed_and_measure(clipped, clipped_spectrum, partial_pair));
+  assert(clipped.fault() == Probe::Fault::clipping);
+  assert(clipped.reference_levels().coherence_failures.windows == 1);
+  assert(clipped_spectrum.failure_summary().windows == 0);
+}
 }
 
 int main() {
+  test_failure_spectrum();
   for (const auto frequency : {500, 1000, 2000}) {
     K151AecSpectrum spectrum;
     std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots> pcm{};

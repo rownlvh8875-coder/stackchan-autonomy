@@ -74,8 +74,12 @@ class K151AecObservation final {
         if (!bracket_ && eof > sampled_us) return "stop_bracket_missing";
         if (bracket_ && !analyzer_.mark_stop(bracket_->first_frame)) return analysis_failure();
       }
-      if (read_stop && read_stop() < 0) spectrum_.observe(block_);
-      if (!analyzer_.observe(first, block_)) return analysis_failure();
+      const bool accepted = read_stop && read_stop() < 0
+          ? analyzer_.observe(first, block_, [this](auto pcm, uint16_t failed_windows) {
+              spectrum_.observe(pcm, failed_windows);
+            })
+          : analyzer_.observe(first, block_);
+      if (!accepted) return analysis_failure();
     }
     return k151_aec_dma_faulted() ? "rx_dma" : nullptr;
   }

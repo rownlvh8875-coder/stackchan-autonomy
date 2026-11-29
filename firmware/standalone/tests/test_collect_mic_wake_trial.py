@@ -1201,7 +1201,9 @@ def test_aec_levels_report_keeps_counts_without_accepting_pcm(receiver, aec_leve
     assert len(line) <= receiver.WIRE_LIMIT
 
 
-@pytest.mark.parametrize("mode", ["legacy", "new_evidence", "missing_evidence"])
+@pytest.mark.parametrize(
+    "mode", ["legacy", "new_evidence", "missing_evidence", "spectrum_evidence", "missing_spectrum"]
+)
 def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
     receiver, aec_levels_report, monkeypatch, tmp_path, capsys, mode
 ):
@@ -1233,7 +1235,7 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
     records = [challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING]
     expected = aec_levels_report
-    if mode == "new_evidence":
+    if mode in {"new_evidence", "spectrum_evidence", "missing_spectrum"}:
         evidence = {
             "adc_clock": [193, 32],
             "spectrum": None,
@@ -1241,6 +1243,9 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
             "coherence_failures": None,
         }
         records.append({"aec_observations": protocol} | evidence)
+        if mode == "spectrum_evidence":
+            records.append({"aec_failure_spectrum": protocol, "failure_spectrum": None})
+            evidence["failure_spectrum"] = None
         expected = expected | {"reference_observations": evidence}
     port = FakeSerial([*records, aec_levels_report, HOLD])
     port.close = lambda: None
@@ -1257,9 +1262,14 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
             protocol,
             "--aec-levels",
             *([] if mode == "legacy" else ["--require-coherence-failures"]),
+            *(
+                ["--require-failure-spectrum"]
+                if mode in {"spectrum_evidence", "missing_spectrum"}
+                else []
+            ),
         ],
     )
-    assert receiver.main() == (1 if mode == "missing_evidence" else 0)
+    assert receiver.main() == (1 if mode in {"missing_evidence", "missing_spectrum"} else 0)
     assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
     assert json.loads(capsys.readouterr().out) == expected
     assert json.loads((tmp_path / "speaker-result.json").read_bytes()) == expected
@@ -1414,13 +1424,115 @@ def test_largest_aec_observation_record_stays_within_the_serial_limit(receiver, 
         + b"\n"
     )
     assert len(line) <= receiver.WIRE_LIMIT
-    full = report | {"reference_observations": evidence}
+    pair_energy = 1250 * 2 * peak
+    failure_spectrum = {
+        "windows_2ms": 1250,
+        "failed_windows_1ms": 2500,
+        "ac_energy": pair_energy,
+        "band_energy": [pair_energy // 3] * 3,
+    }
+    spectrum_line = (
+        json.dumps(
+            {
+                "aec_failure_spectrum": receiver.AEC_STOP_PROTOCOL,
+                "failure_spectrum": failure_spectrum,
+            },
+            separators=(",", ":"),
+        ).encode("ascii")
+        + b"\n"
+    )
+    assert len(spectrum_line) <= receiver.WIRE_LIMIT
+    full = report | {"reference_observations": evidence | {"failure_spectrum": failure_spectrum}}
     assert (
         receiver.validate_output_report(
             full, speaker=True, speaker_protocol=receiver.AEC_STOP_PROTOCOL
         )
         == full
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "duplicate",
+        "late",
+        "missing_parent",
+        "inline",
+        "other_protocol",
+        "pcm",
+        "uncovered_failure",
+        "too_many_failures",
+        "too_many_pairs",
+        "too_much_energy",
+        "too_much_band_energy",
+        "inconsistent_peak",
+        "null",
+    ],
+)
+def test_aec_failure_spectrum_is_bound_to_observed_pairs(receiver, aec_levels_report, case):
+    protocol = receiver.AEC_STOP_PROTOCOL
+    levels = aec_levels_report["reference_levels"] | {
+        "baseline_energy_max": 0,
+        "playback_energy_max": 100,
+        "tone_energy_max": 64,
+        "energy_windows": 2490,
+        "coherent_windows": 2487,
+        "longest_tone_run": 2000,
+    }
+    report = aec_levels_report | {"reference_levels": levels}
+    evidence = {
+        "adc_clock": [193, 32],
+        "spectrum": {"windows_2ms": 1245, "max_energy": 200, "peak_energy": [99, 99, 99]},
+        "stop_source": None,
+        "coherence_failures": {
+            "windows": 3,
+            "centered_pass_windows": 0,
+            "total_energy": 270,
+            "dc_energy": 0,
+            "residual_energy": 210,
+        },
+    }
+    summary = {
+        "windows_2ms": 2,
+        "failed_windows_1ms": 3,
+        "ac_energy": 350,
+        "band_energy": [20, 100, 197],
+    }
+    mutations = {
+        "pcm": {"pcm": [0, 0]},
+        "uncovered_failure": {"failed_windows_1ms": 2},
+        "too_many_failures": {"failed_windows_1ms": 5},
+        "too_many_pairs": {"windows_2ms": 4},
+        "too_much_energy": {"ac_energy": 401},
+        "too_much_band_energy": {"band_energy": [80, 100, 197]},
+        "inconsistent_peak": {"band_energy": [20, 100, 199]},
+    }
+    summary = None if case == "null" else summary | mutations.get(case, {})
+    wire = {
+        "aec_failure_spectrum": "K151_SPEAKER_STOP_V3" if case == "other_protocol" else protocol,
+        "failure_spectrum": summary,
+    }
+    parent = {"aec_observations": protocol} | evidence
+    tail = {
+        "duplicate": [parent, wire, wire, report],
+        "late": [parent, report, wire],
+        "missing_parent": [wire, report],
+        "inline": [parent | {"failure_spectrum": summary}, report],
+    }.get(case, [parent, wire, report])
+    challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
+    port = FakeSerial([challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, *tail, HOLD])
+    assert len(json.dumps(wire).encode("ascii")) < receiver.WIRE_LIMIT
+    options = {"speaker": True, "speaker_protocol": protocol}
+    if case == "valid":
+        assert receiver.receive_once(port, lambda: None, **options) == (
+            report | {"reference_observations": evidence | {"failure_spectrum": summary}}
+        )
+        assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
+    else:
+        with pytest.raises(ValueError):
+            receiver.receive_once(port, lambda: None, **options)
+        assert port.writes[-1] == b"STOP\n"
 
 
 def test_aec_cutoff_requires_a_live_cue_and_a_consistent_reference_interval(receiver):

@@ -21,6 +21,7 @@ class K151AecStopProbe final {
   static constexpr uint32_t kFrameBits = kSlots * 16;
   static constexpr uint32_t kBclkHz = kSampleRate * kFrameBits;
   static constexpr uint32_t kFramesPerBlock = 240;
+  static constexpr uint32_t kSpectrumFrames = kSampleRate / 500; // Two 1 ms windows.
   static constexpr uint32_t kMaxFrames = 3 * kSampleRate;
   static constexpr uint32_t kBaselineFrames = 3 * kFramesPerBlock;
   static constexpr uint32_t kAfterStopFrames = 5 * kFramesPerBlock;
@@ -57,15 +58,33 @@ class K151AecStopProbe final {
   // Takes ownership of only the transient block contents. Other slots are
   // never read by the analyzer, and the whole block is wiped on every exit.
   bool observe(uint32_t first, std::span<int16_t> block) {
+    return observe(first, block, [](auto, uint16_t) {});
+  }
+
+  // Spectrum inspection runs before the wipe. Each set bit marks a failed
+  // 1 ms window in a fully evaluated pair in this same block.
+  template <class ObserveBands>
+  bool observe(uint32_t first, std::span<int16_t> block, ObserveBands observe_bands) {
     ScopedPcmWipe wipe{block};
     if (phase_ == Phase::fault || block.size() != kFramesPerBlock * kSlots ||
         first != next_frame_ || first > kMaxFrames - kFramesPerBlock ||
         (phase_ == Phase::baseline && next_frame_ >= kBaselineFrames))
       return reject();
-    for (uint32_t offset = 0; offset < kFramesPerBlock; offset += kWindowFrames) {
+    static_assert(kSpectrumFrames == 2 * kWindowFrames);
+    static_assert(kFramesPerBlock / kWindowFrames <= 16);
+    uint16_t failed_windows = 0;
+    uint32_t offset = 0;
+    for (; offset < kFramesPerBlock; offset += kWindowFrames) {
       const auto view = block.subspan(offset * kSlots, kWindowFrames * kSlots);
-      if (!observe_window(first + offset, view)) return false;
+      const auto failures_before = levels_.coherence_failures.windows;
+      if (!observe_window(first + offset, view)) break;
+      if (levels_.coherence_failures.windows != failures_before)
+        failed_windows |= static_cast<uint16_t>(1u << (offset / kWindowFrames));
     }
+    const auto completed_windows = 2 * (offset / kSpectrumFrames);
+    failed_windows &= static_cast<uint16_t>((1u << completed_windows) - 1);
+    observe_bands(std::span<const int16_t, kFramesPerBlock * kSlots>(block), failed_windows);
+    if (offset != kFramesPerBlock) return false;
     next_frame_ += kFramesPerBlock;
     return true;
   }
