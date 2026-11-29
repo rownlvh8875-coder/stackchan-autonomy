@@ -171,3 +171,24 @@ A/B와 이전 한 턴 시험 직전 NVS를 사용해 설치 중단, 시험 중 N
 시험 당시 로봇의 NVS와 설치 이미지는 별도 실물 검토 시 확정한다.
 전원 레일, 실제 리셋 핀과 스피커 전기적 음소거에 대한 실물 근거는
 남아 있다. 이번 작업에서 기기에 접속하거나 유료 API를 호출하지 않았다.
+
+### 실물 1회 검토 묶음
+
+`55d272f` 진단 이미지와 같은 소스의 수집기를 로컬 검토 폴더
+`.local/device-preflight/aec-concentration-55d272f-20261129-review`에
+묶었다. `REVIEW.ko.md`에 이미지 해시, OTA1 쓰기·지움 범위,
+두 원본 백업의 확인 결과, 설치·복구 명령과 중단 조건을 적었다.
+ROM 도구가 현재 검토에 맞는 승인만 수락하고 이전 검토 승인과
+같은 길이로 바꾼 후보 이미지를 거부하는지 오프라인에서 대조했다.
+
+수집기가 실패 구간을 보고한 경우에는 단일 표본 집계가 있어야
+실행 성공으로 처리한다. 실패 구간이 없으면 명시적인 `null`을
+허용한다. 집계 누락, 다른 이득 모드, 설치·수집 실패에서는 복구로
+이어지며, 복구가 실패하면 순정 재부팅을 요청하지 않는다. 실행기
+모의 시나리오 9개, AEC 수집기·이미지 회귀 71개가 통과했다.
+검토 묶음에는 실물 쓰기 승인이나 사용 기록이 없다.
+
+`7d504a1`의 PR CI, push CI와 ESP32-S3 빌드 워크플로는 통과했다.
+[PR CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46239613355) ·
+[push CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46239609785) ·
+[ESP32-S3 빌드](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46239613268)
