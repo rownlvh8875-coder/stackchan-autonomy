@@ -131,6 +131,17 @@ def test_aec_reference_stop_has_its_own_project_and_authorization(model_fixture)
     amp = concentration + b'"aec_amp_format"\0"aw88298_i2sctrl"\0'
     result = inspect_image(image(amp, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
     assert result["reference_amp_format_readback"] is True
+    assert "reference_phase_continuity" not in result
+    phase = amp + b'"aec_phase_continuity"\0"phase_continuity"\0'
+    result = inspect_image(image(phase, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
+    assert result["reference_phase_continuity"] is True
+    with pytest.raises(ValueError, match="Incomplete AEC phase continuity"):
+        inspect_image(
+            image(amp + b'"aec_phase_continuity"\0', project=project),
+            ELF_SHA,
+            SLOT_CSV,
+            aec_stop=True,
+        )
     gain = extended + b'"reference_gain_reg45"\0es7210_gain_readback\0'
     result = inspect_image(image(gain, project=project), ELF_SHA, SLOT_CSV, aec_stop=True)
     assert result["reference_gain_db"] == 24

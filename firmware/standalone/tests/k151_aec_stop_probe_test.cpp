@@ -52,6 +52,43 @@ void establish_tone(Probe& probe) {
   assert(feed(probe, 720, Signal::tone));
 }
 
+void test_phase_continuity_uses_only_complete_playback_blocks() {
+  Probe steady, reversed;
+  establish_baseline(steady);
+  establish_baseline(reversed);
+  assert(steady.reference_levels().phase_continuity.blocks == 0);
+  std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots> block{};
+  for (auto* probe : {&steady, &reversed}) {
+    for (size_t i = 0; i < Probe::kFramesPerBlock; ++i) {
+      const auto value = tone[Probe::kFramesPerBlock + (i + 5) % 24];
+      const bool reverse = probe == &reversed && (i / Probe::kSpectrumFrames) % 2;
+      block[i * Probe::kSlots + Probe::kReferenceSlot] =
+          static_cast<int16_t>(reverse ? -value : value);
+    }
+    assert(probe->observe(720, block));
+    assert(std::ranges::all_of(block, [](auto value) { return value == 0; }));
+    assert(probe->reference_levels().longest_tone_run == 10);
+    assert(probe->reference_levels().phase_continuity.blocks == 1);
+  }
+  const auto& a = steady.reference_levels().phase_continuity;
+  const auto& b = reversed.reference_levels().phase_continuity;
+  assert(a.window_sum_sq > 0 && a.window_sum_sq == b.window_sum_sq);
+  assert(a.vector_sum_sq == 10 * a.window_sum_sq);
+  assert(b.vector_sum_sq * 25 == a.vector_sum_sq);
+
+  assert(steady.mark_stop(960));
+  assert(feed(steady, 960, Signal::quiet));
+  assert(a.blocks == 1);
+
+  assert(!feed(reversed, 960, Signal::clipped));
+  assert(b.blocks == 1);
+  Probe quiet;
+  establish_baseline(quiet);
+  assert(feed(quiet, 720, Signal::mic_only));
+  const auto& q = quiet.reference_levels().phase_continuity;
+  assert(q.blocks == 1 && q.window_sum_sq == 0 && q.vector_sum_sq == 0);
+}
+
 void test_failure_spectrum() {
   using Block = std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots>;
   constexpr double kTwoPi = 6.283185307179586;
@@ -145,6 +182,7 @@ void test_failure_spectrum() {
 }
 
 int main() {
+  test_phase_continuity_uses_only_complete_playback_blocks();
   test_failure_spectrum();
   for (const auto frequency : {500, 1000, 2000}) {
     K151AecSpectrum spectrum;

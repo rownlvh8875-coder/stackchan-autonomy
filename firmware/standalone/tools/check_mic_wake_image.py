@@ -69,6 +69,9 @@ def inspect_image(
         amp_marker = b'"aec_amp_format"' in app
         if amp_marker != (b'"aw88298_i2sctrl"' in app):
             raise ValueError("Incomplete AW88298 format readback marker")
+        phase_marker = b'"aec_phase_continuity"' in app
+        if phase_marker != (b'"phase_continuity"' in app):
+            raise ValueError("Incomplete AEC phase continuity marker")
         return {
             **envelope,
             **validate_slot(partition_csv, SLOT_OFFSET, envelope["erase_span_bytes"]),
@@ -94,6 +97,7 @@ def inspect_image(
             **({"reference_residual_spectrum": True} if residual_marker else {}),
             **({"reference_gain_db": 24} if gain_marker else {}),
             **({"reference_amp_format_readback": True} if amp_marker else {}),
+            **({"reference_phase_continuity": True} if phase_marker else {}),
             "microphone_enabled": False,
             "raw_pcm_exported": False,
             "cloud_enabled": False,

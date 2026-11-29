@@ -192,7 +192,13 @@ def test_aec_gain_compares_verified_mic3_before_tone(aec_gain_binary, case):
         timeout=10,
     )
     assert process.returncode == 0, process.stderr
-    cue, observations, _, _, amp_format, report = map(json.loads, process.stdout.splitlines())
+    cue, observations, _, _, amp_format, phase, report = map(
+        json.loads, process.stdout.splitlines()
+    )
+    assert phase == {
+        "aec_phase_continuity": "K151_AEC_REFERENCE_STOP_V1",
+        "phase_continuity": {"blocks": 0, "vector_sum_sq": 0, "window_sum_sq": 0},
+    }
     assert cue == {"mic_trial": "SPEAKER_STOP_ARMED", "operating_admission": False}
     assert len(process.stdout.splitlines()[1].encode("ascii")) + 1 <= 512
     assert report["pcm_blocks"] == 0
@@ -231,9 +237,10 @@ def test_aec_prepare_failure_identifies_the_driver_boundary(aec_probe_binary, ca
         timeout=10,
     )
     assert process.returncode == 0, process.stderr
-    observations, spectrum, residual, amp_format, report = map(
+    observations, spectrum, residual, amp_format, phase, report = map(
         json.loads, process.stdout.splitlines()
     )
+    assert phase["phase_continuity"] == {"blocks": 0, "vector_sum_sq": 0, "window_sum_sq": 0}
     assert observations == {
         "aec_observations": "K151_AEC_REFERENCE_STOP_V1",
         "adc_clock": None,

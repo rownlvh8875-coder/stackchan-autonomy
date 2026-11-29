@@ -153,6 +153,11 @@ void print_aec_observations(const Report& report) {
   if (report.aw88298_i2sctrl)
     std::snprintf(i2sctrl, sizeof(i2sctrl), "%u", unsigned(*report.aw88298_i2sctrl));
   std::printf("{\"aec_amp_format\":\"K151_AEC_REFERENCE_STOP_V1\",\"aw88298_i2sctrl\":%s}\n", i2sctrl);
+  const auto& phase = report.reference_levels.phase_continuity;
+  std::printf("{\"aec_phase_continuity\":\"K151_AEC_REFERENCE_STOP_V1\","
+              "\"phase_continuity\":{\"blocks\":%u,\"vector_sum_sq\":%llu,\"window_sum_sq\":%llu}}\n",
+              unsigned(phase.blocks), static_cast<unsigned long long>(phase.vector_sum_sq),
+              static_cast<unsigned long long>(phase.window_sum_sq));
 }
 #endif
 }

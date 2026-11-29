@@ -39,6 +39,8 @@ AEC_STOP_MODE = "AEC_REFERENCE_SCREEN_STOP"
 AEC_STOP_OK = "reference_cutoff_bracketed"
 AEC_PLAYBACK_WINDOWS_MAX = 2970
 AEC_WINDOW_ENERGY_MAX = 24 * 32768**2
+AEC_PHASE_WINDOWS_PER_BLOCK = 10
+AEC_PHASE_WINDOW_PROJECTION_MAX = 2 * (24 * 32767 * 64 // 16) ** 2
 AEC_RESIDUAL_BIN_COUNT = 21
 AEC_LEVELS_SCOPE = "ONE_AEC_REFERENCE_LEVELS_AND_OTA1_RESTORE"
 AEC_LEVELS_MODE = "AEC_REFERENCE_LEVELS_NO_TOUCH"
@@ -492,6 +494,7 @@ def validate_aec_observations(record):
         "residual_spectrum",
         "reference_gain_reg45",
         "aw88298_i2sctrl",
+        "phase_continuity",
     } != {
         "adc_clock",
         "spectrum",
@@ -518,6 +521,35 @@ def validate_aec_observations(record):
             and len(value) == size
             and all(bounded(item, maximum) for item in value)
         )
+
+    if "phase_continuity" in evidence:
+        phase = evidence["phase_continuity"]
+        levels = record.get("reference_levels")
+        block_limit = record["pcm_blocks"]
+        if levels is not None:
+            block_limit = min(
+                block_limit, levels["playback_windows"] // AEC_PHASE_WINDOWS_PER_BLOCK
+            )
+        if (
+            not isinstance(phase, dict)
+            or set(phase) != {"blocks", "vector_sum_sq", "window_sum_sq"}
+            or not bounded(phase["blocks"], block_limit)
+            or (
+                record["result"] == "ended_without_screen_stop"
+                and (
+                    levels is None
+                    or phase["blocks"] * AEC_PHASE_WINDOWS_PER_BLOCK != levels["playback_windows"]
+                )
+            )
+            or not bounded(
+                phase["window_sum_sq"],
+                phase["blocks"] * AEC_PHASE_WINDOWS_PER_BLOCK * AEC_PHASE_WINDOW_PROJECTION_MAX,
+            )
+            or not bounded(
+                phase["vector_sum_sq"], AEC_PHASE_WINDOWS_PER_BLOCK * phase["window_sum_sq"]
+            )
+        ):
+            raise ValueError("Invalid AEC phase continuity summary")
 
     clock = evidence["adc_clock"]
     spectrum = evidence["spectrum"]
@@ -1171,6 +1203,7 @@ def receive_once(
                     or "failure_spectrum" in record
                     or "residual_spectrum" in record
                     or "aw88298_i2sctrl" in record
+                    or "phase_continuity" in record
                     or record.pop("aec_observations") != AEC_STOP_PROTOCOL
                 ):
                     raise ValueError("Unexpected or repeated AEC observations")
@@ -1206,6 +1239,16 @@ def receive_once(
                 ):
                     raise ValueError("Unexpected or repeated AW88298 format readback")
                 aec_observations["aw88298_i2sctrl"] = record["aw88298_i2sctrl"]
+            elif "aec_phase_continuity" in record:
+                if (
+                    aec_observations is None
+                    or report is not None
+                    or "phase_continuity" in aec_observations
+                    or set(record) != {"aec_phase_continuity", "phase_continuity"}
+                    or record["aec_phase_continuity"] != AEC_STOP_PROTOCOL
+                ):
+                    raise ValueError("Unexpected or repeated AEC phase continuity")
+                aec_observations["phase_continuity"] = record["phase_continuity"]
             elif (
                 "tx_dma_probe" in record or "speaker_probe" in record or "aec_stop_trial" in record
             ):
@@ -1397,6 +1440,7 @@ def _aec_levels_passed(
     require_failure_spectrum=False,
     require_residual_spectrum=False,
     require_reference_gain_24db=False,
+    require_phase_continuity=False,
 ):
     evidence = report.get("reference_observations", {})
     return (
@@ -1409,6 +1453,7 @@ def _aec_levels_passed(
         and (not require_failure_spectrum or "failure_spectrum" in evidence)
         and (not require_residual_spectrum or "residual_spectrum" in evidence)
         and (not require_reference_gain_24db or evidence.get("reference_gain_reg45") == 0x18)
+        and (not require_phase_continuity or "phase_continuity" in evidence)
     )
 
 
@@ -1428,6 +1473,7 @@ def main():
     parser.add_argument("--require-failure-spectrum", action="store_true")
     parser.add_argument("--require-residual-spectrum", action="store_true")
     parser.add_argument("--require-reference-gain-24db", action="store_true")
+    parser.add_argument("--require-phase-continuity", action="store_true")
     args = parser.parse_args()
     if not args.speaker and args.speaker_protocol != SPEAKER_PROTOCOL:
         parser.error("--speaker-protocol requires --speaker")
@@ -1439,6 +1485,8 @@ def main():
         parser.error("--require-residual-spectrum requires --aec-levels")
     if args.require_reference_gain_24db and not args.aec_levels:
         parser.error("--require-reference-gain-24db requires --aec-levels")
+    if args.require_phase_continuity and not args.aec_levels:
+        parser.error("--require-phase-continuity requires --aec-levels")
     try:
         port_name, digest = verified_port(
             args.review_dir,
@@ -1530,6 +1578,7 @@ def main():
                 require_failure_spectrum=args.require_failure_spectrum,
                 require_residual_spectrum=args.require_residual_spectrum,
                 require_reference_gain_24db=args.require_reference_gain_24db,
+                require_phase_continuity=args.require_phase_continuity,
             )
         )
     expected = (

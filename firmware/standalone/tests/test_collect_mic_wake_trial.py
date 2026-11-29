@@ -1379,6 +1379,43 @@ def test_aec_observation_record_is_bounded_and_bound_to_result(receiver, aec_lev
         assert port.writes[-1] == b"STOP\n"
 
 
+@pytest.mark.parametrize("case", ["valid", "duplicate", "invalid_ratio", "wrong_count", "bool"])
+def test_aec_phase_continuity_record(receiver, aec_levels_report, case):
+    protocol = receiver.AEC_STOP_PROTOCOL
+    blocks = aec_levels_report["reference_levels"]["playback_windows"] // 10
+    phase = {"blocks": blocks, "vector_sum_sq": 900, "window_sum_sq": 100}
+    if case == "invalid_ratio":
+        phase["vector_sum_sq"] = 1001
+    elif case == "wrong_count":
+        phase["blocks"] -= 1
+    elif case == "bool":
+        phase["window_sum_sq"] = True
+    evidence = {
+        "aec_observations": protocol,
+        "adc_clock": [193, 32],
+        "spectrum": None,
+        "stop_source": None,
+    }
+    sample = {"aec_phase_continuity": protocol, "phase_continuity": phase}
+    challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
+    records = [evidence, sample]
+    if case == "duplicate":
+        records.append(sample)
+    port = FakeSerial(
+        [challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, *records, aec_levels_report, HOLD]
+    )
+    assert len(json.dumps(sample).encode("ascii")) < receiver.WIRE_LIMIT
+    if case == "valid":
+        report = receiver.receive_once(port, lambda: None, speaker=True, speaker_protocol=protocol)
+        assert report["reference_observations"]["phase_continuity"] == phase
+        assert receiver._aec_levels_passed(report, require_phase_continuity=True)
+        assert not receiver._aec_levels_passed(aec_levels_report, require_phase_continuity=True)
+    else:
+        with pytest.raises(ValueError):
+            receiver.receive_once(port, lambda: None, speaker=True, speaker_protocol=protocol)
+        assert port.writes[-1] == b"STOP\n"
+
+
 @pytest.mark.parametrize(
     "case",
     [

@@ -38,6 +38,12 @@ class K151AecStopProbe final {
     uint64_t residual_energy = 0;
   };
 
+  struct PhaseContinuity {
+    uint32_t blocks = 0;
+    uint64_t vector_sum_sq = 0;
+    uint64_t window_sum_sq = 0;
+  };
+
   struct ReferenceLevels {
     uint64_t baseline_energy_max = 0;
     uint64_t playback_energy_max = 0;
@@ -47,6 +53,7 @@ class K151AecStopProbe final {
     uint32_t coherent_windows = 0;
     uint32_t longest_tone_run = 0;
     CoherenceFailures coherence_failures{};
+    PhaseContinuity phase_continuity{};
   };
   const ReferenceLevels& reference_levels() const { return levels_; }
 
@@ -73,12 +80,13 @@ class K151AecStopProbe final {
       return reject();
     static_assert(kSpectrumFrames == 2 * kWindowFrames);
     static_assert(kFramesPerBlock / kWindowFrames <= 16);
+    BlockProjection projection{};
     uint16_t failed_windows = 0;
     uint32_t offset = 0;
     for (; offset < kFramesPerBlock; offset += kWindowFrames) {
       const auto view = block.subspan(offset * kSlots, kWindowFrames * kSlots);
       const auto failures_before = levels_.coherence_failures.windows;
-      if (!observe_window(first + offset, view)) break;
+      if (!observe_window(first + offset, view, projection)) break;
       if (levels_.coherence_failures.windows != failures_before)
         failed_windows |= static_cast<uint16_t>(1u << (offset / kWindowFrames));
     }
@@ -86,6 +94,13 @@ class K151AecStopProbe final {
     failed_windows &= static_cast<uint16_t>((1u << completed_windows) - 1);
     observe_bands(std::span<const int16_t, kFramesPerBlock * kSlots>(block), failed_windows);
     if (offset != kFramesPerBlock) return false;
+    if (phase_ == Phase::tone) {
+      auto& phase = levels_.phase_continuity;
+      ++phase.blocks;
+      phase.vector_sum_sq += static_cast<uint64_t>(
+          projection.sine * projection.sine + projection.cosine * projection.cosine);
+      phase.window_sum_sq += projection.window_sum_sq;
+    }
     next_frame_ += kFramesPerBlock;
     return true;
   }
@@ -131,7 +146,23 @@ class K151AecStopProbe final {
       0, 17, 32, 45, 55, 62, 64, 62, 55, 45, 32, 17,
       0, -17, -32, -45, -55, -62, -64, -62, -55, -45, -32, -17};
 
-  bool observe_window(uint32_t first, std::span<const int16_t> window) {
+  struct BlockProjection {
+    int64_t sine = 0;
+    int64_t cosine = 0;
+    uint64_t window_sum_sq = 0;
+
+    void add(int64_t s, int64_t c) {
+      // Keep the sum of squares over the entire run within uint64_t.
+      // Scaling applies only to this aggregate, independent of the STOP test.
+      s /= 16;
+      c /= 16;
+      sine += s;
+      cosine += c;
+      window_sum_sq += static_cast<uint64_t>(s * s + c * c);
+    }
+  };
+
+  bool observe_window(uint32_t first, std::span<const int16_t> window, BlockProjection& block) {
     uint64_t energy = 0;
     int64_t sine = 0, cosine = 0, sum = 0;
     int64_t low = std::numeric_limits<int16_t>::max(), high = std::numeric_limits<int16_t>::min();
@@ -159,6 +190,7 @@ class K151AecStopProbe final {
     const bool coherent = energy != 0 && projection >= energy * kWindowFrames * 1024;
     const bool tone = above_floor && coherent;
     if (phase_ == Phase::tone) {
+      block.add(sine, cosine);
       ++levels_.playback_windows;
       levels_.playback_energy_max = std::max(levels_.playback_energy_max, energy);
       // The two quadratures use a basis scaled by 64. Normalize the
