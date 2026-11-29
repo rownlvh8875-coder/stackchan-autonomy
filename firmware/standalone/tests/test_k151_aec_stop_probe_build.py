@@ -52,6 +52,14 @@ def test_aec_stop_probe_analyzes_only_the_reference_lane(compile_probe):
     assert not compile_probe("tests/k151_aec_stop_probe_test.cpp")
 
 
+def test_stop_cutoff_after_dc_separation_on_synthetic_dma(compile_probe):
+    assert not compile_probe(
+        "tests/k151_aec_dma_test.cpp",
+        "esp_app/main/k151_aec_dma.cpp",
+        args=("dc_separation",),
+    )
+
+
 def test_app_entrypoint_exports_only_synthetic_summary(compile_probe, tmp_path):
     entrypoint = tmp_path / "host_main.cpp"
     entrypoint.write_text('extern "C" void app_main();\nint main() { app_main(); }\n')

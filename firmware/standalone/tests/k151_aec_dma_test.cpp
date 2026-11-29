@@ -2,9 +2,11 @@
 #include "k151_aec_dma.hpp"
 #include "k151_aec_observation.hpp"
 #include "k151_aec_timeline.hpp"
+#include "k151_probe_tone.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <numeric>
 #include <string_view>
 
 using namespace stackchan::standalone;
@@ -129,6 +131,123 @@ void check_cutoff_with_late_stop_publication(std::string_view scenario) {
   end_k151_aec_dma();
 }
 
+constexpr uint32_t kWindowSamples = Probe::kSampleRate / 1000;
+constexpr uint32_t kStopBlock = 960;
+constexpr uint32_t kPostStart = kStopBlock + Probe::kFramesPerBlock;
+using Tail = std::array<std::array<int16_t, kWindowSamples>, 120>;
+enum class TailPattern { dc_after_tone, nine_quiet, ten_quiet, sustained_tone };
+
+Tail make_tail(TailPattern pattern) {
+  constexpr auto tone = k151_probe_tone<Probe::kFramesPerBlock * 3>();
+  Tail tail{};
+  unsigned transients = 0;
+  for (size_t ms = 0; ms < tail.size(); ++ms) {
+    auto& window = tail[ms];
+    // Approximate the recorded DC and 1 kHz energies with integer-mean signals.
+    const int16_t dc = ms < 37 ? 14 : 13;
+    window.fill(dc);
+    if (ms < 2 || pattern == TailPattern::sustained_tone) {
+      for (size_t i = 0; i < window.size(); ++i)
+        window[i] += tone[Probe::kFramesPerBlock + i] / 156;
+      continue;
+    }
+    if (pattern == TailPattern::dc_after_tone) continue;
+    // Move the final two transients by 1 ms to switch between 9 and 10 ms suffixes.
+    const size_t last_transient = pattern == TailPattern::ten_quiet ? 109 : 110;
+    const bool transient = ms < 108 ? ms % 10 == 9
+                                    : ms == last_transient - 1 || ms == last_transient;
+    if (transient) {
+      const int16_t pulse = transients++ < 8 ? 18 : 17;
+      window[0] += pulse;
+      window[1] -= pulse;
+    }
+  }
+  return tail;
+}
+
+struct Replay {
+  Probe::PostStopLevels levels;
+  std::optional<Probe::Cutoff> timing;
+};
+
+Replay replay_tail(const Tail& tail, bool separate_dc) {
+  // The real DMA port is one-shot. Give each comparison its own analyzer
+  // and EOF timeline, just as in a fresh acquisition.
+  Probe analyzer;
+  K151AecTimeline timeline;
+  int64_t eof_us = 0;
+  for (uint32_t first = 0; first < kPostStart + tail.size() * kWindowSamples;
+       first += Probe::kFramesPerBlock) {
+    PcmBlock pcm{};
+    if (first >= kPostStart) {
+      const auto offset = (first - kPostStart) / kWindowSamples;
+      for (size_t j = 0; j < Probe::kFramesPerBlock / kWindowSamples; ++j) {
+        const auto& window = tail[offset + j];
+        const int sum = std::accumulate(window.begin(), window.end(), 0);
+        assert(sum % static_cast<int>(kWindowSamples) == 0);
+        const int dc = separate_dc ? sum / static_cast<int>(kWindowSamples) : 0;
+        for (size_t i = 0; i < window.size(); ++i)
+          pcm[(j * kWindowSamples + i) * Probe::kSlots + Probe::kReferenceSlot] = window[i] - dc;
+      }
+    } else if (first >= Probe::kBaselineFrames) {
+      for (size_t i = 0; i < Probe::kFramesPerBlock; ++i)
+        pcm[i * Probe::kSlots + Probe::kReferenceSlot] = i % kWindowSamples < 12 ? 800 : -800;
+    }
+    eof_us += 10'000;
+    assert(timeline.accept(first, eof_us));
+    if (first == Probe::kBaselineFrames) assert(analyzer.begin_tone(60'720));
+    if (first == kStopBlock) {
+      const auto bracket = timeline.stop_bracket(48'000);
+      assert(bracket && bracket->first_frame == kStopBlock && bracket->end_frame == kPostStart);
+      assert(analyzer.mark_stop(bracket->first_frame));
+    }
+    assert(analyzer.observe(first, pcm));
+    assert(std::ranges::all_of(pcm, [](auto sample) { return sample == 0; }));
+  }
+  const Replay replay{analyzer.post_stop_levels(), analyzer.cutoff()};
+  assert(analyzer.reference_levels().baseline_energy_max == 0);
+  assert(replay.levels.windows == tail.size() && replay.levels.quiet_limit == 4);
+  assert(analyzer.fault() == Probe::Fault::none);
+  return replay;
+}
+
+void check_dc_separation() {
+  const auto dc_tail = make_tail(TailPattern::dc_after_tone);
+  const auto raw = replay_tail(dc_tail, false);
+  const auto centered = replay_tail(dc_tail, true);
+  assert(raw.levels.quiet_windows == 0 && raw.levels.last_tone_end_ms == 2 && !raw.timing);
+  assert(centered.levels.dc_energy == 0 && centered.levels.longest_quiet_run == 118 &&
+         centered.levels.tone_energy == raw.levels.tone_energy);
+  assert(centered.timing && centered.timing->stop_frame == kStopBlock);
+  assert(centered.timing->first_possible_frame == kPostStart + kWindowSamples &&
+         centered.timing->quiet_by_frame == kPostStart + 3 * kWindowSamples);
+
+  // The raw summaries match, including the last coherent tone. Their order
+  // alone decides whether the unchanged detector can confirm quiet.
+  for (auto pattern : {TailPattern::nine_quiet, TailPattern::ten_quiet}) {
+    const auto tail = make_tail(pattern);
+    const auto unfiltered = replay_tail(tail, false);
+    assert(!unfiltered.timing && unfiltered.levels.quiet_windows == 0);
+    assert(unfiltered.levels.total_energy == 534'000 && unfiltered.levels.dc_energy == 510'696 &&
+           unfiltered.levels.tone_energy == 15'770 && unfiltered.levels.last_tone_end_ms == 2);
+    const auto ac = replay_tail(tail, true);
+    assert(ac.levels.dc_energy == 0 && ac.levels.quiet_windows == 106 &&
+           ac.levels.total_energy == unfiltered.levels.total_energy - unfiltered.levels.dc_energy &&
+           ac.levels.tone_energy == unfiltered.levels.tone_energy);
+    if (pattern == TailPattern::nine_quiet) {
+      assert(ac.levels.longest_quiet_run == 9 && !ac.timing);
+    } else {
+      assert(ac.levels.longest_quiet_run == 10 && ac.timing);
+      assert(ac.timing->first_possible_frame == kPostStart + kWindowSamples &&
+             ac.timing->quiet_by_frame == kPostStart + 111 * kWindowSamples);
+    }
+  }
+
+  const auto still_playing = replay_tail(make_tail(TailPattern::sustained_tone), true);
+  assert(!still_playing.timing && still_playing.levels.dc_energy == 0 &&
+         still_playing.levels.quiet_windows == 0 && still_playing.levels.last_tone_end_ms == 120);
+}
+
 void check_bad_baseline(std::string_view scenario) {
   K151AecObservation observation;
   assert(begin_k151_aec_dma());
@@ -158,6 +277,10 @@ extern "C" esp_err_t i2s_channel_register_event_callback(
 int main(int argc, char** argv) {
   assert(attach_k151_aec_dma(nullptr)); // Host stub supplies the callback.
   const std::string_view scenario = argc > 1 ? argv[1] : "";
+  if (scenario == "dc_separation") {
+    check_dc_separation();
+    return 0;
+  }
   if (scenario == "late_stop" || scenario == "missing_tone" || scenario == "not_quiet" ||
       scenario == "dc_after_stop") {
     check_cutoff_with_late_stop_publication(scenario);
