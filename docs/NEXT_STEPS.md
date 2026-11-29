@@ -38,6 +38,8 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 확인했다. 실제 전원·리셋·전기적 음소거 근거와 통합 실물 결과가 필요하다.
 같은 소스의 공개 대화 HOLD 이미지, 재부팅 예산과 OTA1·NVS 복구를
 오프라인에서 다시 검증했다.
+위상 진단 1회와 순정 복구를 같은 범위로 묶었다. 실행기·ROM 모의
+검증을 마쳤고 실제 보드 쓰기 승인을 기다린다.
 이 진단은 통합 대화의 전원·리셋 근거를 별도로
 대체할 수 없다. 운영 경로의 오프라인 검증에는 공개 HOLD 빌드와
 모의 입력을 사용한다. Windows에서 재부팅 부팅 정책, 음성·STOP,
@@ -98,6 +100,12 @@ APT 오류는 `Could not wait for server fd - select (11: Resource temporarily u
 [PR CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46245056002) ·
 [push CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46245051372) ·
 [ESP32-S3 빌드](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46245056007)
+
+`371bed8`은 PR·push Python 검사와 PR의 Linux Assist 복구 및
+ESP32-S3 빌드를 모두 통과했다.
+[PR CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46249709944) ·
+[push CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46249705370) ·
+[ESP32-S3 빌드](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46249709940)
 
 ## 2026-11-29 Windows 3.11 Mock CLI 시간 초과
 
