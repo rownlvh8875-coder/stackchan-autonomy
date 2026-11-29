@@ -66,6 +66,9 @@ def inspect_image(
         gain_marker = b'"reference_gain_reg45"' in app
         if gain_marker != (b"es7210_gain_readback\0" in app):
             raise ValueError("Incomplete AEC gain readback marker")
+        amp_marker = b'"aec_amp_format"' in app
+        if amp_marker != (b'"aw88298_i2sctrl"' in app):
+            raise ValueError("Incomplete AW88298 format readback marker")
         return {
             **envelope,
             **validate_slot(partition_csv, SLOT_OFFSET, envelope["erase_span_bytes"]),
@@ -90,6 +93,7 @@ def inspect_image(
             "reference_failure_spectrum": True,
             **({"reference_residual_spectrum": True} if residual_marker else {}),
             **({"reference_gain_db": 24} if gain_marker else {}),
+            **({"reference_amp_format_readback": True} if amp_marker else {}),
             "microphone_enabled": False,
             "raw_pcm_exported": False,
             "cloud_enabled": False,

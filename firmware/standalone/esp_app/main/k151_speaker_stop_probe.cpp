@@ -45,6 +45,7 @@ struct Report {
   Aec::ReferenceLevels reference_levels{};
   K151AecSpectrum::Summary spectrum{};
   std::optional<std::array<uint8_t, 2>> adc_clock{};
+  std::optional<uint16_t> aw88298_i2sctrl{};
   std::optional<K151AecStopSource> stop_source{};
 #ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
   std::optional<uint8_t> reference_gain{};
@@ -148,6 +149,10 @@ void print_aec_observations(const Report& report) {
     std::puts("{\"aec_failure_spectrum\":\"K151_AEC_REFERENCE_STOP_V1\",\"failure_spectrum\":null}");
   }
   print_aec_residual_spectrum(related);
+  char i2sctrl[6] = "null";
+  if (report.aw88298_i2sctrl)
+    std::snprintf(i2sctrl, sizeof(i2sctrl), "%u", unsigned(*report.aw88298_i2sctrl));
+  std::printf("{\"aec_amp_format\":\"K151_AEC_REFERENCE_STOP_V1\",\"aw88298_i2sctrl\":%s}\n", i2sctrl);
 }
 #endif
 }
@@ -165,6 +170,7 @@ class K151SpeakerStopProbe final {
     result.stop.cleanup_stage = codec_.speaker_cleanup_stage();
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
     result.adc_clock = codec_.aec_clock_registers();
+    result.aw88298_i2sctrl = codec_.aec_amp_format_register();
 #ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
     result.reference_gain = codec_.aec_gain_register();
 #endif

@@ -560,16 +560,26 @@ bool K151CodecPort::start_aec_reference() {
 }
 
 bool K151CodecPort::set_aec_amp_frame() {
+  aec_amp_format_register_.reset();
   if (!input_allowed() || !out_control_.aw88298_standby_verified()) return false;
   const auto* control = out_control_.interface();
   std::array<uint8_t, 2> frame{}, observed{};
-  if (control->read_reg(control, 0x06, 1, frame.data(), frame.size()) != ESP_CODEC_DEV_OK ||
-      !input_allowed()) return false;
-  // AW88298 I2SBCK[5:4] = 2 (64fs); retain format, channel and attenuation.
+  const auto read_format = [&](auto& bytes) {
+    if (!input_allowed() ||
+        control->read_reg(control, 0x06, 1, bytes.data(), bytes.size()) != ESP_CODEC_DEV_OK ||
+        !input_allowed()) return false;
+    aec_amp_format_register_ = (uint16_t{bytes[0]} << 8) | bytes[1];
+    return true;
+  };
+  // AW88298 I2SCTRL: Philips format, 16-bit setting and 24 kHz must
+  // have been applied by the codec before changing I2SBCK to 64fs.
+  constexpr uint16_t format_and_rate = 0x03cf;
+  constexpr uint16_t philips_16bit_24khz = 0x0005;
+  if (!read_format(frame) || (*aec_amp_format_register_ & format_and_rate) != philips_16bit_24khz)
+    return false;
   frame[1] = (frame[1] & ~0x30) | 0x20;
   return control->write_reg(control, 0x06, 1, frame.data(), frame.size()) == ESP_CODEC_DEV_OK &&
-      control->read_reg(control, 0x06, 1, observed.data(), observed.size()) == ESP_CODEC_DEV_OK &&
-      frame == observed && input_allowed();
+      read_format(observed) && frame == observed;
 }
 #endif
 

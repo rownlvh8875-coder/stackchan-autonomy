@@ -75,6 +75,7 @@ class K151CodecPort final {
   bool start_aec_reference();
   const char* aec_setup_stage() const { return aec_setup_stage_; }
   const auto& aec_clock_registers() const { return aec_clock_registers_; }
+  auto aec_amp_format_register() const { return aec_amp_format_register_; }
 #ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
   auto aec_gain_register() const { return aec_gain_register_; }
 #endif
@@ -157,6 +158,7 @@ class K151CodecPort final {
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
   const char* aec_setup_stage_ = "audio_admission";
   std::optional<std::array<uint8_t, 2>> aec_clock_registers_;
+  std::optional<uint16_t> aec_amp_format_register_;
 #ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
   std::optional<uint8_t> aec_gain_register_;
 #endif

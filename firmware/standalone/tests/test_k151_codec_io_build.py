@@ -163,6 +163,17 @@ def aec_probe_binary(tmp_path_factory):
     return _build_port(compiler, binary, BASE / "esp_app/main", aec_probe=True)
 
 
+@pytest.mark.parametrize("case", ["valid", "stale_rate", "stale_width", "stale_mode", "lost_write"])
+def test_aec_output_rechecks_amp_format_before_volume(aec_probe_binary, case):
+    result = subprocess.run(
+        [str(aec_probe_binary), f"aec_prepare_amp_format_{case}"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.fixture(scope="module")
 def aec_gain_binary(tmp_path_factory):
     compiler = shutil.which("g++")
@@ -181,10 +192,11 @@ def test_aec_gain_compares_verified_mic3_before_tone(aec_gain_binary, case):
         timeout=10,
     )
     assert process.returncode == 0, process.stderr
-    cue, observations, _, _, report = map(json.loads, process.stdout.splitlines())
+    cue, observations, _, _, amp_format, report = map(json.loads, process.stdout.splitlines())
     assert cue == {"mic_trial": "SPEAKER_STOP_ARMED", "operating_admission": False}
     assert len(process.stdout.splitlines()[1].encode("ascii")) + 1 <= 512
     assert report["pcm_blocks"] == 0
+    assert amp_format == {"aec_amp_format": "K151_AEC_REFERENCE_STOP_V1", "aw88298_i2sctrl": None}
     if case == "gain_readback":
         assert observations["reference_gain_reg45"] == 0x18
         assert (report["result"], report["reference_failure"]) == (
@@ -219,7 +231,9 @@ def test_aec_prepare_failure_identifies_the_driver_boundary(aec_probe_binary, ca
         timeout=10,
     )
     assert process.returncode == 0, process.stderr
-    observations, spectrum, residual, report = map(json.loads, process.stdout.splitlines())
+    observations, spectrum, residual, amp_format, report = map(
+        json.loads, process.stdout.splitlines()
+    )
     assert observations == {
         "aec_observations": "K151_AEC_REFERENCE_STOP_V1",
         "adc_clock": None,
@@ -235,6 +249,7 @@ def test_aec_prepare_failure_identifies_the_driver_boundary(aec_probe_binary, ca
         "aec_residual_spectrum": "K151_AEC_REFERENCE_STOP_V1",
         "residual_spectrum": None,
     }
+    assert amp_format == {"aec_amp_format": "K151_AEC_REFERENCE_STOP_V1", "aw88298_i2sctrl": None}
     assert (report["result"], report["failure_stage"]) == ("preparation_failed", stage)
     assert report["pcm_blocks"] == 0 and report["reference_timing"] is None
 

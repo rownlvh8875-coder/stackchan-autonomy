@@ -37,6 +37,7 @@ struct Dev { const audio_codec_data_if_t* data{}; esp_codec_dev_type_t type{}; b
 namespace {
 std::string mode;
 bool aec_prepare_probe() { return mode.starts_with("aec_prepare_"); }
+bool aec_amp_format_probe() { return mode.starts_with("aec_prepare_amp_format_"); }
 bool screen_stop_probe() {
   return aec_prepare_probe() || mode.starts_with("speaker_probe_screen_stop_");
 }
@@ -184,12 +185,28 @@ bool fail_rx_disable=false;
 bool inject_speaker_tx_pair = false;
 bool switch_off_seen_with_codec_clock = false;
 std::array<std::array<uint8_t, 2>, 16> amp_registers{};
+unsigned aec_amp_volume_calls = 0;
 std::array<uint8_t, 256> aec_adc_registers{};
 bool ctrl_open(const audio_codec_ctrl_if_t* h) {assert(h==&controls[0] || h==&controls[1]);return true;}
 int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,bool write) {
   assert(h==&controls[0] || h==&controls[1]);const bool out=h==&controls[0];
   assert(reg_len==1 && data && n==(out?2:1));
   auto* bytes=static_cast<uint8_t*>(data);
+  if (out && reg == 0x06 && aec_amp_format_probe()) {
+    auto& format = amp_registers[reg];
+    if (!write) {
+      std::copy(format.begin(), format.end(), bytes);
+    } else if (phase == "open") {
+      format = {0x3c, 0x05};
+      if (mode == "aec_prepare_amp_format_stale_rate") format[1] = 0x08;
+      if (mode == "aec_prepare_amp_format_stale_width") format[1] = 0x45;
+      if (mode == "aec_prepare_amp_format_stale_mode") format[0] = 0x3d;
+      phase = "aec_frame";
+    } else if (phase == "aec_frame" && mode != "aec_prepare_amp_format_lost_write") {
+      format = {bytes[0], bytes[1]};
+    }
+    return ESP_CODEC_DEV_OK;
+  }
   if (!out && aec_prepare_probe()) {
     auto& stored = aec_adc_registers.at(reg);
     if (!write) {
@@ -940,6 +957,10 @@ extern "C" int esp_codec_dev_close(esp_codec_dev_handle_t h) {
 extern "C" int esp_codec_dev_set_in_channel_gain(esp_codec_dev_handle_t,uint16_t,float){++gains;codec_operation(1,"gain");return 0;}
 extern "C" int esp_codec_dev_set_out_vol(esp_codec_dev_handle_t,int volume){
   if(speaker_probe())assert(volume==10 && !speaker_unmuted);
+  if (aec_amp_format_probe()) {
+    ++aec_amp_volume_calls;
+    return ESP_CODEC_DEV_INVALID_ARG; // Stop the fixture before unmute or PCM writes.
+  }
   return mode=="speaker_probe_volume"?ESP_CODEC_DEV_INVALID_ARG:0;
 }
 extern "C" int esp_codec_dev_read(esp_codec_dev_handle_t h,void* p,int n){auto* d=static_cast<Dev*>(h);return d->data->read(d->data,static_cast<uint8_t*>(p),n);}
@@ -1027,6 +1048,24 @@ bool k151_conversation_boot_armed() {
 int main(int argc,char** argv) {
   assert(argc==2 || (argc==3 && std::string_view(argv[2])=="--report"));mode=argv[1];
 #ifdef STACKCHAN_K151_SPEAKER_STOP_PROBE
+#ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
+  if (aec_amp_format_probe()) {
+    K151CodecPort codec;
+    assert(codec.prepare(local_owner, local_stop, {true, true}));
+    assert(codec.start_aec_reference());
+    assert(!codec.speaker_on_low_volume(local_owner));
+    assert(aec_amp_volume_calls == (mode == "aec_prepare_amp_format_valid" ? 1u : 0u));
+    const uint16_t expected = mode == "aec_prepare_amp_format_stale_rate" ? 0x3c08 :
+        mode == "aec_prepare_amp_format_stale_width" ? 0x3c45 :
+        mode == "aec_prepare_amp_format_stale_mode" ? 0x3d05 :
+        mode == "aec_prepare_amp_format_lost_write" ? 0x3c05 : 0x3c25;
+    assert(codec.aec_amp_format_register() == expected);
+    assert(!speaker_unmuted && playback_writes == 0);
+    (void)codec.shutdown();
+    assert(!tx.enabled && !rx.enabled && !bus.alive);
+    return 0;
+  }
+#endif
   if (aec_prepare_probe()) {
     report_k151_speaker_stop_probe(local_owner, {true, true}, stop_cue);
     assert(playback_writes==0 && !tx.enabled && !rx.enabled && !bus.alive);

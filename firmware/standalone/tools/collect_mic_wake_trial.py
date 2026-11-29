@@ -491,6 +491,7 @@ def validate_aec_observations(record):
         "failure_spectrum",
         "residual_spectrum",
         "reference_gain_reg45",
+        "aw88298_i2sctrl",
     } != {
         "adc_clock",
         "spectrum",
@@ -523,6 +524,12 @@ def validate_aec_observations(record):
     source = evidence["stop_source"]
     if clock is not None and not vector(clock, 2, 255):
         raise ValueError("Invalid AEC clock readback")
+    if "aw88298_i2sctrl" in evidence:
+        i2sctrl = evidence["aw88298_i2sctrl"]
+        if i2sctrl is not None and not bounded(i2sctrl, 0xFFFF):
+            raise ValueError("Invalid AW88298 format readback")
+        if record["pcm_blocks"] and (i2sctrl is None or i2sctrl & 0x03FF != 0x25):
+            raise ValueError("Playback preceded verified AW88298 format")
     if spectrum is not None and (
         not isinstance(spectrum, dict)
         or set(spectrum) != {"windows_2ms", "max_energy", "peak_energy"}
@@ -1163,6 +1170,7 @@ def receive_once(
                     or aec_observations is not None
                     or "failure_spectrum" in record
                     or "residual_spectrum" in record
+                    or "aw88298_i2sctrl" in record
                     or record.pop("aec_observations") != AEC_STOP_PROTOCOL
                 ):
                     raise ValueError("Unexpected or repeated AEC observations")
@@ -1188,6 +1196,16 @@ def receive_once(
                 ):
                     raise ValueError("Unexpected or repeated AEC residual spectrum")
                 aec_observations["residual_spectrum"] = record["residual_spectrum"]
+            elif "aec_amp_format" in record:
+                if (
+                    aec_observations is None
+                    or report is not None
+                    or "aw88298_i2sctrl" in aec_observations
+                    or set(record) != {"aec_amp_format", "aw88298_i2sctrl"}
+                    or record["aec_amp_format"] != AEC_STOP_PROTOCOL
+                ):
+                    raise ValueError("Unexpected or repeated AW88298 format readback")
+                aec_observations["aw88298_i2sctrl"] = record["aw88298_i2sctrl"]
             elif (
                 "tx_dma_probe" in record or "speaker_probe" in record or "aec_stop_trial" in record
             ):

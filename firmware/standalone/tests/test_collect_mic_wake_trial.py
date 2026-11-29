@@ -1307,7 +1307,20 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
 
 
 @pytest.mark.parametrize(
-    "case", ["valid", "duplicate", "late", "samples", "bad_peak", "no_stop", "wrong_gain"]
+    "case",
+    [
+        "valid",
+        "duplicate",
+        "late",
+        "samples",
+        "bad_peak",
+        "no_stop",
+        "wrong_gain",
+        "amp_format_valid",
+        "amp_format_wrong",
+        "amp_format_missing",
+        "amp_format_bool",
+    ],
 )
 def test_aec_observation_record_is_bounded_and_bound_to_result(receiver, aec_levels_report, case):
     report = aec_levels_report | {
@@ -1336,15 +1349,26 @@ def test_aec_observation_record_is_bounded_and_bound_to_result(receiver, aec_lev
         report = aec_levels_report
     if case == "wrong_gain":
         evidence["reference_gain_reg45"] = 0x10
-    tail = [report, evidence] if case == "late" else [evidence, report]
+    records = [evidence]
+    if case.startswith("amp_format_"):
+        i2sctrl = {
+            "amp_format_valid": 0x3C25,
+            "amp_format_wrong": 0x3C28,
+            "amp_format_missing": None,
+            "amp_format_bool": True,
+        }[case]
+        records.append({"aec_amp_format": protocol, "aw88298_i2sctrl": i2sctrl})
+    tail = [report, evidence] if case == "late" else [*records, report]
     if case == "duplicate":
         tail.insert(0, evidence)
     assert len(json.dumps(evidence).encode("ascii")) < receiver.WIRE_LIMIT
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
     port = FakeSerial([challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, *tail, HOLD])
     options = {"speaker": True, "speaker_protocol": protocol}
-    if case == "valid":
+    if case in ("valid", "amp_format_valid"):
         diagnostics = {key: value for key, value in evidence.items() if key != "aec_observations"}
+        if case == "amp_format_valid":
+            diagnostics["aw88298_i2sctrl"] = 0x3C25
         assert receiver.receive_once(port, lambda: None, **options) == (
             report | {"reference_observations": diagnostics}
         )
@@ -1491,7 +1515,15 @@ def test_largest_aec_observation_record_stays_within_the_serial_limit(receiver, 
         + b"\n"
     )
     assert len(spectrum_line) <= receiver.WIRE_LIMIT
-    full = report | {"reference_observations": evidence | {"failure_spectrum": failure_spectrum}}
+    amp_format = {"aec_amp_format": receiver.AEC_STOP_PROTOCOL, "aw88298_i2sctrl": 0xFC25}
+    assert (
+        len(json.dumps(amp_format, separators=(",", ":")).encode("ascii")) + 1
+        <= receiver.WIRE_LIMIT
+    )
+    full = report | {
+        "reference_observations": evidence
+        | {"failure_spectrum": failure_spectrum, "aw88298_i2sctrl": 0xFC25}
+    }
     assert (
         receiver.validate_output_report(
             full, speaker=True, speaker_protocol=receiver.AEC_STOP_PROTOCOL
