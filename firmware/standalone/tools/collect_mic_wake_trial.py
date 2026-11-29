@@ -297,6 +297,75 @@ AEC_REFERENCE_STAGES = {
     "es7210_slot_readback",
     "es7210_dma_start",
 }
+AEC_BASELINE_FAILURES = {
+    "baseline_clock",
+    "baseline_timeout",
+    "rx_dma",
+    "rx_timeline",
+    "reference_clipped",
+    "reference_sequence",
+}
+AEC_STOP_FAILURES = {
+    "playback_clock",
+    "playback_timeout",
+    "tx_write",
+    "tx_tail",
+    "rx_dma",
+    "rx_timeline",
+    "reference_clipped",
+    "reference_sequence",
+    "reference_tone_lost",
+    "reference_tone_missing",
+    "stop_near_natural_end",
+    "host_revoked",
+    "stop_not_sampled",
+    "stop_clock",
+    "cue_not_sent",
+    "stop_at_boundary",
+    "post_stop_clock",
+    "stop_bracket_missing",
+    "post_stop_window_incomplete",
+    "reference_quiet_unverified",
+}
+AEC_REFERENCE_DIAGNOSTIC = {"screen_stop_sampled", "reference_failure"}
+
+
+def validate_aec_reference_diagnostic(record, result):
+    # Older reviewed V1 images omitted both diagnostic fields.
+    if not AEC_REFERENCE_DIAGNOSTIC.intersection(record):
+        return
+    if not AEC_REFERENCE_DIAGNOSTIC.issubset(record):
+        raise ValueError("Incomplete AEC reference diagnostics")
+    sampled = record["screen_stop_sampled"]
+    reason = record["reference_failure"]
+    if type(sampled) is not bool or (result == AEC_STOP_OK and not sampled):
+        raise ValueError("Invalid AEC STOP sample marker")
+    if result == "baseline_unverified":
+        allowed = AEC_BASELINE_FAILURES
+    elif result == "reference_unverified":
+        allowed = AEC_STOP_FAILURES
+    elif result == "cleanup_failed" and reason is not None:
+        allowed = AEC_BASELINE_FAILURES | AEC_STOP_FAILURES
+    else:
+        allowed = set()
+    if (allowed or reason is not None) and (not isinstance(reason, str) or reason not in allowed):
+        raise ValueError("Invalid AEC reference failure")
+    if (
+        reason
+        in {
+            "stop_clock",
+            "cue_not_sent",
+            "stop_at_boundary",
+            "post_stop_clock",
+            "stop_bracket_missing",
+            "post_stop_window_incomplete",
+            "reference_tone_missing",
+            "reference_quiet_unverified",
+            "stop_near_natural_end",
+        }
+        and not sampled
+    ):
+        raise ValueError("AEC reference failure requires a STOP sample")
 
 
 def validate_aec_report(record):
@@ -305,7 +374,7 @@ def validate_aec_report(record):
     standby = record.get("standby_confirmed")
     timing = record.get("reference_timing")
     if (
-        set(record) - {"failure_stage"}
+        set(record) - {"failure_stage"} - AEC_REFERENCE_DIAGNOSTIC
         != {
             "aec_stop_trial",
             "result",
@@ -339,6 +408,7 @@ def validate_aec_report(record):
         )
     ):
         raise ValueError("Invalid AEC reference diagnostic")
+    validate_aec_reference_diagnostic(record, result)
     if "failure_stage" in record:
         stage = record["failure_stage"]
         if result == "preparation_failed":

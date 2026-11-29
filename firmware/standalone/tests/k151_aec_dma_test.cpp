@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "k151_aec_dma.hpp"
+#include "k151_aec_observation.hpp"
 #include "k151_aec_timeline.hpp"
 #include <algorithm>
 #include <array>
@@ -12,6 +13,9 @@ using Probe = K151AecStopProbe;
 using PcmBlock = std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots>;
 i2s_isr_callback_t capture = nullptr;
 int64_t time_us = 0;
+int64_t sampled_stop = -1;
+
+int64_t read_stop() { return sampled_stop; }
 
 void push(PcmBlock& buffer, size_t size) {
   i2s_event_data_t event{buffer.data(), size};
@@ -65,6 +69,68 @@ void check_aligned_cutoff() {
   assert(!k151_aec_dma_faulted());
   end_k151_aec_dma();
 }
+
+void check_cutoff_with_late_stop_publication(std::string_view scenario) {
+  K151AecObservation observation;
+  assert(begin_k151_aec_dma());
+  for (uint32_t origin = 0; origin < 2'640; origin += Probe::kFramesPerBlock) {
+    PcmBlock source{};
+    for (uint32_t i = 0; i < Probe::kFramesPerBlock; ++i) {
+      const auto frame = origin + i;
+      if (scenario != "missing_tone" && frame >= 720 &&
+          (frame < 1'128 || scenario == "not_quiet"))
+        source[i * Probe::kSlots + Probe::kReferenceSlot] = frame % 24 < 12 ? 800 : -800;
+    }
+    push(source, sizeof(source));
+    if (origin < 720) {
+      assert(!observation.pump_baseline());
+      if (origin == 480) assert(!observation.begin_tone(60'720));
+    } else if (origin <= 960) {
+      assert(!observation.pump_playback(read_stop));
+    } else {
+      const auto* failed = observation.pump_after_stop(sampled_stop);
+      if (scenario == "missing_tone") {
+        assert(failed && std::string_view(failed) == "reference_tone_missing");
+        end_k151_aec_dma();
+        return;
+      }
+      assert(!failed);
+      if (origin == 1'200)
+        assert(std::string_view(observation.incomplete_reason()) == "post_stop_window_incomplete");
+    }
+    if (origin == 960) {
+      // EOF has arrived before the playback task sees the STOP timestamp.
+      assert(observation.frames() == 960);
+      sampled_stop = 48'000;
+    }
+  }
+  const auto result = observation.result(sampled_stop);
+  if (scenario == "not_quiet") {
+    assert(!result &&
+           std::string_view(observation.incomplete_reason()) == "reference_quiet_unverified");
+  } else {
+    assert(result && result->bracket.first_frame == 960 && result->bracket.end_frame == 1'200);
+    assert(result->cutoff.first_possible_frame == 1'104 && result->cutoff.quiet_by_frame == 1'152);
+  }
+  end_k151_aec_dma();
+}
+
+void check_bad_baseline(std::string_view scenario) {
+  K151AecObservation observation;
+  assert(begin_k151_aec_dma());
+  PcmBlock source{};
+  push(source, sizeof(source));
+  assert(!observation.pump_baseline());
+  if (scenario == "clock_gap") time_us += 4'000;
+  if (scenario == "clipping") source[Probe::kReferenceSlot] = 32767;
+  push(source, scenario == "bad_descriptor" ? 8 : sizeof(source));
+  const auto* failed = observation.pump_baseline();
+  assert(failed);
+  const auto expected = scenario == "clock_gap" ? "rx_timeline" :
+      scenario == "clipping" ? "reference_clipped" : "rx_dma";
+  assert(std::string_view(failed) == expected);
+  end_k151_aec_dma();
+}
 }
 
 extern "C" int64_t esp_timer_get_time() { return time_us; }
@@ -77,7 +143,16 @@ extern "C" esp_err_t i2s_channel_register_event_callback(
 
 int main(int argc, char** argv) {
   assert(attach_k151_aec_dma(nullptr)); // Host stub supplies the callback.
-  if (argc > 1 && std::string_view(argv[1]) == "cutoff") {
+  const std::string_view scenario = argc > 1 ? argv[1] : "";
+  if (scenario == "late_stop" || scenario == "missing_tone" || scenario == "not_quiet") {
+    check_cutoff_with_late_stop_publication(scenario);
+    return 0;
+  }
+  if (scenario == "clock_gap" || scenario == "clipping" || scenario == "bad_descriptor") {
+    check_bad_baseline(scenario);
+    return 0;
+  }
+  if (scenario == "cutoff") {
     check_aligned_cutoff();
     return 0;
   }

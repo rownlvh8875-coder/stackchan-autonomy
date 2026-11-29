@@ -68,7 +68,20 @@ def test_app_entrypoint_exports_only_synthetic_summary(compile_probe, tmp_path):
     }
 
 
-@pytest.mark.parametrize("args", [(), ("short",), ("cutoff",)])
+@pytest.mark.parametrize(
+    "args",
+    [
+        (),
+        ("short",),
+        ("cutoff",),
+        ("late_stop",),
+        ("clock_gap",),
+        ("clipping",),
+        ("bad_descriptor",),
+        ("missing_tone",),
+        ("not_quiet",),
+    ],
+)
 def test_dma_reference_overrun_short_data_and_aligned_cutoff(compile_probe, args):
     assert not compile_probe(
         "tests/k151_aec_dma_test.cpp", "esp_app/main/k151_aec_dma.cpp", args=args

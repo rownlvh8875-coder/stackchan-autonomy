@@ -1082,6 +1082,62 @@ def test_aec_preparation_failure_reports_the_stage_without_a_playback_cue(
     )
 
 
+@pytest.mark.parametrize(
+    ("reason", "sampled"),
+    [
+        ("tx_write", True),
+        ("rx_timeline", False),
+        ("reference_tone_missing", True),
+        ("stop_not_sampled", False),
+        ("reference_quiet_unverified", True),
+    ],
+)
+def test_aec_reports_reference_failure_at_the_correct_stage(receiver, reason, sampled):
+    protocol = receiver.AEC_STOP_PROTOCOL
+    record = {
+        "aec_stop_trial": protocol,
+        "result": "reference_unverified",
+        "sample_rate_hz": 24_000,
+        "pcm_blocks": 67,
+        "standby_confirmed": True,
+        "operating_admission": False,
+        "failure_stage": None,
+        "reference_timing": None,
+        "screen_stop_sampled": sampled,
+        "reference_failure": reason,
+    }
+    assert (
+        receiver.validate_output_report(record, speaker=True, speaker_protocol=protocol) == record
+    )
+    for corrupt in (
+        {"reference_failure": None},
+        {"reference_failure": "raw_dump"},
+        {"screen_stop_sampled": 1},
+    ):
+        with pytest.raises(ValueError):
+            receiver.validate_output_report(
+                record | corrupt, speaker=True, speaker_protocol=protocol
+            )
+    with pytest.raises(ValueError):
+        receiver.validate_output_report(
+            record | {"result": "ended_without_screen_stop"},
+            speaker=True,
+            speaker_protocol=protocol,
+        )
+    if reason == "reference_tone_missing":
+        with pytest.raises(ValueError, match="requires a STOP sample"):
+            receiver.validate_output_report(
+                record | {"screen_stop_sampled": False}, speaker=True, speaker_protocol=protocol
+            )
+    del record["reference_failure"]
+    with pytest.raises(ValueError, match="Incomplete AEC reference diagnostics"):
+        receiver.validate_output_report(record, speaker=True, speaker_protocol=protocol)
+    del record["screen_stop_sampled"]
+    assert (
+        receiver.validate_output_report(record, speaker=True, speaker_protocol=protocol) == record
+    )
+
+
 def test_aec_cutoff_requires_a_live_cue_and_a_consistent_reference_interval(receiver):
     protocol = receiver.AEC_STOP_PROTOCOL
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
@@ -1093,6 +1149,8 @@ def test_aec_cutoff_requires_a_live_cue_and_a_consistent_reference_interval(rece
         "standby_confirmed": True,
         "operating_admission": False,
         "failure_stage": None,
+        "screen_stop_sampled": True,
+        "reference_failure": None,
         "reference_timing": {
             "gpio_sample_us": 25_000,
             "rx_eof_us": [20_000, 30_000],

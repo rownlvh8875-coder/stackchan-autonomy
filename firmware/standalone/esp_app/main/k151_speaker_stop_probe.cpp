@@ -7,8 +7,7 @@
 #include "k151_speaker_stop_probe.hpp"
 #include "k151_speaker_stop_timing.hpp"
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
-#include "k151_aec_dma.hpp"
-#include "k151_aec_timeline.hpp"
+#include "k151_aec_observation.hpp"
 #endif
 #include <cstdio>
 #include <esp_timer.h>
@@ -22,50 +21,7 @@ constexpr int kRepetitions = 10; // At most 2.5 seconds at 24 kHz.
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
 using Aec = K151AecStopProbe;
 constexpr unsigned kAecToneBlocks = tone.size() * kRepetitions / Aec::kFramesPerBlock;
-constexpr uint32_t kBaselineFrames = 3 * Aec::kFramesPerBlock;
-struct AecStopResult {
-  K151AecTimeline::Bracket bracket;
-  Aec::Cutoff cutoff;
-  int64_t sampled_us;
-};
-
-class AecObservation final {
- public:
-  bool pump(int64_t stop_sampled_us = -1, uint32_t until_frame = Aec::kMaxFrames) {
-    ScopedPcmWipe wipe{block_};
-    for (unsigned i = 0; i < 16 && frames() < until_frame; ++i) {
-      uint32_t first{};
-      int64_t eof{};
-      if (!take_k151_aec_block(block_, first, eof)) break;
-      if (!timeline_.accept(first, eof)) return false;
-      if (stop_sampled_us >= 0 && !bracket_) {
-        bracket_ = timeline_.stop_bracket(stop_sampled_us);
-        if (!bracket_ && eof > stop_sampled_us) return false;
-        if (bracket_ && !analyzer_.mark_stop(bracket_->first_frame)) return false;
-      }
-      if (!analyzer_.observe(first, block_)) return false;
-    }
-    return !k151_aec_dma_faulted();
-  }
-
-  uint32_t frames() const { return timeline_.next_frame(); }
-  bool begin_tone() {
-    return analyzer_.begin_tone(kBaselineFrames + kAecToneBlocks * Aec::kFramesPerBlock);
-  }
-  std::optional<AecStopResult> result(int64_t sampled_us) const {
-    if (!bracket_ || frames() < bracket_->end_frame + 5 * Aec::kFramesPerBlock)
-      return std::nullopt;
-    auto cutoff = analyzer_.cutoff();
-    if (!cutoff) return std::nullopt;
-    return AecStopResult{*bracket_, *cutoff, sampled_us};
-  }
-
- private:
-  K151AecTimeline timeline_;
-  Aec analyzer_;
-  std::optional<K151AecTimeline::Bracket> bracket_;
-  std::array<int16_t, Aec::kFramesPerBlock * Aec::kSlots> block_{};
-};
+constexpr auto kAecPlannedEnd = Aec::kBaselineFrames + kAecToneBlocks * Aec::kFramesPerBlock;
 #endif
 struct StopDiagnostic {
   bool screen_stop_sampled = false;
@@ -83,8 +39,9 @@ struct Report {
   bool standby_confirmed = false;
   StopDiagnostic stop{};
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
-  std::optional<AecStopResult> aec{};
+  std::optional<K151AecStopResult> aec{};
   const char* failure_stage = nullptr;
+  const char* reference_failure = nullptr;
 #endif
 };
 
@@ -170,70 +127,98 @@ class K151SpeakerStopProbe final {
 
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
   Report play_aec(AudioGuard& audio, const std::atomic_bool& owner, K151SpeakerStopCue& cue) {
-    AecObservation observation;
+    K151AecObservation observation;
     if (!codec_.start_aec_reference())
       return {.result = "reference_setup_failed", .failure_stage = codec_.aec_setup_stage()};
     const auto start = esp_timer_get_time();
     int64_t previous = start;
-    const auto elapsed_ok = [&](int64_t from, int64_t limit) {
+    enum class Window { open, expired, clock_fault };
+    const auto window = [&](int64_t from, int64_t limit) {
       const auto now = esp_timer_get_time();
-      if (from < 0 || now < previous || now < from || now - from >= limit) return false;
+      if (from < 0 || now < previous || now < from) return Window::clock_fault;
       previous = now;
-      return true;
+      return now - from < limit ? Window::open : Window::expired;
     };
-    while (observation.frames() < kBaselineFrames) {
+    while (observation.frames() < Aec::kBaselineFrames) {
       if (!owner.load() || stop_.load()) return {"stopped_before_playback"};
-      if (!elapsed_ok(start, 150'000) || !observation.pump(-1, kBaselineFrames))
-        return {"baseline_unverified"};
-      if (observation.frames() < kBaselineFrames) vTaskDelay(1);
+      const auto baseline = window(start, 150'000);
+      if (baseline != Window::open)
+        return {.result = "baseline_unverified",
+                .reference_failure = baseline == Window::clock_fault ? "baseline_clock"
+                                                                     : "baseline_timeout"};
+      if (const auto* reason = observation.pump_baseline())
+        return {.result = "baseline_unverified", .reference_failure = reason};
+      if (observation.frames() < Aec::kBaselineFrames) vTaskDelay(1);
     }
-    if (!observation.begin_tone() || !owner.load() || stop_.load() || !audio.playback_begin())
+    if (const auto* reason = observation.begin_tone(kAecPlannedEnd))
+      return {.result = "baseline_unverified", .reference_failure = reason};
+    if (!owner.load() || stop_.load() || !audio.playback_begin())
       return {"amplifier_start_failed"};
     const auto began = esp_timer_get_time();
     unsigned blocks = 0;
-    bool fault = false;
+    const char* reason = nullptr;
     while (blocks < kAecToneBlocks && owner.load() && !stop_.load()) {
       const auto offset = blocks == 0 ? 0 :
           blocks + 1 == kAecToneBlocks ? tone.size() - Aec::kFramesPerBlock : Aec::kFramesPerBlock;
-      if (!elapsed_ok(began, 2'750'000) ||
-          !codec_.play_mono_24k(std::span(tone).subspan(offset, Aec::kFramesPerBlock))) {
-        fault = true;
+      const auto playing = window(began, 2'750'000);
+      if (playing != Window::open) {
+        reason = playing == Window::clock_fault ? "playback_clock" : "playback_timeout";
+        break;
+      }
+      if (!codec_.play_mono_24k(std::span(tone).subspan(offset, Aec::kFramesPerBlock))) {
+        // A STOP latched between the loop guard and the codec admission can
+        // prevent a write without faulting the transport.
+        if (!stop_.load() || codec_.faulted()) reason = "tx_write";
         break;
       }
       ++blocks;
       if (blocks == 1) cue.pending.store(true);
       if (!owner.load() || stop_.load()) break;
-      if (!observation.pump()) {
-        fault = true;
-        break;
-      }
+      reason = observation.pump_playback(K151DisplayStop::observed_at_us);
+      if (reason) break;
     }
     cue.pending.store(false);
-    if (!fault && owner.load() && !stop_.load() && blocks == kAecToneBlocks &&
-        codec_.wait_for_tx_tail(owner, owner, stop_)) {
-      const bool quiet = audio.playback_end();
-      return {quiet ? "ended_without_screen_stop" : "cleanup_failed", {}, blocks, true, quiet};
+    if (!reason && owner.load() && !stop_.load() && blocks == kAecToneBlocks) {
+      if (codec_.wait_for_tx_tail(owner, owner, stop_)) {
+        const bool quiet = audio.playback_end();
+        return {quiet ? "ended_without_screen_stop" : "cleanup_failed", {}, blocks, true, quiet};
+      }
+      reason = "tx_tail";
     }
 
     // Disable output before any post-STOP observation or wait.
     audio.stop();
     const bool quiet = audio.state() == AudioState::stopped && codec_.speaker_stop_tx_idle();
-    if (!quiet) return {"cleanup_failed", {}, blocks};
-    Report report{"reference_unverified", {}, blocks, false, true};
+    if (!quiet)
+      return {.result = "cleanup_failed", .pcm_blocks = blocks, .reference_failure = reason};
+    Report report{.result = "reference_unverified", .pcm_blocks = blocks,
+                  .standby_confirmed = true, .reference_failure = reason};
+    if (reason) return report;
     const auto sampled = K151DisplayStop::observed_at_us();
-    if (!owner.load() || !stop_.load() || sampled < began || !cue.sent.load() ||
-        blocks == 0 || blocks == kAecToneBlocks || fault)
-      return report;
+    if (!owner.load()) report.reference_failure = "host_revoked";
+    else if (!stop_.load() || sampled < 0) report.reference_failure = "stop_not_sampled";
+    else if (sampled < began) report.reference_failure = "stop_clock";
+    else if (!cue.sent.load()) report.reference_failure = "cue_not_sent";
+    else if (blocks == 0 || blocks == kAecToneBlocks) report.reference_failure = "stop_at_boundary";
+    if (report.reference_failure) return report;
     const auto quiet_at = esp_timer_get_time();
-    while (owner.load() && elapsed_ok(quiet_at, 120'000)) {
-      if (!observation.pump(sampled)) break;
+    while (owner.load()) {
+      const auto observe = window(quiet_at, 120'000);
+      if (observe != Window::open) {
+        report.reference_failure = observe == Window::clock_fault ? "post_stop_clock"
+                                                                 : observation.incomplete_reason();
+        return report;
+      }
+      report.reference_failure = observation.pump_after_stop(sampled);
+      if (report.reference_failure) return report;
       if (auto captured = observation.result(sampled); captured && owner.load()) {
         report.result = "reference_cutoff_bracketed";
         report.aec = captured;
-        break;
+        return report;
       }
       vTaskDelay(1);
     }
+    report.reference_failure = "host_revoked";
     return report;
   }
 #else
@@ -338,6 +323,9 @@ void report_k151_speaker_stop_probe(const std::atomic_bool& owner, K151AudioBoar
   char failure[48] = "null";
   if (report.failure_stage)
     std::snprintf(failure, sizeof(failure), "\"%s\"", report.failure_stage);
+  char reference_failure[40] = "null";
+  if (report.reference_failure)
+    std::snprintf(reference_failure, sizeof(reference_failure), "\"%s\"", report.reference_failure);
   char timing[224] = "null";
   if (const auto& aec = report.aec) {
     std::snprintf(timing, sizeof(timing),
@@ -351,9 +339,10 @@ void report_k151_speaker_stop_probe(const std::atomic_bool& owner, K151AudioBoar
   }
   std::printf("{\"aec_stop_trial\":\"K151_AEC_REFERENCE_STOP_V1\",\"result\":\"%s\","
               "\"sample_rate_hz\":24000,\"pcm_blocks\":%u,\"standby_confirmed\":%s,"
-              "\"operating_admission\":false,\"failure_stage\":%s,\"reference_timing\":%s}\n",
+              "\"operating_admission\":false,\"failure_stage\":%s,\"reference_timing\":%s,"
+              "\"screen_stop_sampled\":%s,\"reference_failure\":%s}\n",
               report.result, report.pcm_blocks, report.standby_confirmed ? "true" : "false",
-              failure, timing);
+              failure, timing, report.stop.screen_stop_sampled ? "true" : "false", reference_failure);
 #else
   char delta[12] = "null";
   char reset_delta[12] = "null";

@@ -22,6 +22,11 @@ class K151AecStopProbe final {
   static constexpr uint32_t kBclkHz = kSampleRate * kFrameBits;
   static constexpr uint32_t kFramesPerBlock = 240;
   static constexpr uint32_t kMaxFrames = 3 * kSampleRate;
+  static constexpr uint32_t kBaselineFrames = 3 * kFramesPerBlock;
+  static constexpr uint32_t kAfterStopFrames = 5 * kFramesPerBlock;
+
+  enum class Fault { none, sequence, clipping, tone_lost, tone_missing, near_natural_end };
+  Fault fault() const { return fault_; }
 
   struct Cutoff {
     uint32_t stop_frame;
@@ -39,7 +44,7 @@ class K151AecStopProbe final {
       return reject();
     for (uint32_t offset = 0; offset < kFramesPerBlock; offset += kWindowFrames) {
       const auto view = block.subspan(offset * kSlots, kWindowFrames * kSlots);
-      if (!observe_window(first + offset, view)) return reject();
+      if (!observe_window(first + offset, view)) return false;
     }
     next_frame_ += kFramesPerBlock;
     return true;
@@ -60,10 +65,10 @@ class K151AecStopProbe final {
   // Supply the frame before analyzing its DMA block. A task/USB receipt time
   // is not a substitute for a sample index synchronized to this stream.
   bool mark_stop(uint32_t frame) {
-    if (phase_ != Phase::tone || tone_run_ < kStableToneWindows ||
-        frame < next_frame_ || frame - next_frame_ >= kFramesPerBlock ||
-        frame > planned_end_frame_ - kAfterStopFrames)
+    if (phase_ != Phase::tone || frame < next_frame_ || frame - next_frame_ >= kFramesPerBlock)
       return reject();
+    if (tone_run_ < kStableToneWindows) return reject(Fault::tone_missing);
+    if (frame > planned_end_frame_ - kAfterStopFrames) return reject(Fault::near_natural_end);
     stop_frame_ = frame;
     phase_ = Phase::after_stop;
     return true;
@@ -80,8 +85,6 @@ class K151AecStopProbe final {
  private:
   enum class Phase { baseline, tone, after_stop, fault };
   static constexpr uint32_t kWindowFrames = 24; // One 1 kHz period and 1 ms at 24 kHz.
-  static constexpr uint32_t kBaselineFrames = 3 * kFramesPerBlock;
-  static constexpr uint32_t kAfterStopFrames = 5 * kFramesPerBlock;
   static constexpr uint32_t kStableToneWindows = 10;
   static constexpr uint32_t kStableQuietWindows = 10;
   static constexpr std::array<int, kWindowFrames> kSine{
@@ -95,7 +98,7 @@ class K151AecStopProbe final {
       const int64_t sample = window[i * kSlots + kReferenceSlot];
       if (sample == std::numeric_limits<int16_t>::min() ||
           sample == std::numeric_limits<int16_t>::max())
-        return false;
+        return reject(Fault::clipping);
       energy += static_cast<uint64_t>(sample * sample);
       sine += sample * kSine[i];
       cosine += sample * kSine[(i + kWindowFrames / 4) % kWindowFrames];
@@ -112,7 +115,7 @@ class K151AecStopProbe final {
     if (tone) last_tone_frame_ = first;
 
     if (phase_ == Phase::tone || first + kWindowFrames <= stop_frame_) {
-      if (!tone && tone_run_ >= kStableToneWindows) return false;
+      if (!tone && tone_run_ >= kStableToneWindows) return reject(Fault::tone_lost);
       tone_run_ = tone ? tone_run_ + 1 : 0;
       return true;
     }
@@ -124,12 +127,14 @@ class K151AecStopProbe final {
     return true;
   }
 
-  bool reject() {
+  bool reject(Fault fault = Fault::sequence) {
+    if (fault_ == Fault::none) fault_ = fault;
     phase_ = Phase::fault;
     return false;
   }
 
   Phase phase_ = Phase::baseline;
+  Fault fault_ = Fault::none;
   uint32_t next_frame_ = 0;
   uint32_t planned_end_frame_ = 0;
   uint32_t stop_frame_ = 0;

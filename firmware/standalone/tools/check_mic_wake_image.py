@@ -39,6 +39,8 @@ def inspect_image(
             b'"SPEAKER_STOP_PLAYING"',
             b'"reference_timing"',
             b'"failure_stage"',
+            b'"reference_failure"',
+            b'"screen_stop_sampled"',
             b'"rx_eof_us"',
             b'"operating_admission":false',
         )
@@ -66,6 +68,7 @@ def inspect_image(
             "sample_rate_hz": 24_000,
             "adc_reference_slot": 1,
             "preparation_failure_stage": True,
+            "reference_failure_stage": True,
             "microphone_enabled": False,
             "raw_pcm_exported": False,
             "cloud_enabled": False,

@@ -106,12 +106,14 @@ def test_aec_reference_stop_has_its_own_project_and_authorization(model_fixture)
         b"K151_AEC_STOP_TRIAL_NOT_OPERATIONAL\0WAIT_AEC_STOP_REFERENCE_LOCAL_START\0"
         b'"K151_AEC_REFERENCE_STOP_V1"\0"SPEAKER_STOP_PLAYING"\0"reference_timing"\0'
         b'"rx_eof_us"\0"operating_admission":false\0"failure_stage"\0'
+        b'"reference_failure"\0"screen_stop_sampled"\0'
     )
     project = b"k151_aec_stop_trial"
     app = image(markers, project=project)
     manifest = inspect_image(app, ELF_SHA, SLOT_CSV, aec_stop=True)
     assert manifest["expected_protocol"] == "K151_AEC_REFERENCE_STOP_V1"
     assert manifest["preparation_failure_stage"] is True
+    assert manifest["reference_failure_stage"] is True
     assert manifest["adc_reference_slot"] == 1
     assert manifest["install_authorized"] is manifest["raw_pcm_exported"] is False
     with pytest.raises(ValueError):

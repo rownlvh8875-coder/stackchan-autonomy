@@ -68,11 +68,12 @@ bool k151_aec_dma_faulted() {
   return result;
 }
 
-bool take_k151_aec_block(std::span<int16_t> destination, uint32_t& first_frame, int64_t& eof_us) {
+bool take_k151_aec_block(std::span<int16_t> destination, uint32_t& first_frame, int64_t& eof_us,
+                         bool keep_latest) {
   if (destination.size() != kWords) return false;
   wipe_pcm(destination);
   portENTER_CRITICAL(&lock);
-  const bool ready = recording && !invalid && consumed != produced;
+  const bool ready = recording && !invalid && produced - consumed > unsigned(keep_latest);
   if (ready) {
     auto& block = ring[consumed % kRing];
     eof_us = block.time;
