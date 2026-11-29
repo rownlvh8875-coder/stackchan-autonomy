@@ -31,6 +31,32 @@ def wait_for(description, predicate):
     raise AssertionError(f"Timed out waiting for {description}")
 
 
+def stop_target_and_wait_for_workers(target, workers):
+    # The target's job can finish before the dependent stop jobs. Observe the
+    # worker state and PIDs together without issuing another stop to either unit.
+    systemctl("stop", target)
+    expected = {
+        "LoadState": "loaded",
+        "ActiveState": "inactive",
+        "SubState": "dead",
+        "MainPID": "0",
+        "ControlPID": "0",
+    }
+    properties = [f"--property={name}" for name in expected]
+    last_states = {}
+
+    def stopped():
+        for unit in workers:
+            reply = systemctl("show", "--all", *properties, unit)
+            last_states[unit] = dict(line.split("=", 1) for line in reply.splitlines())
+        return all(last_states[unit] == expected for unit in workers)
+
+    try:
+        wait_for("both Assist workers to stop after stopping the target", stopped)
+    except AssertionError as exc:
+        raise AssertionError(f"{exc}; last worker states: {last_states}") from exc
+
+
 def worker(role):
     from stackchan_autonomy import ha_host, ha_voice
     from stackchan_autonomy.budget import SQLiteRequestBudget
@@ -166,9 +192,7 @@ def rehearse(root: Path, uid: int, gid: int):
         systemctl("restart", target)
         assert ready("voice", restarted["pid"])["admitted"] == 0
         ready("conversation", initial["conversation"]["pid"])
-        systemctl("stop", target)
-        for unit in services.values():
-            assert systemctl("is-active", unit, check=False) == "inactive"
+        stop_target_and_wait_for_workers(target, services.values())
         print("PASS target restarted and stopped both workers", flush=True)
 
         saved = database.with_suffix(".held")

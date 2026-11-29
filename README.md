@@ -1,12 +1,23 @@
 # StackChan Autonomy
 
-K151용 독립 자율행동 엔진의 **Phase 0–3 Mock MVP**.
-Observe → Perceive → Decide → Validate → Act → Evaluate 순환을 가상 로봇에서 실행한다.
-실제 카메라 인식·마이크·스피커·서보·펌웨어·실제 OpenAI 계정 연결은 검증하지 않았다.
-Phase 4는 MCP 계약·상태/각도/터치 파서와 메모리 내 gateway 통합 시뮬레이션을 제공한다.
-물리 실행은 계속 차단돼 있다.
+## K151 독립 음성 대화
 
-현재 로봇 단독 GPT 대화 준비는 [K151 기본 호출어 진행 상태](docs/K151_BUILTIN_WAKE.ko.md)를 따른다. Hi StackChan 모델의 실제 ESP32-S3 컴파일/링크·패킹을 확인했으며, 실물 호출·독립 GPT 대화와 실행용 펌웨어는 후속 검증 단계다.
+목표는 노트북이나 별도 호스트 없이 K151이 `Hi StackChan` 호출어 감지,
+질문 녹음·발화 종료, Wi-Fi를 통한 OpenAI STT·GPT·TTS, 스피커 재생과
+대기 복귀를 수행하는 것이다. USB를 분리한 상태에서 실물 GPT 한 턴과
+대기 복귀를 확인했고, 시험 뒤 순정 펌웨어와 해당 시험 전 NVS를 복구했다.
+[실물 한 턴 검증](docs/NEXT_STEPS.md#2026-11-27-usb를-분리한-독립-gpt-한-턴-실물-성공)
+
+상시 운영 전에는 전원·리셋·음소거·STOP과 재생 종료 근거, 재부팅 후
+예산 유지와 연속 대화의 실물 검증이 남아 있다. 공개 빌드는 HOLD로
+시작한다. [현재 진행 상태와 남은 작업](docs/NEXT_STEPS.md)
+
+## PC 자율행동 Mock
+
+Phase 0–3 Mock은 Observe → Perceive → Decide → Validate → Act →
+Evaluate 순환을 가상 로봇에서 실행한다. Phase 4는 MCP 계약,
+상태·각도·터치 파서와 메모리 내 gateway 통합 시뮬레이션을 제공한다.
+PC Mock의 검증 범위는 가상 입력과 가상 행동이다.
 
 ## USB 관찰 확장 준비
 
