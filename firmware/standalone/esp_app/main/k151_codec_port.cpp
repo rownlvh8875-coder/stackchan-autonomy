@@ -502,6 +502,7 @@ bool K151CodecPort::prepare_aec_adc() {
 }
 
 bool K151CodecPort::start_aec_reference() {
+  aec_clock_registers_.reset();
   aec_setup_stage_ = "es7210_admission";
   if (!prepared() || !in_codec_ || output_open_ || !in_codec_->set_fs || !in_codec_->enable)
     return false;
@@ -533,6 +534,14 @@ bool K151CodecPort::start_aec_reference() {
       return false;
   }
   aec_setup_stage_ = "es7210_dma_start";
+  // Optional diagnostic reads. A read error is evidence missing, not a
+  // change to the existing format or startup verdict.
+  std::array<uint8_t, 2> clock{};
+  if (input_allowed() && in_ctrl_ && in_ctrl_->read_reg &&
+      in_ctrl_->read_reg(in_ctrl_, 0x02, 1, &clock[0], 1) == ESP_CODEC_DEV_OK &&
+      input_allowed() &&
+      in_ctrl_->read_reg(in_ctrl_, 0x07, 1, &clock[1], 1) == ESP_CODEC_DEV_OK)
+    aec_clock_registers_ = clock;
   return input_allowed() && in_control_.healthy() && begin_k151_aec_dma();
 }
 

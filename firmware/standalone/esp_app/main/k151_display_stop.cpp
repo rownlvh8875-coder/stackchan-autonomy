@@ -146,6 +146,38 @@ const std::atomic_bool& K151DisplayStop::flag() { return latched; }
 int64_t K151DisplayStop::observed_at_us() { return first_sample_us.load(); }
 #endif
 
+#ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
+std::optional<K151AecStopSource> K151DisplayStop::observe_aec_source(const K151LcdPanel& panel) {
+  const auto sampled = observed_at_us();
+  if (!latched.load() || sampled < 0 || !panel.stop_input_handed_off_ ||
+      !k151::is_registered_board_bus(panel.board_bus_))
+    return std::nullopt;
+
+  // Record the IRQ level before any read that could acknowledge it.
+  const bool gpio_low = gpio_get_level(kIrq) == 0;
+  const auto now = esp_timer_get_time();
+  K151AecStopSource source{gpio_low, {}, {}, {}, {}};
+  if (now >= sampled && now - sampled <= 12'000'000)
+    source.sample_age_us = static_cast<uint32_t>(now - sampled);
+  const auto read = [](i2c_master_dev_handle_t device, uint8_t reg, uint8_t& value) {
+    return device && i2c_master_transmit_receive(device, &reg, 1, &value, 1, kReadTimeoutMs) == ESP_OK;
+  };
+  uint8_t contacts{};
+  if (read(panel.touch_, 0x02, contacts) && (contacts & 0x0f) <= 2)
+    source.contacts = contacts & 0x0f;
+  const auto pair = [&](uint8_t start) -> std::optional<std::array<uint8_t, 2>> {
+    std::array<uint8_t, 2> values{};
+    if (!read(panel.expander_, start, values[0]) || !read(panel.expander_, start + 1, values[1]))
+      return std::nullopt;
+    return values;
+  };
+  source.masks = pair(kInterruptMask0);
+  // Each AW9523B port input read can clear the pending interrupt for that port.
+  source.inputs = pair(0x00);
+  return source;
+}
+#endif
+
 K151DisplayStop::ArmResult K151DisplayStop::arm(i2c_master_bus_handle_t board_bus,
                                                K151LcdPanel& panel) {
   if (attempted || latched.load() || !k151::is_registered_board_bus(board_bus))

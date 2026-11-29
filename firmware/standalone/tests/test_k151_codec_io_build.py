@@ -180,7 +180,13 @@ def test_aec_prepare_failure_identifies_the_driver_boundary(aec_probe_binary, ca
         timeout=10,
     )
     assert process.returncode == 0, process.stderr
-    report = json.loads(process.stdout)
+    observations, report = map(json.loads, process.stdout.splitlines())
+    assert observations == {
+        "aec_observations": "K151_AEC_REFERENCE_STOP_V1",
+        "adc_clock": None,
+        "spectrum": None,
+        "stop_source": None,
+    }
     assert (report["result"], report["failure_stage"]) == ("preparation_failed", stage)
     assert report["pcm_blocks"] == 0 and report["reference_timing"] is None
 

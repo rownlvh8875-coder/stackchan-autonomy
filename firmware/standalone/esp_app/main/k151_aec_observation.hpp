@@ -2,6 +2,7 @@
 #pragma once
 
 #include "k151_aec_dma.hpp"
+#include "k151_aec_spectrum.hpp"
 #include "k151_aec_timeline.hpp"
 
 namespace stackchan::standalone {
@@ -24,6 +25,7 @@ class K151AecObservation final {
 
   uint32_t frames() const { return timeline_.next_frame(); }
   const auto& reference_levels() const { return analyzer_.reference_levels(); }
+  const auto& spectrum() const { return spectrum_.summary(); }
   const char* begin_tone(uint32_t planned_end) {
     return analyzer_.begin_tone(planned_end) ? nullptr : analysis_failure();
   }
@@ -72,6 +74,7 @@ class K151AecObservation final {
         if (!bracket_ && eof > sampled_us) return "stop_bracket_missing";
         if (bracket_ && !analyzer_.mark_stop(bracket_->first_frame)) return analysis_failure();
       }
+      if (read_stop && read_stop() < 0) spectrum_.observe(block_);
       if (!analyzer_.observe(first, block_)) return analysis_failure();
     }
     return k151_aec_dma_faulted() ? "rx_dma" : nullptr;
@@ -79,6 +82,7 @@ class K151AecObservation final {
 
   K151AecTimeline timeline_;
   Probe analyzer_;
+  K151AecSpectrum spectrum_;
   std::optional<K151AecTimeline::Bracket> bracket_;
   std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots> block_{};
 };

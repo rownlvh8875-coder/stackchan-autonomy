@@ -403,13 +403,62 @@ def validate_aec_levels(record):
         raise ValueError("Inconsistent AEC level statistics")
 
 
+def validate_aec_observations(record):
+    evidence = record["reference_observations"]
+    if not isinstance(evidence, dict) or set(evidence) != {"adc_clock", "spectrum", "stop_source"}:
+        raise ValueError("Invalid AEC observation fields")
+
+    def bounded(value, maximum):
+        return type(value) is int and 0 <= value <= maximum
+
+    def vector(value, size, maximum):
+        return (
+            isinstance(value, list)
+            and len(value) == size
+            and all(bounded(item, maximum) for item in value)
+        )
+
+    clock = evidence["adc_clock"]
+    spectrum = evidence["spectrum"]
+    source = evidence["stop_source"]
+    if clock is not None and not vector(clock, 2, 255):
+        raise ValueError("Invalid AEC clock readback")
+    if spectrum is not None and (
+        not isinstance(spectrum, dict)
+        or set(spectrum) != {"windows_2ms", "max_energy", "peak_energy"}
+        or not bounded(spectrum["windows_2ms"], 5 * record["pcm_blocks"])
+        or spectrum["windows_2ms"] == 0
+        or not bounded(spectrum["max_energy"], 48 * 32768**2)
+        or not vector(spectrum["peak_energy"], 3, spectrum["max_energy"])
+    ):
+        raise ValueError("Invalid AEC spectrum summary")
+    if source is not None and (
+        record.get("screen_stop_sampled") is not True
+        or (not record["standby_confirmed"] and record["result"] != "cleanup_failed")
+        or not isinstance(source, dict)
+        or set(source) != {"gpio_low", "sample_age_us", "contacts", "masks", "inputs"}
+        or type(source["gpio_low"]) is not bool
+        or (
+            source["sample_age_us"] is not None and not bounded(source["sample_age_us"], 12_000_000)
+        )
+        or (source["contacts"] is not None and not bounded(source["contacts"], 2))
+        or any(
+            source[key] is not None and not vector(source[key], 2, 255)
+            for key in ("masks", "inputs")
+        )
+    ):
+        raise ValueError("Invalid AEC STOP source snapshot")
+
+
 def validate_aec_report(record):
     result = record.get("result")
     blocks = record.get("pcm_blocks")
     standby = record.get("standby_confirmed")
     timing = record.get("reference_timing")
     if (
-        set(record) - {"failure_stage", "reference_levels"} - AEC_REFERENCE_DIAGNOSTIC
+        set(record)
+        - {"failure_stage", "reference_levels", "reference_observations"}
+        - AEC_REFERENCE_DIAGNOSTIC
         != {
             "aec_stop_trial",
             "result",
@@ -445,6 +494,8 @@ def validate_aec_report(record):
         raise ValueError("Invalid AEC reference diagnostic")
     validate_aec_reference_diagnostic(record, result)
     validate_aec_levels(record)
+    if "reference_observations" in record:
+        validate_aec_observations(record)
     if "failure_stage" in record:
         stage = record["failure_stage"]
         if result == "preparation_failed":
@@ -839,7 +890,7 @@ def receive_once(
     waiting_replies = 0
     accepted_nonce = None
     started = listening = complete = False
-    report = question_report = None
+    report = question_report = aec_observations = None
     question_cued = speaker_stop_armed = speaker_stop_cued = False
     speaker_window_open = False
     auto_stop_attempted = auto_stop_sent = False
@@ -970,12 +1021,30 @@ def receive_once(
                     raise ValueError("Unexpected question marker")
                 question_cued = True
                 announce_question()
+            elif "aec_observations" in record:
+                if (
+                    not speaker
+                    or speaker_protocol != AEC_STOP_PROTOCOL
+                    or not started
+                    or report is not None
+                    or aec_observations is not None
+                    or record.pop("aec_observations") != AEC_STOP_PROTOCOL
+                ):
+                    raise ValueError("Unexpected or repeated AEC observations")
+                aec_observations = record
             elif (
                 "tx_dma_probe" in record or "speaker_probe" in record or "aec_stop_trial" in record
             ):
-                if not output_only or not started or report is not None:
+                if (
+                    not output_only
+                    or not started
+                    or report is not None
+                    or "reference_observations" in record
+                ):
                     raise ValueError("Unexpected or repeated output result")
                 close_speaker_window()
+                if aec_observations is not None:
+                    record["reference_observations"] = aec_observations
                 report = validate_output_report(
                     record, speaker=speaker, speaker_protocol=speaker_protocol
                 )

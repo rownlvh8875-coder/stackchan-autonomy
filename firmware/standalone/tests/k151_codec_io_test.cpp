@@ -943,6 +943,11 @@ bool K151LcdPanel::present_now() { return ready(); }
 bool K151LcdPanel::shutdown() { assert(!stop_armed && !tx.enabled); display_ = nullptr; return true; }
 const std::atomic_bool& K151DisplayStop::flag() { return local_stop; }
 int64_t K151DisplayStop::observed_at_us() { return sampled_display_stop; }
+#ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
+std::optional<K151AecStopSource> K151DisplayStop::observe_aec_source(const K151LcdPanel&) {
+  return std::nullopt;
+}
+#endif
 K151DisplayStop::ArmResult K151DisplayStop::arm(i2c_master_bus_handle_t board_bus,
                                                K151LcdPanel& panel) {
   assert(board_bus == &bus && panel.ready() && lvgl_ready && !tx.enabled);

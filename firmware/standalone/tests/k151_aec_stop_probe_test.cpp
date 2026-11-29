@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "k151_aec_stop_probe.hpp"
 #include "k151_aec_timeline.hpp"
+#include "k151_aec_spectrum.hpp"
+#include <cmath>
 #include "k151_probe_tone.hpp"
 
 #include <algorithm>
@@ -45,6 +47,30 @@ void establish_tone(Probe& probe) {
 }
 
 int main() {
+  for (const auto frequency : {500, 1000, 2000}) {
+    K151AecSpectrum spectrum;
+    std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots> pcm{};
+    for (unsigned frame = 0; frame < Probe::kFramesPerBlock; ++frame) {
+      const auto phase = 2 * std::acos(-1.0) * frame / Probe::kSampleRate;
+      pcm[frame * Probe::kSlots] = 20000; // The microphone slot is ignored.
+      pcm[frame * Probe::kSlots + Probe::kReferenceSlot] =
+          static_cast<int16_t>(200 * std::sin(frequency * phase + 0.43));
+    }
+    spectrum.observe(pcm);
+    const auto measured = spectrum.summary();
+    assert(measured.windows == 5 && measured.max_energy > 930000);
+    for (unsigned i = 0; i < measured.peak_energy.size(); ++i) {
+      if ((500u << i) == static_cast<unsigned>(frequency))
+        assert(measured.peak_energy[i] > 900000 &&
+               measured.peak_energy[i] <= measured.max_energy);
+      else
+        assert(measured.peak_energy[i] < 20);
+    }
+    pcm.fill(INT16_MAX);
+    spectrum.observe(pcm);
+    assert(spectrum.summary().windows == measured.windows);
+  }
+
   K151AecTimeline clock;
   assert(clock.accept(0, 10'000));
   assert(!clock.stop_bracket(10'000)); // A previous and next EOF are both required.

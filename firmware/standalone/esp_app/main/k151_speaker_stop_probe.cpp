@@ -43,6 +43,9 @@ struct Report {
   const char* failure_stage = nullptr;
   const char* reference_failure = nullptr;
   Aec::ReferenceLevels reference_levels{};
+  K151AecSpectrum::Summary spectrum{};
+  std::optional<std::array<uint8_t, 2>> adc_clock{};
+  std::optional<K151AecStopSource> stop_source{};
 #endif
 };
 
@@ -53,6 +56,41 @@ Report preparation_failure([[maybe_unused]] const char* stage) {
 #endif
   return report;
 }
+
+#ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
+void format_aec_pair(char (&text)[10], const std::optional<std::array<uint8_t, 2>>& pair) {
+  if (pair)
+    std::snprintf(text, sizeof(text), "[%u,%u]", unsigned((*pair)[0]), unsigned((*pair)[1]));
+}
+
+void print_aec_observations(const Report& report) {
+  char clock[10] = "null", bands[128] = "null", stop[128] = "null";
+  format_aec_pair(clock, report.adc_clock);
+  const auto& spectrum = report.spectrum;
+  if (spectrum.windows)
+    std::snprintf(bands, sizeof(bands),
+                "{\"windows_2ms\":%u,\"max_energy\":%llu,\"peak_energy\":[%llu,%llu,%llu]}",
+                unsigned(spectrum.windows), static_cast<unsigned long long>(spectrum.max_energy),
+                static_cast<unsigned long long>(spectrum.peak_energy[0]),
+                static_cast<unsigned long long>(spectrum.peak_energy[1]),
+                static_cast<unsigned long long>(spectrum.peak_energy[2]));
+  if (const auto& source = report.stop_source) {
+    char age[12] = "null", contacts[5] = "null", masks[10] = "null", inputs[10] = "null";
+    if (source->sample_age_us)
+      std::snprintf(age, sizeof(age), "%u", unsigned(*source->sample_age_us));
+    if (source->contacts)
+      std::snprintf(contacts, sizeof(contacts), "%u", unsigned(*source->contacts));
+    format_aec_pair(masks, source->masks);
+    format_aec_pair(inputs, source->inputs);
+    std::snprintf(stop, sizeof(stop), "{\"gpio_low\":%s,\"sample_age_us\":%s,"
+                  "\"contacts\":%s,\"masks\":%s,\"inputs\":%s}",
+                  source->gpio_low ? "true" : "false", age, contacts, masks, inputs);
+  }
+  // The USB task can also emit a cue, so write this whole line in one call.
+  std::printf("{\"aec_observations\":\"K151_AEC_REFERENCE_STOP_V1\",\"adc_clock\":%s,"
+              "\"spectrum\":%s,\"stop_source\":%s}\n", clock, bands, stop);
+}
+#endif
 }
 
 class K151SpeakerStopProbe final {
@@ -66,6 +104,12 @@ class K151SpeakerStopProbe final {
     result.stop.tx_idle_observed |= codec_.speaker_stop_tx_idle();
     const bool codec_released = codec_.shutdown();
     result.stop.cleanup_stage = codec_.speaker_cleanup_stage();
+#ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
+    result.adc_clock = codec_.aec_clock_registers();
+    if (result.stop.screen_stop_sampled && result.standby_confirmed && codec_released &&
+        !codec_.cleanup_unverified())
+      result.stop_source = K151DisplayStop::observe_aec_source(panel_);
+#endif
     if (codec_.cleanup_unverified() || !release_panel() ||
         (result.standby_confirmed && !codec_released)) {
       result.result = "cleanup_failed";
@@ -188,7 +232,7 @@ class K151SpeakerStopProbe final {
         const bool quiet = audio.playback_end();
         return {.result = quiet ? "ended_without_screen_stop" : "cleanup_failed",
                 .pcm_blocks = blocks, .dma_complete = true, .standby_confirmed = quiet,
-                .reference_levels = observation.reference_levels()};
+                .reference_levels = observation.reference_levels(), .spectrum = observation.spectrum()};
       }
       reason = "tx_tail";
     }
@@ -198,10 +242,10 @@ class K151SpeakerStopProbe final {
     const bool quiet = audio.state() == AudioState::stopped && codec_.speaker_stop_tx_idle();
     if (!quiet)
       return {.result = "cleanup_failed", .pcm_blocks = blocks, .reference_failure = reason,
-              .reference_levels = observation.reference_levels()};
+              .reference_levels = observation.reference_levels(), .spectrum = observation.spectrum()};
     Report report{.result = "reference_unverified", .pcm_blocks = blocks,
                   .standby_confirmed = true, .reference_failure = reason,
-                  .reference_levels = observation.reference_levels()};
+                  .reference_levels = observation.reference_levels(), .spectrum = observation.spectrum()};
     if (reason) return report;
     const auto sampled = K151DisplayStop::observed_at_us();
     if (!owner.load()) report.reference_failure = "host_revoked";
@@ -330,6 +374,7 @@ void report_k151_speaker_stop_probe(const std::atomic_bool& owner, K151AudioBoar
   static K151SpeakerStopProbe probe;
   const auto report = probe.run(owner, evidence, cue);
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
+  print_aec_observations(report);
   char failure[48] = "null";
   if (report.failure_stage)
     std::snprintf(failure, sizeof(failure), "\"%s\"", report.failure_stage);

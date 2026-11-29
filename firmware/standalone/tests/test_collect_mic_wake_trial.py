@@ -1252,6 +1252,51 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
     assert json.loads((tmp_path / "speaker-result.json").read_bytes()) == aec_levels_report
 
 
+@pytest.mark.parametrize("case", ["valid", "duplicate", "late", "samples", "bad_peak", "no_stop"])
+def test_aec_observation_record_is_bounded_and_bound_to_result(receiver, aec_levels_report, case):
+    report = aec_levels_report | {
+        "result": "reference_unverified",
+        "screen_stop_sampled": True,
+        "reference_failure": "reference_tone_missing",
+    }
+    protocol = receiver.AEC_STOP_PROTOCOL
+    evidence = {
+        "aec_observations": protocol,
+        "adc_clock": [193, 32],
+        "spectrum": {"windows_2ms": 1245, "max_energy": 16000, "peak_energy": [123, 15500, 456]},
+        "stop_source": {
+            "gpio_low": True,
+            "sample_age_us": 4800,
+            "contacts": 0,
+            "masks": [255, 251],
+            "inputs": [0, 4],
+        },
+    }
+    if case == "samples":
+        evidence["stop_source"]["pcm"] = [0]
+    if case == "bad_peak":
+        evidence["spectrum"]["peak_energy"][0] = 16001
+    if case == "no_stop":
+        report = aec_levels_report
+    tail = [report, evidence] if case == "late" else [evidence, report]
+    if case == "duplicate":
+        tail.insert(0, evidence)
+    assert len(json.dumps(evidence).encode("ascii")) < receiver.WIRE_LIMIT
+    challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
+    port = FakeSerial([challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, *tail, HOLD])
+    options = {"speaker": True, "speaker_protocol": protocol}
+    if case == "valid":
+        diagnostics = {key: value for key, value in evidence.items() if key != "aec_observations"}
+        assert receiver.receive_once(port, lambda: None, **options) == (
+            report | {"reference_observations": diagnostics}
+        )
+        assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
+    else:
+        with pytest.raises(ValueError):
+            receiver.receive_once(port, lambda: None, **options)
+        assert port.writes[-1] == b"STOP\n"
+
+
 def test_aec_cutoff_requires_a_live_cue_and_a_consistent_reference_interval(receiver):
     protocol = receiver.AEC_STOP_PROTOCOL
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}

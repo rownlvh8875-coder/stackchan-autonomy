@@ -74,6 +74,7 @@ class K151CodecPort final {
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
   bool start_aec_reference();
   const char* aec_setup_stage() const { return aec_setup_stage_; }
+  const auto& aec_clock_registers() const { return aec_clock_registers_; }
 #endif
 
  private:
@@ -152,6 +153,7 @@ class K151CodecPort final {
   K151MicWakeStage prepare_stage_ = K151MicWakeStage::admission;
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
   const char* aec_setup_stage_ = "audio_admission";
+  std::optional<std::array<uint8_t, 2>> aec_clock_registers_;
 #endif
   K151SpeakerStartupDiagnostic speaker_startup_{K151SpeakerStartupStage::audio_guard};
   K151SpeakerCleanupStage speaker_cleanup_stage_ = K151SpeakerCleanupStage::none;
