@@ -132,6 +132,32 @@ def test_database_busy_is_bounded_and_never_looks_like_ownership(tmp_path):
     assert lease.check(handle)
 
 
+@pytest.mark.parametrize(
+    ("lock_mode", "expected_stage"),
+    [("EXCLUSIVE", "sqlite_synchronous"), ("IMMEDIATE", "sqlite_begin")],
+)
+def test_budget_busy_reports_the_failing_sqlite_stage(tmp_path, lock_mode, expected_stage):
+    from stackchan_autonomy.timing_diagnostics import TimingProbe
+
+    path = tmp_path / "busy-budget.sqlite3"
+    budget = SQLiteRequestBudget(config().model_copy(update={"state_path": path}))
+    assert budget.snapshot().requests == 0
+    probe = TimingProbe()
+    with closing(sqlite3.connect(path, isolation_level=None)) as blocker:
+        blocker.execute("BEGIN " + lock_mode)
+        with probe.collect(), pytest.raises(StateUnavailable):
+            budget.reserve(100)
+    assert budget.snapshot().requests == 0
+
+    report = probe.snapshot()
+    failure = report["last_sqlite_failure"]
+    assert set(failure) == {"stage", "outcome", "elapsed_s"}
+    assert failure["stage"] == expected_stage
+    assert failure["outcome"] == "busy"
+    assert 0 < failure["elapsed_s"] <= report["stages"][expected_stage]["max_s"]
+    assert ("sqlite_begin" in report["stages"]) == (lock_mode == "IMMEDIATE")
+
+
 def test_corrupt_persistent_clock_is_unavailable_not_a_background_task_crash(tmp_path):
     path = tmp_path / "bad-clock.sqlite3"
     lease = ControlLease(path, "robot")
@@ -250,7 +276,18 @@ print(int(reserved), flush=True)
     ]
     try:
         outputs = [p.communicate(timeout=20) for p in processes]
-        assert all(p.returncode == 0 for p in processes), outputs
+        statuses = [p.returncode for p in processes]
+        if any(statuses):
+            diagnostics = [
+                line
+                for _, stderr in outputs
+                for line in stderr.splitlines()
+                if line.startswith("BUDGET_TIMING_DIAGNOSTICS ")
+            ]
+            pytest.fail(
+                "\n".join([f"Shared budget worker exit codes: {statuses}", *diagnostics]),
+                pytrace=False,
+            )
         assert sum(int(out.strip()) for out, _ in outputs) == 2
         assert SQLiteRequestBudget(settings).snapshot().requests == 2
     finally:

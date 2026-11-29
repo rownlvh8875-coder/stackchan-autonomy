@@ -20,6 +20,7 @@ _LABELS = frozenset({"lease_acquire", "lease_check", "lease_renew", "other"})
 _SQL_STAGES = frozenset(
     {
         "sqlite_connect",
+        "sqlite_synchronous",
         "sqlite_begin",
         "sqlite_schema",
         "sqlite_body",
@@ -45,6 +46,7 @@ class TimingProbe:
         self._operations = Counter()
         self._interruptions = deque(maxlen=16)
         self._interruption_count = 0
+        self._last_sqlite_failure = None
         self._loop_lag = 0.0
         self._loop_samples = 0
         self._monitor = None
@@ -131,7 +133,7 @@ class TimingProbe:
                         else None
                     )
                 interrupted.append(item)
-            return {
+            report = {
                 "stages": {
                     name: {"count": n, "total_s": total, "max_s": peak}
                     for name, (n, total, peak) in sorted(self._stages.items())
@@ -142,6 +144,9 @@ class TimingProbe:
                 "loop_lag_max_s": self._loop_lag,
                 "loop_samples": self._loop_samples,
             }
+            if self._last_sqlite_failure is not None:
+                report["last_sqlite_failure"] = self._last_sqlite_failure.copy()
+            return report
 
 
 class StorageTrace:
@@ -225,14 +230,14 @@ def sqlite_timing(stage):
     try:
         yield
     except BaseException as exc:
-        if track_commit:
+        if track_commit or isinstance(exc, (sqlite3.Error, OSError)):
             outcome = _sqlite_completion(exc)
         raise
     finally:
         elapsed = time.perf_counter() - started
         cpu_elapsed = max(0, thread_time() - cpu_started) if cpu_started is not None else None
-        if trace is not None:
-            with probe._lock:
+        with probe._lock:
+            if trace is not None:
                 trace._phase = previous
                 trace._record(stage, elapsed)
                 if track_commit:
@@ -244,5 +249,11 @@ def sqlite_timing(stage):
                             "outcome": outcome,
                         },
                     )
-        else:
-            probe.record(stage, elapsed)
+            else:
+                probe._record(stage, elapsed)
+            if outcome != "returned":
+                probe._last_sqlite_failure = {
+                    "stage": stage,
+                    "outcome": outcome,
+                    "elapsed_s": max(0, elapsed),
+                }

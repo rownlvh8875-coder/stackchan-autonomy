@@ -71,6 +71,7 @@ class SQLiteState:
                 else:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
                     db = sqlite3.connect(self.path, timeout=0.25, isolation_level=None)
+            with sqlite_timing("sqlite_synchronous"):
                 db.execute("PRAGMA synchronous=FULL")
             with sqlite_timing("sqlite_begin"):
                 db.execute("BEGIN IMMEDIATE")

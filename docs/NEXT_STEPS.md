@@ -24,6 +24,29 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
 
+## 2026-11-29 공유 예산 CI의 SQLite 실패 단계
+
+`924eab0`의 Ubuntu Python 3.12 PR 시험에서 공유 예산의 자식
+프로세스가 `StateUnavailable`로 종료됐다. 같은 커밋의 push CI와
+ESP32-S3 빌드는 통과했다. CI의 JUnit 보고서에는 자식 프로세스의
+진단 JSON이 잘려 있어 SQLite 오류 종류와 실제 잠금 원인은 미확인이다.
+[실패 작업](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46223092546/job/141221973100)
+
+Windows의 임시 DB에서 `EXCLUSIVE` 잠금을 유지하면
+`PRAGMA synchronous=FULL`에, `IMMEDIATE` 잠금을 유지하면
+`BEGIN IMMEDIATE`에 `SQLITE_BUSY`가 발생했다. 두 경우 모두
+예산 요청을 거부했고 예약은 0건이었다. 정상적인 6개 프로세스
+경합에서는 새 DB와 기존 DB 모두 한도인 두 건만 예약됐다.
+
+오프라인 진단에 연결 준비, 동기화 설정, 쓰기 트랜잭션 시작을
+구분하는 단계와 최근 오류 종류를 추가했다. 시험에서 자식
+프로세스가 실패하면 정해진 진단 필드만 JUnit에 온전히 남긴다.
+경로·SQL·예외 본문은 기록하지 않으며, 250ms SQLite busy 설정과
+원자적 예산 예약 및 실패 시 거부 동작을 유지한다.
+잠금을 유지해 여섯 자식이 실패한 대조 시험에서는 JUnit에 여섯
+진단이 모두 남았다. Windows 기본 회귀는 549개 통과, 11개
+건너뜀이었고 300회 Mock soak는 재시작 세 번과 함께 통과했다.
+
 ## 2026-11-29 전원·리셋·음소거 근거와 통합 시험 후속
 
 내부 ADC와 리셋 래치는 상태 전환을 조사하는 데 쓸 수 있다.
