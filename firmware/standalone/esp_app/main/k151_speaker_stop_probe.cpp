@@ -42,6 +42,7 @@ struct Report {
   std::optional<K151AecStopResult> aec{};
   const char* failure_stage = nullptr;
   const char* reference_failure = nullptr;
+  Aec::ReferenceLevels reference_levels{};
 #endif
 };
 
@@ -88,7 +89,11 @@ class K151SpeakerStopProbe final {
     if (!panel_.start(bus_, true) || !owner.load()) return preparation_failure("panel_start");
     auto* label = lv_label_create(lv_display_get_screen_active(panel_.display()));
     if (!label) return preparation_failure("panel_label");
+#ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
+    lv_label_set_text(label, "Local audio test");
+#else
     lv_label_set_text(label, "Wait for PC, then tap screen");
+#endif
     lv_obj_center(label);
     if (!panel_.present_now() || !owner.load()) return preparation_failure("panel_present");
 
@@ -181,7 +186,9 @@ class K151SpeakerStopProbe final {
     if (!reason && owner.load() && !stop_.load() && blocks == kAecToneBlocks) {
       if (codec_.wait_for_tx_tail(owner, owner, stop_)) {
         const bool quiet = audio.playback_end();
-        return {quiet ? "ended_without_screen_stop" : "cleanup_failed", {}, blocks, true, quiet};
+        return {.result = quiet ? "ended_without_screen_stop" : "cleanup_failed",
+                .pcm_blocks = blocks, .dma_complete = true, .standby_confirmed = quiet,
+                .reference_levels = observation.reference_levels()};
       }
       reason = "tx_tail";
     }
@@ -190,9 +197,11 @@ class K151SpeakerStopProbe final {
     audio.stop();
     const bool quiet = audio.state() == AudioState::stopped && codec_.speaker_stop_tx_idle();
     if (!quiet)
-      return {.result = "cleanup_failed", .pcm_blocks = blocks, .reference_failure = reason};
+      return {.result = "cleanup_failed", .pcm_blocks = blocks, .reference_failure = reason,
+              .reference_levels = observation.reference_levels()};
     Report report{.result = "reference_unverified", .pcm_blocks = blocks,
-                  .standby_confirmed = true, .reference_failure = reason};
+                  .standby_confirmed = true, .reference_failure = reason,
+                  .reference_levels = observation.reference_levels()};
     if (reason) return report;
     const auto sampled = K151DisplayStop::observed_at_us();
     if (!owner.load()) report.reference_failure = "host_revoked";
@@ -210,6 +219,7 @@ class K151SpeakerStopProbe final {
         return report;
       }
       report.reference_failure = observation.pump_after_stop(sampled);
+      report.reference_levels = observation.reference_levels();
       if (report.reference_failure) return report;
       if (auto captured = observation.result(sampled); captured && owner.load()) {
         report.result = "reference_cutoff_bracketed";
@@ -337,12 +347,26 @@ void report_k151_speaker_stop_probe(const std::atomic_bool& owner, K151AudioBoar
                 unsigned(aec->bracket.first_frame), unsigned(aec->bracket.end_frame),
                 unsigned(aec->cutoff.first_possible_frame), unsigned(aec->cutoff.quiet_by_frame));
   }
+  char levels[224] = "null";
+  const auto& measured = report.reference_levels;
+  if (measured.playback_windows && !report.aec)
+    std::snprintf(levels, sizeof(levels),
+        "{\"playback_windows\":%u,\"baseline_energy_max\":%llu,\"playback_energy_max\":%llu,"
+        "\"tone_energy_max\":%llu,\"energy_windows\":%u,\"coherent_windows\":%u,"
+        "\"longest_tone_run\":%u}",
+        unsigned(measured.playback_windows),
+        static_cast<unsigned long long>(measured.baseline_energy_max),
+        static_cast<unsigned long long>(measured.playback_energy_max),
+        static_cast<unsigned long long>(measured.tone_energy_max),
+        unsigned(measured.energy_pass_windows), unsigned(measured.coherent_windows),
+        unsigned(measured.longest_tone_run));
   std::printf("{\"aec_stop_trial\":\"K151_AEC_REFERENCE_STOP_V1\",\"result\":\"%s\","
               "\"sample_rate_hz\":24000,\"pcm_blocks\":%u,\"standby_confirmed\":%s,"
               "\"operating_admission\":false,\"failure_stage\":%s,\"reference_timing\":%s,"
-              "\"screen_stop_sampled\":%s,\"reference_failure\":%s}\n",
+              "\"screen_stop_sampled\":%s,\"reference_failure\":%s,\"reference_levels\":%s}\n",
               report.result, report.pcm_blocks, report.standby_confirmed ? "true" : "false",
-              failure, timing, report.stop.screen_stop_sampled ? "true" : "false", reference_failure);
+              failure, timing, report.stop.screen_stop_sampled ? "true" : "false",
+              reference_failure, levels);
 #else
   char delta[12] = "null";
   char reset_delta[12] = "null";

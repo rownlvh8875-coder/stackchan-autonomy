@@ -1138,6 +1138,120 @@ def test_aec_reports_reference_failure_at_the_correct_stage(receiver, reason, sa
     )
 
 
+@pytest.fixture
+def aec_levels_report(receiver):
+    return {
+        "aec_stop_trial": receiver.AEC_STOP_PROTOCOL,
+        "result": "ended_without_screen_stop",
+        "sample_rate_hz": 24_000,
+        "pcm_blocks": 250,
+        "standby_confirmed": True,
+        "operating_admission": False,
+        "failure_stage": None,
+        "reference_timing": None,
+        "screen_stop_sampled": False,
+        "reference_failure": None,
+        "reference_levels": {
+            "playback_windows": 2490,
+            "baseline_energy_max": 216,
+            "playback_energy_max": 8000,
+            "tone_energy_max": 7500,
+            "energy_windows": 0,
+            "coherent_windows": 2250,
+            "longest_tone_run": 0,
+        },
+    }
+
+
+def test_aec_levels_report_keeps_counts_without_accepting_pcm(receiver, aec_levels_report):
+    report = aec_levels_report
+    options = {"speaker": True, "speaker_protocol": receiver.AEC_STOP_PROTOCOL}
+    assert receiver.validate_output_report(report, **options) == report
+    assert receiver._aec_levels_passed(report)
+    for invalid in (
+        {"raw_pcm": [1, 2]},
+        {"coherent_windows": 2491},
+        {"longest_tone_run": 1},
+        {"tone_energy_max": 8001},
+        {"playback_energy_max": 13824},
+        {"baseline_energy_max": False},
+    ):
+        with pytest.raises(ValueError):
+            receiver.validate_output_report(
+                report | {"reference_levels": report["reference_levels"] | invalid}, **options
+            )
+    assert not receiver._aec_levels_passed(report | {"screen_stop_sampled": True})
+    assert not receiver._aec_levels_passed(report | {"reference_levels": None})
+    largest = report | {
+        "result": "reference_unverified",
+        "screen_stop_sampled": True,
+        "reference_failure": "post_stop_window_incomplete",
+        "reference_levels": {
+            "playback_windows": 2970,
+            "baseline_energy_max": 24 * 32768**2,
+            "playback_energy_max": 24 * 32768**2,
+            "tone_energy_max": 24 * 32768**2,
+            "energy_windows": 0,
+            "coherent_windows": 2970,
+            "longest_tone_run": 0,
+        },
+    }
+    assert receiver.validate_output_report(largest, **options) == largest
+    line = json.dumps(largest, separators=(",", ":")).encode("ascii") + b"\n"
+    assert len(line) <= receiver.WIRE_LIMIT
+
+
+def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
+    receiver, aec_levels_report, monkeypatch, tmp_path, capsys
+):
+    protocol = receiver.AEC_STOP_PROTOCOL
+    selection = {"speaker": True, "speaker_protocol": protocol}
+    scope = {
+        "review_id": tmp_path.name,
+        "image_sha256": "a" * 64,
+        "scope": receiver.AEC_LEVELS_SCOPE,
+        "operator_mode": receiver.AEC_LEVELS_MODE,
+    }
+    manifest = scope | {
+        "kind": receiver.AEC_LEVELS_KIND,
+        "expected_protocol": protocol,
+        "port": "COM3",
+    }
+    installed = scope | {"offset": 0x510000, "port": "COM3", "independent_verify_passed": True}
+    for name, data in (
+        ("review-manifest", manifest),
+        ("approval", scope | {"approved": True}),
+        ("install-verified", installed),
+    ):
+        (tmp_path / f"{name}.json").write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        receiver.verified_port(tmp_path, **selection)
+    with pytest.raises(ValueError):
+        receiver.verified_port(tmp_path, **selection, aec_levels=True, auto_stop=True)
+
+    challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
+    port = FakeSerial([challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, aec_levels_report, HOLD])
+    port.close = lambda: None
+    monkeypatch.setattr(receiver, "open_port", lambda *args: port)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "collector",
+            "--review-dir",
+            str(tmp_path),
+            "--speaker",
+            "--speaker-protocol",
+            protocol,
+            "--aec-levels",
+        ],
+    )
+    assert receiver.main() == 0
+    assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
+    assert json.loads(capsys.readouterr().out) == aec_levels_report
+    assert json.loads((tmp_path / "speaker-result.json").read_bytes()) == aec_levels_report
+
+
 def test_aec_cutoff_requires_a_live_cue_and_a_consistent_reference_interval(receiver):
     protocol = receiver.AEC_STOP_PROTOCOL
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}

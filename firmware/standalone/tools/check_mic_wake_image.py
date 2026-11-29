@@ -41,6 +41,7 @@ def inspect_image(
             b'"failure_stage"',
             b'"reference_failure"',
             b'"screen_stop_sampled"',
+            b'"reference_levels"',
             b'"rx_eof_us"',
             b'"operating_admission":false',
         )
@@ -69,6 +70,7 @@ def inspect_image(
             "adc_reference_slot": 1,
             "preparation_failure_stage": True,
             "reference_failure_stage": True,
+            "reference_level_statistics": True,
             "microphone_enabled": False,
             "raw_pcm_exported": False,
             "cloud_enabled": False,

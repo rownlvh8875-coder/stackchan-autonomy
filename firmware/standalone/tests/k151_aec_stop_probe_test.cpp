@@ -12,7 +12,7 @@ using namespace stackchan::standalone;
 namespace {
 using Probe = K151AecStopProbe;
 constexpr auto tone = k151_probe_tone<Probe::kFramesPerBlock * 3>();
-enum class Signal { quiet, tone, mic_only, clipped, wrong_frequency };
+enum class Signal { quiet, tone, weak_tone, mic_only, clipped, wrong_frequency };
 
 bool feed(Probe& probe, uint32_t first, Signal signal, size_t tone_frames = Probe::kFramesPerBlock) {
   std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots> dma{};
@@ -22,6 +22,7 @@ bool feed(Probe& probe, uint32_t first, Signal signal, size_t tone_frames = Prob
     auto& reference = dma[frame * Probe::kSlots + Probe::kReferenceSlot];
     reference = frame % 2 ? 3 : -3;
     if (signal == Signal::tone && frame < tone_frames) reference = value;
+    if (signal == Signal::weak_tone) reference = value / 64;
     if (signal == Signal::wrong_frequency) reference = frame % 2 ? 512 : -512;
     if (signal == Signal::clipped) reference = 32767;
     dma[frame * Probe::kSlots + 2] = value;
@@ -61,6 +62,24 @@ int main() {
 
   static_assert(Probe::kSampleRate == 24000 && Probe::kReferenceSlot == 1 && Probe::kSlots == 4);
   static_assert(Probe::kBclkHz == 1536000);
+  for (auto signal : {Signal::tone, Signal::weak_tone, Signal::wrong_frequency, Signal::mic_only}) {
+    Probe levels;
+    establish_baseline(levels);
+    assert(!levels.reference_levels().playback_windows);
+    assert(feed(levels, 720, signal) && feed(levels, 960, signal));
+    const auto& observed = levels.reference_levels();
+    assert(observed.playback_windows == 20 && observed.baseline_energy_max == 216);
+    assert(observed.tone_energy_max <= observed.playback_energy_max);
+    if (signal == Signal::tone) {
+      assert(observed.energy_pass_windows == 20 && observed.coherent_windows == 20);
+      assert(observed.longest_tone_run == 20);
+    } else {
+      assert(observed.longest_tone_run == 0);
+      assert(observed.coherent_windows == (signal == Signal::weak_tone ? 20u : 0u));
+      assert(observed.energy_pass_windows == (signal == Signal::wrong_frequency ? 20u : 0u));
+    }
+  }
+
   Probe good;
   establish_tone(good);
   assert(good.mark_stop(960 + 29));

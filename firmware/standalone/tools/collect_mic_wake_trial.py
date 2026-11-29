@@ -37,6 +37,9 @@ AEC_STOP_PROTOCOL = "K151_AEC_REFERENCE_STOP_V1"
 AEC_STOP_SCOPE = "ONE_AEC_REFERENCE_SCREEN_STOP_AND_OTA1_RESTORE"
 AEC_STOP_MODE = "AEC_REFERENCE_SCREEN_STOP"
 AEC_STOP_OK = "reference_cutoff_bracketed"
+AEC_LEVELS_SCOPE = "ONE_AEC_REFERENCE_LEVELS_AND_OTA1_RESTORE"
+AEC_LEVELS_MODE = "AEC_REFERENCE_LEVELS_NO_TOUCH"
+AEC_LEVELS_KIND = "REVIEW_ONLY_AEC_REFERENCE_LEVELS_V1"
 SPEAKER_STOP_PROGRESS_PROTOCOLS = {
     SPEAKER_STOP_PROGRESS_PROTOCOL,
     SPEAKER_STOP_SHUTDOWN_PROTOCOL,
@@ -368,13 +371,45 @@ def validate_aec_reference_diagnostic(record, result):
         raise ValueError("AEC reference failure requires a STOP sample")
 
 
+def validate_aec_levels(record):
+    levels = record.get("reference_levels")
+    if levels is None:
+        return
+    window_fields = {"energy_windows", "coherent_windows", "longest_tone_run"}
+    energy_fields = {"baseline_energy_max", "playback_energy_max", "tone_energy_max"}
+    if (
+        not isinstance(levels, dict)
+        or set(levels) != window_fields | energy_fields | {"playback_windows"}
+        or any(type(value) is not int for value in levels.values())
+        or record["result"]
+        not in {"ended_without_screen_stop", "reference_unverified", "cleanup_failed"}
+        or record["pcm_blocks"] == 0
+        or record["reference_timing"] is not None
+        or record.get("failure_stage") is not None
+    ):
+        raise ValueError("Invalid AEC level statistics")
+    windows = levels["playback_windows"]
+    baseline = levels["baseline_energy_max"]
+    peak = levels["playback_energy_max"]
+    if (
+        not 0 < windows <= 2970
+        or any(not 0 <= levels[name] <= windows for name in window_fields)
+        or any(not 0 <= levels[name] <= 24 * 32768**2 for name in energy_fields)
+        or levels["tone_energy_max"] > peak
+        or levels["longest_tone_run"] > min(levels["energy_windows"], levels["coherent_windows"])
+        or bool(levels["energy_windows"]) != (peak >= 64 * max(baseline, 1))
+        or (record["result"] == "ended_without_screen_stop" and windows % 10)
+    ):
+        raise ValueError("Inconsistent AEC level statistics")
+
+
 def validate_aec_report(record):
     result = record.get("result")
     blocks = record.get("pcm_blocks")
     standby = record.get("standby_confirmed")
     timing = record.get("reference_timing")
     if (
-        set(record) - {"failure_stage"} - AEC_REFERENCE_DIAGNOSTIC
+        set(record) - {"failure_stage", "reference_levels"} - AEC_REFERENCE_DIAGNOSTIC
         != {
             "aec_stop_trial",
             "result",
@@ -409,6 +444,7 @@ def validate_aec_report(record):
     ):
         raise ValueError("Invalid AEC reference diagnostic")
     validate_aec_reference_diagnostic(record, result)
+    validate_aec_levels(record)
     if "failure_stage" in record:
         stage = record["failure_stage"]
         if result == "preparation_failed":
@@ -1002,8 +1038,11 @@ def verified_port(
     speaker=False,
     speaker_protocol=SPEAKER_PROTOCOL,
     auto_stop=False,
+    aec_levels=False,
 ):
     _validate_auto_stop_mode(auto_stop, speaker, speaker_protocol)
+    if aec_levels and (not speaker or speaker_protocol != AEC_STOP_PROTOCOL or auto_stop):
+        raise ValueError("AEC levels require the reference diagnostic with no automatic STOP")
     if sum((question, wake_only_control, question_only, silent_tx, speaker)) > 1:
         raise ValueError("Select a single trial mode")
 
@@ -1025,6 +1064,12 @@ def verified_port(
             expected_kind = SPEAKER_REVIEW_KINDS[protocol]
             if protocol == AEC_STOP_PROTOCOL:
                 scope, operator_mode = AEC_STOP_SCOPE, AEC_STOP_MODE
+                if aec_levels:
+                    scope, operator_mode, expected_kind = (
+                        AEC_LEVELS_SCOPE,
+                        AEC_LEVELS_MODE,
+                        AEC_LEVELS_KIND,
+                    )
             if auto_stop:
                 scope = SPEAKER_AUTO_STOP_SCOPE
                 operator_mode = SPEAKER_AUTO_STOP_MODE
@@ -1102,6 +1147,16 @@ def _auto_stop_passed(report):
     )
 
 
+def _aec_levels_passed(report):
+    return (
+        report["result"] == "ended_without_screen_stop"
+        and report["pcm_blocks"] == SPEAKER_STOP_BLOCKS
+        and report["standby_confirmed"] is True
+        and report.get("screen_stop_sampled") is False
+        and isinstance(report.get("reference_levels"), dict)
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--review-dir", required=True, type=Path)
@@ -1113,6 +1168,7 @@ def main():
     mode.add_argument("--speaker", action="store_true")
     parser.add_argument("--speaker-protocol", choices=SPEAKER_CHALLENGES, default=SPEAKER_PROTOCOL)
     parser.add_argument("--auto-stop", action="store_true")
+    parser.add_argument("--aec-levels", action="store_true")
     args = parser.parse_args()
     if not args.speaker and args.speaker_protocol != SPEAKER_PROTOCOL:
         parser.error("--speaker-protocol requires --speaker")
@@ -1126,6 +1182,7 @@ def main():
             speaker=args.speaker,
             speaker_protocol=args.speaker_protocol,
             auto_stop=args.auto_stop,
+            aec_levels=args.aec_levels,
         )
         intent = args.review_dir / "mic-receive-intent.json"
         if intent.exists():
@@ -1143,7 +1200,7 @@ def main():
             else:
                 print("지금 짧은 질문을 한 번 말하고 잠시 기다려 주세요.", flush=True)
 
-        if args.speaker:
+        if args.speaker and not args.aec_levels:
             manual_playback = (
                 args.speaker_protocol in SPEAKER_STOP_PROGRESS_PROTOCOLS and not args.auto_stop
             )
@@ -1156,9 +1213,18 @@ def main():
                 SPEAKER_STOP_SHUTDOWN_PROTOCOL: SPEAKER_STOP_PROGRESS_CUE,
                 AEC_STOP_PROTOCOL: SPEAKER_STOP_PROGRESS_CUE,
             }.get(args.speaker_protocol, "지금 Hi StackChan을 한 번 말해 주세요.")
+
+            def announce():
+                if not args.aec_levels:
+                    print(cue, flush=True)
+
+            def announce_speaker_end():
+                if not args.aec_levels:
+                    print(SPEAKER_STOP_WINDOW_CLOSED, flush=True)
+
             report = receive_once(
                 port,
-                lambda: print(cue, flush=True),
+                announce,
                 before_start=reserve,
                 announce_question=(
                     cue_question
@@ -1171,7 +1237,7 @@ def main():
                 speaker=args.speaker,
                 speaker_protocol=args.speaker_protocol,
                 auto_stop=args.auto_stop,
-                announce_speaker_end=lambda: print(SPEAKER_STOP_WINDOW_CLOSED, flush=True),
+                announce_speaker_end=announce_speaker_end,
             )
         finally:
             port.close()
@@ -1189,6 +1255,8 @@ def main():
         return 1
     if args.auto_stop:
         return int(not _auto_stop_passed(report))
+    if args.aec_levels:
+        return int(not _aec_levels_passed(report))
     expected = (
         AEC_STOP_OK
         if args.speaker_protocol == AEC_STOP_PROTOCOL

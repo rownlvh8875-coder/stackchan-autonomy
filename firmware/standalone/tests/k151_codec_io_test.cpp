@@ -926,7 +926,9 @@ extern "C" lv_obj_t* lv_display_get_screen_active(lv_display_t* object) {
 extern "C" lv_obj_t* lv_label_create(lv_obj_t* parent) { assert(parent == &label); return &label; }
 extern "C" void lv_obj_center(lv_obj_t* object) { assert(object == &label); }
 extern "C" void lv_label_set_text(lv_obj_t* object, const char* text) {
-  assert(object == &label && std::string_view(text) == "Wait for PC, then tap screen");
+  assert(object == &label);
+  assert(std::string_view(text) == (aec_prepare_probe() ? "Local audio test" :
+                                                          "Wait for PC, then tap screen"));
 }
 namespace stackchan::standalone {
 K151LcdPanel::~K151LcdPanel() = default;
