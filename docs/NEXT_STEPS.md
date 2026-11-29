@@ -61,6 +61,9 @@ ESP32-S3 이미지와 순정 OTA1 복구 범위를 검증했다.
 적용했다. 같은 에너지 집계의 두 입력 중 9ms만 이어진 입력은
 중단을 확인하지 못했고, 10ms가 이어진 입력에서는 구간을
 확인했다. 실물 집계에서 빠진 1ms 구간 순서가 필요하다.
+후속 `fc1d2fb`는 STOP 블록 뒤 DC를 분리한 저에너지 구간 수,
+최장·마지막 연속 길이와 마지막 1kHz 구간을 USB에 보고한다.
+기존 STOP 판정과 운영 허용에는 이 집계를 사용하지 않는다.
 이 진단은 통합 대화의 전원·리셋 근거를 별도로
 대체할 수 없다. 운영 경로의 오프라인 검증에는 공개 HOLD 빌드와
 모의 입력을 사용한다. Windows에서 재부팅 부팅 정책, 음성·STOP,
@@ -87,6 +90,7 @@ ESP32-S3 이미지와 순정 OTA1 복구 범위를 검증했다.
 [STOP 이후 신호 집계 진단](validation/2026-11-29-k151-aec-gain-offline.ko.md#stop-이후-신호-집계-진단) ·
 [STOP 이후 신호 실물 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#2026-11-30-stop-이후-신호-실물-결과) ·
 [STOP 이후 DC 분리 오프라인 재현](validation/2026-11-29-k151-aec-gain-offline.ko.md#2026-11-30-stop-이후-dc-분리-오프라인-재현) ·
+[STOP 이후 DC 분리 진단 이미지](validation/2026-11-29-k151-aec-gain-offline.ko.md#stop-이후-dc-분리-진단-이미지) ·
 [위상 진단과 부팅·복구 재검증](K151_NATIVE_INSTALL_PREP.ko.md#위상-진단과-부팅복구-재검증) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
