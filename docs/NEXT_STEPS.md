@@ -24,6 +24,10 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 `55d272f` 후속 실물에서는 최장 정합이 5ms였다. 에너지 조건을
 통과하고 정합에 실패한 1,947개 중 한 표본이 DC 제외 에너지의
 절반 이상을 차지한 구간은 없었다.
+`23c1757` 무터치 실물 진단에서는 AW88298 읽기값 `0x3C25`가
+기대한 24kHz·16비트·Philips I²S·64fs 설정과 일치했다. 최장 정합은
+5ms였고 10ms 기준에 미달했다. 순정 OTA1 전체를 복구한 뒤 독립
+해시와 재부팅 후 COM3 상태를 확인했다.
 이 진단은 통합 대화의 전원·리셋 근거를 별도로
 대체할 수 없다. 운영 경로의 오프라인 검증에는 공개 HOLD 빌드와
 모의 입력을 사용한다. Windows에서 재부팅 부팅 정책, 음성·STOP,
@@ -40,7 +44,7 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 [단일 표본 집중도와 통합 복구 오프라인 검증](validation/2026-11-29-k151-aec-gain-offline.ko.md#단일-표본-집중도와-통합-복구-오프라인-검증) ·
 [집중도 진단 1회 검토 묶음](validation/2026-11-29-k151-aec-gain-offline.ko.md#실물-1회-검토-묶음) ·
 [집중도 진단 실물 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#단일-표본-집중도-실물-결과) ·
-[AW88298 I²S 형식 진단](validation/2026-11-29-k151-aec-gain-offline.ko.md#aw88298-i²s-형식-읽기) ·
+[AW88298 형식 진단과 실물 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#aw88298-형식-읽기-실물-결과) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
 
@@ -64,6 +68,16 @@ APT 오류는 `Could not wait for server fd - select (11: Resource temporarily u
 `libcjson-dev`를 실제로 받았다. 이 변경은 테스트 조건을 건드리지
 않는다.
 [후속 push Linux 3.12 작업](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46242777845/job/141283115928)
+
+`17f0f70`의 PR·push CI에서는 Ubuntu 패키지 설치 네 작업이
+통과했다. Linux·Windows Python 작업은 이후 오프라인 시험에서
+실패했다. 확인한 실패 로그에서 기존 APT 회귀 테스트는 단일 URL을
+설정 파일에 직접 넣을 것으로 기대했다. 기본 아카이브와 대체 미러의
+순서, 서명 검증, 제한된 재시도, 두 경로 실패 시 종료 코드를
+검사하도록 테스트를 갱신했다. Windows 전체 Python 오프라인 시험은
+549개 통과, 11개 건너뜀으로 끝났다.
+[push Ubuntu 실패 로그](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46243989755/job/141286884810) ·
+[PR Windows 실패 로그](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46243993953/job/141286897742)
 
 ## 2026-11-29 Windows 3.11 Mock CLI 시간 초과
 

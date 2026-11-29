@@ -22,7 +22,11 @@ def test_codec_dependencies_have_bounded_network_retries():
     linux = next(step for step in steps if step.get("name") == "Install Linux codec")
     assert linux["if"] == "runner.os == 'Linux'"
     run = linux["run"]
-    assert "URIs: https://archive.ubuntu.com/ubuntu/" in run
+    mirror_loop = [line for line in run.splitlines() if line.startswith("for archive in ")]
+    assert mirror_loop == [
+        "for archive in https://archive.ubuntu.com/ubuntu/ https://azure.archive.ubuntu.com/ubuntu/; do"
+    ]
+    assert "URIs: $archive" in run
     assert "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" in run
     options = run.split("apt_options=(\n", 1)[1].split("\n)\n", 1)[0]
     assert [line.strip() for line in options.splitlines()] == [
@@ -30,8 +34,9 @@ def test_codec_dependencies_have_bounded_network_retries():
         '-o "Dir::Etc::sourceparts=$sources_dir"',
         "-o Acquire::Retries=3",
     ]
-    commands = [line for line in run.splitlines() if line.startswith("sudo apt-get ")]
+    commands = [line.strip() for line in run.splitlines() if "sudo apt-get " in line]
     assert commands == [
-        'sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update',
-        'sudo apt-get "${apt_options[@]}" install --yes libopus0 libcjson-dev',
+        'if sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update &&',
+        'sudo apt-get "${apt_options[@]}" install --yes libopus0 libcjson-dev; then',
     ]
+    assert 'done\nexit "$status"' in run
