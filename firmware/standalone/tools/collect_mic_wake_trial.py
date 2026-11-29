@@ -489,6 +489,49 @@ def validate_aec_failure_spectrum(summary, spectrum, failures, *, complete):
         raise ValueError("Inconsistent AEC failure spectrum")
 
 
+def validate_aec_post_stop_levels(record, post):
+    if (
+        not isinstance(post, dict)
+        or set(post) != {
+            "windows",
+            "quiet_limit",
+            "quiet_windows",
+            "longest_quiet_run",
+            "last_tone_end_ms",
+            "total_energy",
+            "dc_energy",
+            "tone_energy",
+        }
+        or any(type(value) is not int or value < 0 for value in post.values())
+        or record["result"] not in {AEC_STOP_OK, "reference_unverified"}
+        or record.get("screen_stop_sampled") is not True
+        or record["standby_confirmed"] is not True
+    ):
+        raise ValueError("Invalid AEC post-STOP levels")
+    windows = post["windows"]
+    limit = post["quiet_limit"]
+    quiet = post["quiet_windows"]
+    longest = post["longest_quiet_run"]
+    tone_end = post["last_tone_end_ms"]
+    total = post["total_energy"]
+    levels = record.get("reference_levels")
+    nonquiet = windows - quiet
+    max_total = nonquiet * AEC_WINDOW_ENERGY_MAX + quiet * min(limit, AEC_WINDOW_ENERGY_MAX)
+    if (
+        not 0 < windows <= AEC_PLAYBACK_WINDOWS_MAX
+        or not 0 <= longest <= quiet <= windows
+        or bool(longest) != bool(quiet)
+        or not 4 <= limit <= 4 * AEC_WINDOW_ENERGY_MAX
+        or limit % 4
+        or (levels is not None and limit != 4 * max(levels["baseline_energy_max"], 1))
+        or not 0 <= tone_end <= windows
+        or (tone_end > 0 and (quiet == windows or post["tone_energy"] == 0))
+        or not nonquiet * (limit + 1) <= total <= max_total
+        or post["dc_energy"] + post["tone_energy"] > total
+    ):
+        raise ValueError("Inconsistent AEC post-STOP levels")
+
+
 def validate_aec_observations(record):
     evidence = record["reference_observations"]
     if not isinstance(evidence, dict) or set(evidence) - {
@@ -498,6 +541,7 @@ def validate_aec_observations(record):
         "reference_gain_reg45",
         "aw88298_i2sctrl",
         "phase_continuity",
+        "post_stop_levels",
     } != {
         "adc_clock",
         "spectrum",
@@ -506,6 +550,8 @@ def validate_aec_observations(record):
         raise ValueError("Invalid AEC observation fields")
     if "coherence_failures" in evidence:
         validate_aec_coherence_failures(record, evidence["coherence_failures"])
+    if "post_stop_levels" in evidence:
+        validate_aec_post_stop_levels(record, evidence["post_stop_levels"])
 
     if "reference_gain_reg45" in evidence:
         gain = evidence["reference_gain_reg45"]
@@ -1207,6 +1253,7 @@ def receive_once(
                     or "residual_spectrum" in record
                     or "aw88298_i2sctrl" in record
                     or "phase_continuity" in record
+                    or "post_stop_levels" in record
                     or record.pop("aec_observations") != AEC_STOP_PROTOCOL
                 ):
                     raise ValueError("Unexpected or repeated AEC observations")
@@ -1252,6 +1299,18 @@ def receive_once(
                 ):
                     raise ValueError("Unexpected or repeated AEC phase continuity")
                 aec_observations["phase_continuity"] = record["phase_continuity"]
+            elif "aec_post_stop_levels" in record:
+                if (
+                    aec_observations is None
+                    or report is not None
+                    or not speaker_stop_cued
+                    or auto_stop_attempted
+                    or "post_stop_levels" in aec_observations
+                    or set(record) != {"aec_post_stop_levels", "post_stop_levels"}
+                    or record["aec_post_stop_levels"] != AEC_STOP_PROTOCOL
+                ):
+                    raise ValueError("Unexpected or repeated AEC post-STOP levels")
+                aec_observations["post_stop_levels"] = record["post_stop_levels"]
             elif (
                 "tx_dma_probe" in record or "speaker_probe" in record or "aec_stop_trial" in record
             ):

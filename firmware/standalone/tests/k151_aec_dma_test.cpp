@@ -80,6 +80,8 @@ void check_cutoff_with_late_stop_publication(std::string_view scenario) {
       if (scenario != "missing_tone" && frame >= 720 &&
           (frame < 1'128 || scenario == "not_quiet"))
         source[i * Probe::kSlots + Probe::kReferenceSlot] = frame % 24 < 12 ? 800 : -800;
+      if (scenario == "dc_after_stop" && frame >= 1'128)
+        source[i * Probe::kSlots + Probe::kReferenceSlot] = 1;
     }
     push(source, sizeof(source));
     if (origin < 720) {
@@ -105,7 +107,19 @@ void check_cutoff_with_late_stop_publication(std::string_view scenario) {
     }
   }
   const auto result = observation.result(sampled_stop);
-  if (scenario == "not_quiet") {
+  const auto& post = observation.post_stop_levels();
+  assert(post.windows == 60 && post.quiet_limit == 4);
+  if (scenario == "dc_after_stop") {
+    assert(post.quiet_windows == 0 && post.longest_quiet_run == 0 && post.last_tone_end_ms == 0);
+    assert(post.total_energy == 1'440 && post.dc_energy == 1'440 && post.tone_energy == 0);
+  } else if (scenario == "not_quiet") {
+    assert(post.quiet_windows == 0 && post.longest_quiet_run == 0 && post.last_tone_end_ms == 60);
+    assert(post.total_energy == 921'600'000 && post.dc_energy == 0 && post.tone_energy > 0);
+  } else {
+    assert(post.quiet_windows == 60 && post.longest_quiet_run == 60 && post.last_tone_end_ms == 0);
+    assert(post.total_energy == 0 && post.dc_energy == 0 && post.tone_energy == 0);
+  }
+  if (scenario == "not_quiet" || scenario == "dc_after_stop") {
     assert(!result &&
            std::string_view(observation.incomplete_reason()) == "reference_quiet_unverified");
   } else {
@@ -144,7 +158,8 @@ extern "C" esp_err_t i2s_channel_register_event_callback(
 int main(int argc, char** argv) {
   assert(attach_k151_aec_dma(nullptr)); // Host stub supplies the callback.
   const std::string_view scenario = argc > 1 ? argv[1] : "";
-  if (scenario == "late_stop" || scenario == "missing_tone" || scenario == "not_quiet") {
+  if (scenario == "late_stop" || scenario == "missing_tone" || scenario == "not_quiet" ||
+      scenario == "dc_after_stop") {
     check_cutoff_with_late_stop_publication(scenario);
     return 0;
   }

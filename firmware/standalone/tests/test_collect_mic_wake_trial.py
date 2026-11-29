@@ -1432,6 +1432,81 @@ def test_aec_phase_continuity_record(receiver, aec_levels_report, case):
 @pytest.mark.parametrize(
     "case",
     [
+        "dc", "tone", "duplicate", "energy_overflow", "impossible_run", "wrong_limit",
+        "no_stop", "bool", "early", "embedded",
+    ],
+)
+def test_aec_post_stop_levels_record(receiver, aec_levels_report, case):
+    protocol = receiver.AEC_STOP_PROTOCOL
+    terminal = aec_levels_report | {
+        "result": "reference_unverified",
+        "pcm_blocks": 64,
+        "screen_stop_sampled": True,
+        "reference_failure": "reference_quiet_unverified",
+        "reference_levels": {
+            "playback_windows": 640,
+            "baseline_energy_max": 0,
+            "playback_energy_max": 41929,
+            "tone_energy_max": 8234,
+            "energy_windows": 627,
+            "coherent_windows": 565,
+            "longest_tone_run": 565,
+        },
+    }
+    post = {
+        "windows": 60,
+        "quiet_limit": 4,
+        "quiet_windows": 0,
+        "longest_quiet_run": 0,
+        "last_tone_end_ms": 0,
+        "total_energy": 1440,
+        "dc_energy": 1440,
+        "tone_energy": 0,
+    }
+    if case == "tone":
+        post.update(last_tone_end_ms=60, total_energy=921600000, dc_energy=0, tone_energy=740000000)
+    elif case == "energy_overflow":
+        post["tone_energy"] = 1
+    elif case == "impossible_run":
+        post["longest_quiet_run"] = 1
+    elif case == "wrong_limit":
+        post["quiet_limit"] = 8
+    elif case == "no_stop":
+        terminal = aec_levels_report
+    elif case == "bool":
+        post["total_energy"] = True
+    evidence = {
+        "aec_observations": protocol,
+        "adc_clock": [129, 32],
+        "spectrum": None,
+        "stop_source": None,
+    }
+    marker = {"aec_post_stop_levels": protocol, "post_stop_levels": post}
+    records = [evidence, marker]
+    if case == "duplicate":
+        records.append(marker)
+    elif case == "embedded":
+        records = [evidence | {"post_stop_levels": post}]
+    challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
+    terminal_wire = json.dumps(terminal, separators=(",", ":")).encode("ascii") + b"\n"
+    cues = [AUTO_STOP_ARMED] if case == "early" else [AUTO_STOP_ARMED, AUTO_STOP_PLAYING]
+    port = FakeSerial([challenge, *cues, *records, terminal_wire, HOLD])
+    assert len(json.dumps(marker).encode("ascii")) < receiver.WIRE_LIMIT
+    options = {"speaker": True, "speaker_protocol": protocol}
+    if case in {"dc", "tone"}:
+        report = receiver.receive_once(port, lambda: None, **options)
+        assert report["reference_observations"]["post_stop_levels"] == post
+        assert report["reference_timing"] is None
+        assert report["operating_admission"] is False
+    else:
+        with pytest.raises(ValueError):
+            receiver.receive_once(port, lambda: None, **options)
+        assert port.writes[-1] == b"STOP\n"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
         "valid",
         "missing_counts",
         "low_count",

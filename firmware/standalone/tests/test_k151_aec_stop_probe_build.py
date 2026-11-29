@@ -80,6 +80,7 @@ def test_app_entrypoint_exports_only_synthetic_summary(compile_probe, tmp_path):
         ("bad_descriptor",),
         ("missing_tone",),
         ("not_quiet",),
+        ("dc_after_stop",),
     ],
 )
 def test_dma_reference_overrun_short_data_and_aligned_cutoff(compile_probe, args):

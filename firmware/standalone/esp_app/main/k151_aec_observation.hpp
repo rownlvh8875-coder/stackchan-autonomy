@@ -25,6 +25,7 @@ class K151AecObservation final {
 
   uint32_t frames() const { return timeline_.next_frame(); }
   const auto& reference_levels() const { return analyzer_.reference_levels(); }
+  const auto& post_stop_levels() const { return analyzer_.post_stop_levels(); }
   const auto& spectrum() const { return spectrum_.summary(); }
   const char* begin_tone(uint32_t planned_end) {
     return analyzer_.begin_tone(planned_end) ? nullptr : analysis_failure();

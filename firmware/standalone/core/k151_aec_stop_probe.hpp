@@ -57,6 +57,18 @@ class K151AecStopProbe final {
   };
   const ReferenceLevels& reference_levels() const { return levels_; }
 
+  struct PostStopLevels {
+    uint32_t windows = 0;
+    uint32_t quiet_windows = 0;
+    uint32_t longest_quiet_run = 0;
+    uint32_t last_tone_end_ms = 0;
+    uint64_t quiet_limit = 0;
+    uint64_t total_energy = 0;
+    uint64_t dc_energy = 0;
+    uint64_t tone_energy = 0;
+  };
+  const PostStopLevels& post_stop_levels() const { return post_stop_; }
+
   struct Cutoff {
     uint32_t stop_frame;
     uint32_t first_possible_frame; // Start of the last tone-bearing window.
@@ -112,6 +124,7 @@ class K151AecStopProbe final {
     // Use the highest observed quiet-window energy, with a 6 dB margin.
     // These are diagnostic criteria for the synthetic stimulus only.
     quiet_limit_ = 4 * std::max<uint64_t>(levels_.baseline_energy_max, 1);
+    post_stop_.quiet_limit = quiet_limit_;
     planned_end_frame_ = planned_tone_end;
     phase_ = Phase::tone;
     return true;
@@ -125,6 +138,7 @@ class K151AecStopProbe final {
     if (tone_run_ < kStableToneWindows) return reject(Fault::tone_missing);
     if (frame > planned_end_frame_ - kAfterStopFrames) return reject(Fault::near_natural_end);
     stop_frame_ = frame;
+    post_stop_first_frame_ = next_frame_ + kFramesPerBlock;
     phase_ = Phase::after_stop;
     return true;
   }
@@ -234,7 +248,23 @@ class K151AecStopProbe final {
     } else {
       quiet_run_ = 0;
     }
+    if (first >= post_stop_first_frame_)
+      observe_post_stop(energy, static_cast<uint64_t>(sum * sum) / kWindowFrames, projection, tone);
     return true;
+  }
+
+  void observe_post_stop(uint64_t energy, uint64_t dc, uint64_t projection, bool tone) {
+    // Exclude the descriptor containing STOP. It can contain pre-STOP tone.
+    ++post_stop_.windows;
+    post_stop_.total_energy += energy;
+    post_stop_.dc_energy += dc;
+    post_stop_.tone_energy += std::min(energy - dc, projection / (kWindowFrames * 2048));
+    if (tone) post_stop_.last_tone_end_ms = post_stop_.windows;
+    if (energy <= quiet_limit_) {
+      ++post_stop_.quiet_windows;
+      post_stop_.longest_quiet_run =
+          std::max(post_stop_.longest_quiet_run, std::min(quiet_run_, post_stop_.windows));
+    }
   }
 
   bool reject(Fault fault = Fault::sequence) {
@@ -248,11 +278,13 @@ class K151AecStopProbe final {
   uint32_t next_frame_ = 0;
   uint32_t planned_end_frame_ = 0;
   uint32_t stop_frame_ = 0;
+  uint32_t post_stop_first_frame_ = 0;
   uint32_t last_tone_frame_ = 0;
   uint32_t tone_run_ = 0;
   uint32_t quiet_run_ = 0;
   uint32_t quiet_start_ = 0;
   ReferenceLevels levels_;
+  PostStopLevels post_stop_;
   uint64_t quiet_limit_ = 0;
 };
 

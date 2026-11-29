@@ -43,6 +43,7 @@ struct Report {
   const char* failure_stage = nullptr;
   const char* reference_failure = nullptr;
   Aec::ReferenceLevels reference_levels{};
+  Aec::PostStopLevels post_stop_levels{};
   K151AecSpectrum::Summary spectrum{};
   std::optional<std::array<uint8_t, 2>> adc_clock{};
   std::optional<uint16_t> aw88298_i2sctrl{};
@@ -158,6 +159,17 @@ void print_aec_observations(const Report& report) {
               "\"phase_continuity\":{\"blocks\":%u,\"vector_sum_sq\":%llu,\"window_sum_sq\":%llu}}\n",
               unsigned(phase.blocks), static_cast<unsigned long long>(phase.vector_sum_sq),
               static_cast<unsigned long long>(phase.window_sum_sq));
+  const auto& post = report.post_stop_levels;
+  if (post.windows)
+    std::printf("{\"aec_post_stop_levels\":\"K151_AEC_REFERENCE_STOP_V1\","
+                "\"post_stop_levels\":{\"windows\":%u,\"quiet_limit\":%llu,\"quiet_windows\":%u,"
+                "\"longest_quiet_run\":%u,\"last_tone_end_ms\":%u,\"total_energy\":%llu,"
+                "\"dc_energy\":%llu,\"tone_energy\":%llu}}\n",
+                unsigned(post.windows), static_cast<unsigned long long>(post.quiet_limit),
+                unsigned(post.quiet_windows), unsigned(post.longest_quiet_run),
+                unsigned(post.last_tone_end_ms), static_cast<unsigned long long>(post.total_energy),
+                static_cast<unsigned long long>(post.dc_energy),
+                static_cast<unsigned long long>(post.tone_energy));
 }
 #endif
 }
@@ -190,6 +202,7 @@ class K151SpeakerStopProbe final {
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
       result.standby_confirmed = false;
       result.aec.reset();
+      result.post_stop_levels = {};
 #endif
     }
     return result;
@@ -337,6 +350,7 @@ class K151SpeakerStopProbe final {
       }
       report.reference_failure = observation.pump_after_stop(sampled);
       report.reference_levels = observation.reference_levels();
+      report.post_stop_levels = observation.post_stop_levels();
       if (report.reference_failure) return report;
       if (auto captured = observation.result(sampled); captured && owner.load()) {
         report.result = "reference_cutoff_bracketed";
