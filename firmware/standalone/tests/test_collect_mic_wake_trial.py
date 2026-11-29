@@ -1535,6 +1535,43 @@ def test_aec_failure_spectrum_is_bound_to_observed_pairs(receiver, aec_levels_re
         assert port.writes[-1] == b"STOP\n"
 
 
+@pytest.mark.parametrize(
+    ("stop_start", "cutoff", "valid"),
+    [
+        (960, [936, 984], True),  # First descriptor after baseline and stable tone.
+        (59_520, [59_496, 60_504], True),  # Last STOP and last stable quiet window.
+        (720, [696, 744], False),  # No room for a full tone run before STOP.
+        (59_760, [59_736, 60_504], False),  # STOP too close to natural end.
+        (59_520, [59_496, 60_528], False),  # Quiet run extends past natural end.
+        (2_400, [2_352, 2_472], False),  # Missing the tone window just before STOP.
+        (2_400, [2_424, 2_448], False),  # Tone and first quiet window would overlap.
+    ],
+)
+def test_aec_cutoff_requires_the_firmware_playback_window(receiver, stop_start, cutoff, valid):
+    protocol = receiver.AEC_STOP_PROTOCOL
+    record = {
+        "aec_stop_trial": protocol,
+        "result": receiver.AEC_STOP_OK,
+        "sample_rate_hz": 24_000,
+        "pcm_blocks": max(1, (stop_start - 720) // 240),
+        "standby_confirmed": True,
+        "operating_admission": False,
+        "screen_stop_sampled": True,
+        "reference_failure": None,
+        "reference_timing": {
+            "gpio_sample_us": 25_000,
+            "rx_eof_us": [20_000, 30_000],
+            "stop_frames": [stop_start, stop_start + 240],
+            "cutoff_frames": cutoff,
+        },
+    }
+    if valid:
+        assert receiver.validate_aec_report(record) == record
+    else:
+        with pytest.raises(ValueError, match="AEC timing evidence"):
+            receiver.validate_aec_report(record)
+
+
 def test_aec_cutoff_requires_a_live_cue_and_a_consistent_reference_interval(receiver):
     protocol = receiver.AEC_STOP_PROTOCOL
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}

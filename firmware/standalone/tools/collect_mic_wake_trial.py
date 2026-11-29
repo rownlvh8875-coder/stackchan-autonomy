@@ -628,17 +628,29 @@ def validate_aec_report(record):
 
     before, after = pair("rx_eof_us", 2**63 - 1)
     lo, hi = pair("stop_frames", 72_000)
-    last_tone, first_quiet = pair("cutoff_frames", 72_000)
+    last_tone, quiet_by = pair("cutoff_frames", 72_000)
     sampled = timing["gpio_sample_us"]
+    # Match the reference probe's 24 kHz analysis and synthetic playback window.
+    block_frames = 240
+    window_frames = 24
+    stable_windows = 10
+    baseline_frames = 3 * block_frames
+    planned_end = baseline_frames + SPEAKER_STOP_BLOCKS * block_frames
+    earliest_stop = baseline_frames + stable_windows * window_frames
+    latest_stop = planned_end - 5 * block_frames
     if (
         type(sampled) is not int
         or not before <= sampled < after
         or not 8_000 <= after - before <= 12_000
-        or hi - lo != 240
-        or lo % 240
-        or last_tone % 24
-        or first_quiet % 24
-        or first_quiet <= lo
+        or hi - lo != block_frames
+        or lo % block_frames
+        or not earliest_stop <= lo <= latest_stop
+        or last_tone % window_frames
+        or quiet_by % window_frames
+        or last_tone < lo - window_frames
+        or quiet_by < last_tone + 2 * window_frames
+        # quiet_by is the end of the first window in the stable quiet run.
+        or quiet_by + (stable_windows - 1) * window_frames > planned_end
     ):
         raise ValueError("Unaligned AEC timing evidence")
     return record
