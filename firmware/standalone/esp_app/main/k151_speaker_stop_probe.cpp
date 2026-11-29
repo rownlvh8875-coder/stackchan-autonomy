@@ -46,6 +46,9 @@ struct Report {
   K151AecSpectrum::Summary spectrum{};
   std::optional<std::array<uint8_t, 2>> adc_clock{};
   std::optional<K151AecStopSource> stop_source{};
+#ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
+  std::optional<uint8_t> reference_gain{};
+#endif
 #endif
 };
 
@@ -118,10 +121,17 @@ void print_aec_observations(const Report& report) {
                   static_cast<unsigned long long>(failures.total_energy),
                   static_cast<unsigned long long>(failures.dc_energy),
                   static_cast<unsigned long long>(failures.residual_energy));
+#ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
+  char gain[32] = ",\"reference_gain_reg45\":null";
+  if (report.reference_gain)
+    std::snprintf(gain, sizeof(gain), ",\"reference_gain_reg45\":%u", unsigned(*report.reference_gain));
+#else
+  constexpr auto gain = "";
+#endif
   // The USB task can also emit a cue, so write this whole line in one call.
   std::printf("{\"aec_observations\":\"K151_AEC_REFERENCE_STOP_V1\",\"adc_clock\":%s,"
-              "\"spectrum\":%s,\"stop_source\":%s,\"coherence_failures\":%s}\n",
-              clock, bands, stop, failed);
+              "\"spectrum\":%s,\"stop_source\":%s,\"coherence_failures\":%s%s}\n",
+              clock, bands, stop, failed, gain);
   const auto& related = spectrum.failure_spectrum;
   if (related.windows) {
     std::printf("{\"aec_failure_spectrum\":\"K151_AEC_REFERENCE_STOP_V1\","
@@ -153,6 +163,9 @@ class K151SpeakerStopProbe final {
     result.stop.cleanup_stage = codec_.speaker_cleanup_stage();
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
     result.adc_clock = codec_.aec_clock_registers();
+#ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
+    result.reference_gain = codec_.aec_gain_register();
+#endif
     if (result.stop.screen_stop_sampled && result.standby_confirmed && codec_released &&
         !codec_.cleanup_unverified())
       result.stop_source = K151DisplayStop::observe_aec_source(panel_);

@@ -76,6 +76,7 @@ def _build_port(
     embedded_trial=False,
     speaker_probe=False,
     aec_probe=False,
+    aec_gain=False,
     conversation=False,
 ):
     sources = [
@@ -112,6 +113,8 @@ def _build_port(
     if aec_probe:
         command += ["-DSTACKCHAN_K151_AEC_REFERENCE_PROBE=1"]
         sources += [app / "k151_aec_dma.cpp"]
+    if aec_gain:
+        command += ["-DSTACKCHAN_K151_AEC_REFERENCE_GAIN_24DB=1"]
     if conversation:
         command += ["-DSTACKCHAN_K151_CONVERSATION_IMAGE=1"]
     for directory in [
@@ -158,6 +161,42 @@ def aec_probe_binary(tmp_path_factory):
         pytest.skip("C++20 compiler required")
     binary = tmp_path_factory.mktemp("aec-stop-probe") / "aec-stop-probe"
     return _build_port(compiler, binary, BASE / "esp_app/main", aec_probe=True)
+
+
+@pytest.fixture(scope="module")
+def aec_gain_binary(tmp_path_factory):
+    compiler = shutil.which("g++")
+    if not compiler:
+        pytest.skip("C++20 compiler required")
+    binary = tmp_path_factory.mktemp("aec-gain-probe") / "aec-gain-probe"
+    return _build_port(compiler, binary, BASE / "esp_app/main", aec_probe=True, aec_gain=True)
+
+
+@pytest.mark.parametrize("case", ["gain_readback", "gain_write_error", "gain_mismatch"])
+def test_aec_gain_compares_verified_mic3_before_tone(aec_gain_binary, case):
+    process = subprocess.run(
+        [str(aec_gain_binary), f"aec_prepare_{case}"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert process.returncode == 0, process.stderr
+    cue, observations, _, _, report = map(json.loads, process.stdout.splitlines())
+    assert cue == {"mic_trial": "SPEAKER_STOP_ARMED", "operating_admission": False}
+    assert len(process.stdout.splitlines()[1].encode("ascii")) + 1 <= 512
+    assert report["pcm_blocks"] == 0
+    if case == "gain_readback":
+        assert observations["reference_gain_reg45"] == 0x18
+        assert (report["result"], report["reference_failure"]) == (
+            "baseline_unverified",
+            "baseline_timeout",  # This fixture produces no RX DMA data.
+        )
+    else:
+        assert observations["reference_gain_reg45"] is None
+        assert (report["result"], report["failure_stage"]) == (
+            "reference_setup_failed",
+            "es7210_gain_readback",
+        )
 
 
 @pytest.mark.parametrize(

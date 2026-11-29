@@ -15,4 +15,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 if(K151_AEC_REFERENCE)
     target_sources(${COMPONENT_LIB} PRIVATE "${ports}/k151_aec_dma.cpp")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_AEC_REFERENCE_PROBE=1)
+    if(K151_AEC_REFERENCE_GAIN_24DB)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB=1)
+    endif()
 endif()

@@ -1034,6 +1034,7 @@ AUTO_STOP_REPORT = {
         ("preparation_failed", "i2s_duplex_clock", False),
         ("preparation_failed", "es7210_create", False),
         ("reference_setup_failed", "es7210_slot_readback", True),
+        ("reference_setup_failed", "es7210_gain_readback", True),
         ("cleanup_failed", "i2s_rx_callback", False),
     ],
 )
@@ -1211,6 +1212,8 @@ def test_aec_levels_report_keeps_counts_without_accepting_pcm(receiver, aec_leve
         "missing_spectrum",
         "residual_evidence",
         "missing_residual",
+        "gain_readback",
+        "missing_gain",
     ],
 )
 def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
@@ -1251,6 +1254,8 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
             "stop_source": None,
             "coherence_failures": None,
         }
+        if mode == "gain_readback":
+            evidence["reference_gain_reg45"] = 0x18
         records.append({"aec_observations": protocol} | evidence)
         if mode in {"spectrum_evidence", "residual_evidence", "missing_residual"}:
             records.append({"aec_failure_spectrum": protocol, "failure_spectrum": None})
@@ -1284,17 +1289,26 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
                 if mode in {"residual_evidence", "missing_residual"}
                 else []
             ),
+            *(
+                ["--require-reference-gain-24db"]
+                if mode in {"gain_readback", "missing_gain"}
+                else []
+            ),
         ],
     )
     assert receiver.main() == (
-        1 if mode in {"missing_evidence", "missing_spectrum", "missing_residual"} else 0
+        1
+        if mode in {"missing_evidence", "missing_spectrum", "missing_residual", "missing_gain"}
+        else 0
     )
     assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
     assert json.loads(capsys.readouterr().out) == expected
     assert json.loads((tmp_path / "speaker-result.json").read_bytes()) == expected
 
 
-@pytest.mark.parametrize("case", ["valid", "duplicate", "late", "samples", "bad_peak", "no_stop"])
+@pytest.mark.parametrize(
+    "case", ["valid", "duplicate", "late", "samples", "bad_peak", "no_stop", "wrong_gain"]
+)
 def test_aec_observation_record_is_bounded_and_bound_to_result(receiver, aec_levels_report, case):
     report = aec_levels_report | {
         "result": "reference_unverified",
@@ -1320,6 +1334,8 @@ def test_aec_observation_record_is_bounded_and_bound_to_result(receiver, aec_lev
         evidence["spectrum"]["peak_energy"][0] = 16001
     if case == "no_stop":
         report = aec_levels_report
+    if case == "wrong_gain":
+        evidence["reference_gain_reg45"] = 0x10
     tail = [report, evidence] if case == "late" else [evidence, report]
     if case == "duplicate":
         tail.insert(0, evidence)

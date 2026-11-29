@@ -503,6 +503,9 @@ bool K151CodecPort::prepare_aec_adc() {
 
 bool K151CodecPort::start_aec_reference() {
   aec_clock_registers_.reset();
+#ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
+  aec_gain_register_.reset();
+#endif
   aec_setup_stage_ = "es7210_admission";
   if (!prepared() || !in_codec_ || output_open_ || !in_codec_->set_fs || !in_codec_->enable)
     return false;
@@ -533,6 +536,17 @@ bool K151CodecPort::start_aec_reference() {
         (observed & 0x10) != (reg == 0x45 ? 0x10 : 0))
       return false;
   }
+#ifdef STACKCHAN_K151_AEC_REFERENCE_GAIN_24DB
+  // MIC3 is ADC channel 2 in the SDK, even though it occupies TDM slot 1.
+  aec_setup_stage_ = "es7210_gain_readback";
+  if (!input_allowed() || !in_codec_->set_mic_channel_gain ||
+      in_codec_->set_mic_channel_gain(in_codec_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), 24.0f) !=
+          ESP_CODEC_DEV_OK || !in_control_.healthy() || !input_allowed() ||
+      control->read_reg(control, 0x45, 1, &observed, 1) != ESP_CODEC_DEV_OK ||
+      observed != 0x18 || !input_allowed())
+    return false;
+  aec_gain_register_ = observed;
+#endif
   aec_setup_stage_ = "es7210_dma_start";
   // Optional diagnostic reads. A read error is evidence missing, not a
   // change to the existing format or startup verdict.

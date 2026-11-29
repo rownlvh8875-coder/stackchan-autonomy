@@ -63,6 +63,9 @@ def inspect_image(
         residual_marker = b'"aec_residual_spectrum"' in app
         if residual_marker != (b'"residual_spectrum"' in app):
             raise ValueError("Incomplete AEC residual spectrum marker")
+        gain_marker = b'"reference_gain_reg45"' in app
+        if gain_marker != (b"es7210_gain_readback\0" in app):
+            raise ValueError("Incomplete AEC gain readback marker")
         return {
             **envelope,
             **validate_slot(partition_csv, SLOT_OFFSET, envelope["erase_span_bytes"]),
@@ -81,6 +84,7 @@ def inspect_image(
             "reference_coherence_failures": True,
             "reference_failure_spectrum": True,
             **({"reference_residual_spectrum": True} if residual_marker else {}),
+            **({"reference_gain_db": 24} if gain_marker else {}),
             "microphone_enabled": False,
             "raw_pcm_exported": False,
             "cloud_enabled": False,
