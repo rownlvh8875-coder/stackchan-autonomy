@@ -14,7 +14,8 @@ using namespace stackchan::standalone;
 namespace {
 using Probe = K151AecStopProbe;
 constexpr auto tone = k151_probe_tone<Probe::kFramesPerBlock * 3>();
-enum class Signal { quiet, tone, weak_tone, mic_only, clipped, wrong_frequency };
+enum class Signal { quiet, tone, weak_tone, mic_only, clipped, wrong_frequency,
+                    biased_tone, biased_weak_tone, dc };
 
 bool feed(Probe& probe, uint32_t first, Signal signal, size_t tone_frames = Probe::kFramesPerBlock) {
   std::array<int16_t, Probe::kFramesPerBlock * Probe::kSlots> dma{};
@@ -26,6 +27,9 @@ bool feed(Probe& probe, uint32_t first, Signal signal, size_t tone_frames = Prob
     if (signal == Signal::tone && frame < tone_frames) reference = value;
     if (signal == Signal::weak_tone) reference = value / 64;
     if (signal == Signal::wrong_frequency) reference = frame % 2 ? 512 : -512;
+    if (signal == Signal::biased_tone) reference = value - 600;
+    if (signal == Signal::biased_weak_tone) reference = value / 64 + 600;
+    if (signal == Signal::dc) reference = 32766;
     if (signal == Signal::clipped) reference = 32767;
     dma[frame * Probe::kSlots + 2] = value;
   }
@@ -106,6 +110,28 @@ int main() {
     }
   }
 
+  for (auto signal : {Signal::biased_tone, Signal::biased_weak_tone,
+                      Signal::wrong_frequency, Signal::dc}) {
+    Probe probe;
+    establish_baseline(probe);
+    assert(probe.reference_levels().coherence_failures.windows == 0);
+    assert(feed(probe, 720, signal));
+    const auto& levels = probe.reference_levels();
+    const auto& failures = levels.coherence_failures;
+    assert(levels.energy_pass_windows == 10 && levels.coherent_windows == 0);
+    assert(failures.windows == 10 && failures.total_energy == 10 * levels.playback_energy_max);
+    assert(failures.centered_pass_windows == (signal == Signal::biased_tone ? 10u : 0u));
+    assert(failures.dc_energy + failures.residual_energy <= failures.total_energy);
+    if (signal == Signal::wrong_frequency) {
+      assert(failures.dc_energy == 0 && failures.residual_energy == failures.total_energy);
+    } else if (signal == Signal::dc) {
+      assert(failures.dc_energy == failures.total_energy && failures.residual_energy == 0);
+    } else {
+      assert(failures.dc_energy == 10u * 24 * 600 * 600);
+    }
+    assert(!probe.mark_stop(960) && probe.fault() == Probe::Fault::tone_missing);
+  }
+
   Probe good;
   establish_tone(good);
   assert(good.mark_stop(960 + 29));
@@ -117,6 +143,7 @@ int main() {
   assert(cut && cut->stop_frame == 989);
   assert(cut->first_possible_frame <= 1033 && cut->quiet_by_frame >= 1033);
   assert(cut->quiet_by_frame - cut->first_possible_frame <= 72);
+  assert(good.reference_levels().coherence_failures.windows == 0);
 
   for (auto signal : {Signal::mic_only, Signal::wrong_frequency}) {
     Probe no_reference;
@@ -159,6 +186,7 @@ int main() {
   establish_baseline(clipped);
   assert(!feed(clipped, 720, Signal::clipped));
   assert(!clipped.cutoff());
+  assert(clipped.reference_levels().coherence_failures.windows == 0);
 
   Probe rebound;
   establish_tone(rebound);

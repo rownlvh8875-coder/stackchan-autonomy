@@ -64,7 +64,7 @@ void format_aec_pair(char (&text)[10], const std::optional<std::array<uint8_t, 2
 }
 
 void print_aec_observations(const Report& report) {
-  char clock[10] = "null", bands[128] = "null", stop[128] = "null";
+  char clock[10] = "null", bands[128] = "null", stop[128] = "null", failed[176] = "null";
   format_aec_pair(clock, report.adc_clock);
   const auto& spectrum = report.spectrum;
   if (spectrum.windows)
@@ -86,9 +86,19 @@ void print_aec_observations(const Report& report) {
                   "\"contacts\":%s,\"masks\":%s,\"inputs\":%s}",
                   source->gpio_low ? "true" : "false", age, contacts, masks, inputs);
   }
+  const auto& failures = report.reference_levels.coherence_failures;
+  if (failures.windows)
+    std::snprintf(failed, sizeof(failed),
+                  "{\"windows\":%u,\"centered_pass_windows\":%u,\"total_energy\":%llu,"
+                  "\"dc_energy\":%llu,\"residual_energy\":%llu}",
+                  unsigned(failures.windows), unsigned(failures.centered_pass_windows),
+                  static_cast<unsigned long long>(failures.total_energy),
+                  static_cast<unsigned long long>(failures.dc_energy),
+                  static_cast<unsigned long long>(failures.residual_energy));
   // The USB task can also emit a cue, so write this whole line in one call.
   std::printf("{\"aec_observations\":\"K151_AEC_REFERENCE_STOP_V1\",\"adc_clock\":%s,"
-              "\"spectrum\":%s,\"stop_source\":%s}\n", clock, bands, stop);
+              "\"spectrum\":%s,\"stop_source\":%s,\"coherence_failures\":%s}\n",
+              clock, bands, stop, failed);
 }
 #endif
 }

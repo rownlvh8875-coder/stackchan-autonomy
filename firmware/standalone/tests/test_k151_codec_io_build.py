@@ -186,6 +186,7 @@ def test_aec_prepare_failure_identifies_the_driver_boundary(aec_probe_binary, ca
         "adc_clock": None,
         "spectrum": None,
         "stop_source": None,
+        "coherence_failures": None,
     }
     assert (report["result"], report["failure_stage"]) == ("preparation_failed", stage)
     assert report["pcm_blocks"] == 0 and report["reference_timing"] is None

@@ -1201,8 +1201,9 @@ def test_aec_levels_report_keeps_counts_without_accepting_pcm(receiver, aec_leve
     assert len(line) <= receiver.WIRE_LIMIT
 
 
+@pytest.mark.parametrize("mode", ["legacy", "new_evidence", "missing_evidence"])
 def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
-    receiver, aec_levels_report, monkeypatch, tmp_path, capsys
+    receiver, aec_levels_report, monkeypatch, tmp_path, capsys, mode
 ):
     protocol = receiver.AEC_STOP_PROTOCOL
     selection = {"speaker": True, "speaker_protocol": protocol}
@@ -1230,7 +1231,18 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
         receiver.verified_port(tmp_path, **selection, aec_levels=True, auto_stop=True)
 
     challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
-    port = FakeSerial([challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, aec_levels_report, HOLD])
+    records = [challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING]
+    expected = aec_levels_report
+    if mode == "new_evidence":
+        evidence = {
+            "adc_clock": [193, 32],
+            "spectrum": None,
+            "stop_source": None,
+            "coherence_failures": None,
+        }
+        records.append({"aec_observations": protocol} | evidence)
+        expected = expected | {"reference_observations": evidence}
+    port = FakeSerial([*records, aec_levels_report, HOLD])
     port.close = lambda: None
     monkeypatch.setattr(receiver, "open_port", lambda *args: port)
     monkeypatch.setattr(
@@ -1244,12 +1256,13 @@ def test_aec_levels_requires_distinct_approval_and_never_prompts_for_touch(
             "--speaker-protocol",
             protocol,
             "--aec-levels",
+            *([] if mode == "legacy" else ["--require-coherence-failures"]),
         ],
     )
-    assert receiver.main() == 0
+    assert receiver.main() == (1 if mode == "missing_evidence" else 0)
     assert port.writes == [b"HELLO\n", b"START 1234ABCD\n"]
-    assert json.loads(capsys.readouterr().out) == aec_levels_report
-    assert json.loads((tmp_path / "speaker-result.json").read_bytes()) == aec_levels_report
+    assert json.loads(capsys.readouterr().out) == expected
+    assert json.loads((tmp_path / "speaker-result.json").read_bytes()) == expected
 
 
 @pytest.mark.parametrize("case", ["valid", "duplicate", "late", "samples", "bad_peak", "no_stop"])
@@ -1295,6 +1308,119 @@ def test_aec_observation_record_is_bounded_and_bound_to_result(receiver, aec_lev
         with pytest.raises(ValueError):
             receiver.receive_once(port, lambda: None, **options)
         assert port.writes[-1] == b"STOP\n"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "missing_counts",
+        "low_count",
+        "high_count",
+        "centered_count",
+        "overlapping_energy",
+        "below_floor",
+        "above_peak",
+        "pcm",
+    ],
+)
+def test_aec_coherence_failures_bind_energy_to_the_same_windows(receiver, aec_levels_report, case):
+    protocol = receiver.AEC_STOP_PROTOCOL
+    levels = aec_levels_report["reference_levels"] | {
+        "baseline_energy_max": 0,
+        "playback_energy_max": 69651,
+        "tone_energy_max": 42051,
+        "energy_windows": 2467,
+        "coherent_windows": 522,
+        "longest_tone_run": 6,
+    }
+    report = aec_levels_report | {"reference_levels": levels}
+    summary = {
+        "windows": 1945,
+        "centered_pass_windows": 700,
+        "total_energy": 90_000_000,
+        "dc_energy": 40_000_000,
+        "residual_energy": 30_000_000,
+    }
+    mutations = {
+        "low_count": {"windows": 1944},
+        "high_count": {"windows": 1969},
+        "centered_count": {"centered_pass_windows": 1946},
+        "overlapping_energy": {"dc_energy": 65_000_000},
+        "below_floor": {"total_energy": 64 * 1945 - 1, "dc_energy": 0, "residual_energy": 0},
+        "above_peak": {"total_energy": 69651 * 1945 + 1},
+        "pcm": {"samples": [0, 1]},
+    }
+    summary = None if case == "missing_counts" else summary | mutations.get(case, {})
+    evidence = {
+        "adc_clock": [193, 32],
+        "spectrum": None,
+        "stop_source": None,
+        "coherence_failures": summary,
+    }
+    challenge = AUTO_STOP_WAIT | {"mic_trial": receiver.SPEAKER_CHALLENGES[protocol]}
+    wire = {"aec_observations": protocol} | evidence
+    port = FakeSerial([challenge, AUTO_STOP_ARMED, AUTO_STOP_PLAYING, wire, report, HOLD])
+    options = {"speaker": True, "speaker_protocol": protocol}
+    if case == "valid":
+        assert receiver.receive_once(port, lambda: None, **options) == (
+            report | {"reference_observations": evidence}
+        )
+    else:
+        with pytest.raises(ValueError, match="AEC coherence"):
+            receiver.receive_once(port, lambda: None, **options)
+        assert port.writes[-1] == b"STOP\n"
+
+
+def test_largest_aec_observation_record_stays_within_the_serial_limit(receiver, aec_levels_report):
+    peak = 24 * 32768**2
+    total = 2970 * peak
+    report = aec_levels_report | {
+        "result": "reference_unverified",
+        "screen_stop_sampled": True,
+        "reference_failure": "post_stop_window_incomplete",
+        "reference_levels": aec_levels_report["reference_levels"]
+        | {
+            "playback_windows": 2970,
+            "baseline_energy_max": 0,
+            "playback_energy_max": peak,
+            "tone_energy_max": peak,
+            "energy_windows": 2970,
+            "coherent_windows": 0,
+        },
+    }
+    evidence = {
+        "adc_clock": [255, 255],
+        "spectrum": {"windows_2ms": 1250, "max_energy": 2 * peak, "peak_energy": [2 * peak] * 3},
+        "stop_source": {
+            "gpio_low": False,
+            "sample_age_us": 12_000_000,
+            "contacts": 2,
+            "masks": [255, 255],
+            "inputs": [255, 255],
+        },
+        "coherence_failures": {
+            "windows": 2970,
+            "centered_pass_windows": 2970,
+            "total_energy": total,
+            "dc_energy": total // 4,
+            "residual_energy": total // 4,
+        },
+    }
+    line = (
+        json.dumps(
+            {"aec_observations": receiver.AEC_STOP_PROTOCOL} | evidence, separators=(",", ":")
+        ).encode("ascii")
+        + b"\n"
+    )
+    assert len(line) <= receiver.WIRE_LIMIT
+    full = report | {"reference_observations": evidence}
+    assert (
+        receiver.validate_output_report(
+            full, speaker=True, speaker_protocol=receiver.AEC_STOP_PROTOCOL
+        )
+        == full
+    )
 
 
 def test_aec_cutoff_requires_a_live_cue_and_a_consistent_reference_interval(receiver):

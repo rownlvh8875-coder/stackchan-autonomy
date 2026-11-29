@@ -37,6 +37,8 @@ AEC_STOP_PROTOCOL = "K151_AEC_REFERENCE_STOP_V1"
 AEC_STOP_SCOPE = "ONE_AEC_REFERENCE_SCREEN_STOP_AND_OTA1_RESTORE"
 AEC_STOP_MODE = "AEC_REFERENCE_SCREEN_STOP"
 AEC_STOP_OK = "reference_cutoff_bracketed"
+AEC_PLAYBACK_WINDOWS_MAX = 2970
+AEC_WINDOW_ENERGY_MAX = 24 * 32768**2
 AEC_LEVELS_SCOPE = "ONE_AEC_REFERENCE_LEVELS_AND_OTA1_RESTORE"
 AEC_LEVELS_MODE = "AEC_REFERENCE_LEVELS_NO_TOUCH"
 AEC_LEVELS_KIND = "REVIEW_ONLY_AEC_REFERENCE_LEVELS_V1"
@@ -392,9 +394,9 @@ def validate_aec_levels(record):
     baseline = levels["baseline_energy_max"]
     peak = levels["playback_energy_max"]
     if (
-        not 0 < windows <= 2970
+        not 0 < windows <= AEC_PLAYBACK_WINDOWS_MAX
         or any(not 0 <= levels[name] <= windows for name in window_fields)
-        or any(not 0 <= levels[name] <= 24 * 32768**2 for name in energy_fields)
+        or any(not 0 <= levels[name] <= AEC_WINDOW_ENERGY_MAX for name in energy_fields)
         or levels["tone_energy_max"] > peak
         or levels["longest_tone_run"] > min(levels["energy_windows"], levels["coherent_windows"])
         or bool(levels["energy_windows"]) != (peak >= 64 * max(baseline, 1))
@@ -403,10 +405,53 @@ def validate_aec_levels(record):
         raise ValueError("Inconsistent AEC level statistics")
 
 
+def validate_aec_coherence_failures(record, summary):
+    levels = record.get("reference_levels")
+    least, most, floor, peak = 0, AEC_PLAYBACK_WINDOWS_MAX, 64, AEC_WINDOW_ENERGY_MAX
+    if levels is not None:
+        energy_pass = levels["energy_windows"]
+        coherent = levels["coherent_windows"]
+        least = max(0, energy_pass - coherent)
+        most = min(energy_pass - levels["longest_tone_run"], levels["playback_windows"] - coherent)
+        floor = 64 * max(levels["baseline_energy_max"], 1)
+        peak = levels["playback_energy_max"]
+    if summary is None:
+        if least:
+            raise ValueError("Missing AEC coherence failures for observed playback")
+        return
+    if (
+        not isinstance(summary, dict)
+        or set(summary)
+        != {"windows", "centered_pass_windows", "total_energy", "dc_energy", "residual_energy"}
+        or any(type(value) is not int for value in summary.values())
+        or not record["pcm_blocks"]
+        or (levels is None and record["result"] != AEC_STOP_OK)
+    ):
+        raise ValueError("Invalid AEC coherence failure summary")
+    windows = summary["windows"]
+    total = summary["total_energy"]
+    dc = summary["dc_energy"]
+    residual = summary["residual_energy"]
+    if (
+        not max(1, least) <= windows <= most
+        or not 0 <= summary["centered_pass_windows"] <= windows
+        or not windows * floor <= total <= windows * peak
+        or not 0 <= dc <= total
+        or not 0 <= residual <= total - dc
+    ):
+        raise ValueError("Inconsistent AEC coherence failure summary")
+
+
 def validate_aec_observations(record):
     evidence = record["reference_observations"]
-    if not isinstance(evidence, dict) or set(evidence) != {"adc_clock", "spectrum", "stop_source"}:
+    if not isinstance(evidence, dict) or set(evidence) - {"coherence_failures"} != {
+        "adc_clock",
+        "spectrum",
+        "stop_source",
+    }:
         raise ValueError("Invalid AEC observation fields")
+    if "coherence_failures" in evidence:
+        validate_aec_coherence_failures(record, evidence["coherence_failures"])
 
     def bounded(value, maximum):
         return type(value) is int and 0 <= value <= maximum
@@ -1216,13 +1261,17 @@ def _auto_stop_passed(report):
     )
 
 
-def _aec_levels_passed(report):
+def _aec_levels_passed(report, *, require_coherence_failures=False):
     return (
         report["result"] == "ended_without_screen_stop"
         and report["pcm_blocks"] == SPEAKER_STOP_BLOCKS
         and report["standby_confirmed"] is True
         and report.get("screen_stop_sampled") is False
         and isinstance(report.get("reference_levels"), dict)
+        and (
+            not require_coherence_failures
+            or "coherence_failures" in report.get("reference_observations", {})
+        )
     )
 
 
@@ -1238,9 +1287,12 @@ def main():
     parser.add_argument("--speaker-protocol", choices=SPEAKER_CHALLENGES, default=SPEAKER_PROTOCOL)
     parser.add_argument("--auto-stop", action="store_true")
     parser.add_argument("--aec-levels", action="store_true")
+    parser.add_argument("--require-coherence-failures", action="store_true")
     args = parser.parse_args()
     if not args.speaker and args.speaker_protocol != SPEAKER_PROTOCOL:
         parser.error("--speaker-protocol requires --speaker")
+    if args.require_coherence_failures and not args.aec_levels:
+        parser.error("--require-coherence-failures requires --aec-levels")
     try:
         port_name, digest = verified_port(
             args.review_dir,
@@ -1325,7 +1377,11 @@ def main():
     if args.auto_stop:
         return int(not _auto_stop_passed(report))
     if args.aec_levels:
-        return int(not _aec_levels_passed(report))
+        return int(
+            not _aec_levels_passed(
+                report, require_coherence_failures=args.require_coherence_failures
+            )
+        )
     expected = (
         AEC_STOP_OK
         if args.speaker_protocol == AEC_STOP_PROTOCOL

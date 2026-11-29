@@ -28,6 +28,14 @@ class K151AecStopProbe final {
   enum class Fault { none, sequence, clipping, tone_lost, tone_missing, near_natural_end };
   Fault fault() const { return fault_; }
 
+  struct CoherenceFailures {
+    uint32_t windows = 0;
+    uint32_t centered_pass_windows = 0;
+    uint64_t total_energy = 0;
+    uint64_t dc_energy = 0;
+    uint64_t residual_energy = 0;
+  };
+
   struct ReferenceLevels {
     uint64_t baseline_energy_max = 0;
     uint64_t playback_energy_max = 0;
@@ -36,6 +44,7 @@ class K151AecStopProbe final {
     uint32_t energy_pass_windows = 0;
     uint32_t coherent_windows = 0;
     uint32_t longest_tone_run = 0;
+    CoherenceFailures coherence_failures{};
   };
   const ReferenceLevels& reference_levels() const { return levels_; }
 
@@ -104,7 +113,7 @@ class K151AecStopProbe final {
 
   bool observe_window(uint32_t first, std::span<const int16_t> window) {
     uint64_t energy = 0;
-    int64_t sine = 0, cosine = 0;
+    int64_t sine = 0, cosine = 0, sum = 0;
     for (uint32_t i = 0; i < kWindowFrames; ++i) {
       const int64_t sample = window[i * kSlots + kReferenceSlot];
       if (sample == std::numeric_limits<int16_t>::min() ||
@@ -113,6 +122,7 @@ class K151AecStopProbe final {
       energy += static_cast<uint64_t>(sample * sample);
       sine += sample * kSine[i];
       cosine += sample * kSine[(i + kWindowFrames / 4) % kWindowFrames];
+      sum += sample;
     }
     if (phase_ == Phase::baseline) {
       levels_.baseline_energy_max = std::max(levels_.baseline_energy_max, energy);
@@ -121,7 +131,8 @@ class K151AecStopProbe final {
     // Require both energy above the quiet floor and coherent energy near the
     // stimulus frequency. The two correlations allow arbitrary signal phase.
     const auto projection = static_cast<uint64_t>(sine * sine + cosine * cosine);
-    const bool above_floor = energy >= 16 * quiet_limit_;
+    const auto tone_floor = 16 * quiet_limit_;
+    const bool above_floor = energy >= tone_floor;
     const bool coherent = energy != 0 && projection >= energy * kWindowFrames * 1024;
     const bool tone = above_floor && coherent;
     if (phase_ == Phase::tone) {
@@ -134,6 +145,21 @@ class K151AecStopProbe final {
       levels_.energy_pass_windows += above_floor;
       levels_.coherent_windows += coherent;
       if (tone) levels_.longest_tone_run = std::max(levels_.longest_tone_run, tone_run_ + 1);
+      if (above_floor && !coherent) {
+        // Both bases sum to zero, so subtracting the mean leaves projection
+        // intact. Use exact scaled energy for the diagnostic threshold check.
+        const auto dc_scaled = static_cast<uint64_t>(sum * sum);
+        const auto ac_scaled = kWindowFrames * energy - dc_scaled;
+        const auto dc_energy = dc_scaled / kWindowFrames;
+        const auto ac_energy = energy - dc_energy;
+        auto& failures = levels_.coherence_failures;
+        ++failures.windows;
+        failures.centered_pass_windows += ac_scaled >= kWindowFrames * tone_floor &&
+                                          projection >= ac_scaled * 1024;
+        failures.total_energy += energy;
+        failures.dc_energy += dc_energy;
+        failures.residual_energy += ac_energy - std::min(ac_energy, tone_energy);
+      }
     }
     if (tone) last_tone_frame_ = first;
 
