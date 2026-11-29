@@ -71,20 +71,29 @@ jobs:
         run: |
           # Keep codec setup off the runner's shared mirror list.
           sources_dir="$(mktemp -d "$RUNNER_TEMP/stackchan-apt.XXXXXX")"
-          cat > "$sources_dir/ubuntu.sources" <<'EOF'
-          Types: deb
-          URIs: https://archive.ubuntu.com/ubuntu/
-          Suites: noble noble-updates noble-security
-          Components: main universe
-          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          EOF
+          trap 'rm -r -- "$sources_dir"' EXIT
           apt_options=(
             -o Dir::Etc::sourcelist=/dev/null
             -o "Dir::Etc::sourceparts=$sources_dir"
             -o Acquire::Retries=3
           )
-          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
-          sudo apt-get "${apt_options[@]}" install --yes libopus0 libcjson-dev
+          for archive in https://archive.ubuntu.com/ubuntu/ https://azure.archive.ubuntu.com/ubuntu/; do
+            cat > "$sources_dir/ubuntu.sources" <<EOF
+          Types: deb
+          URIs: $archive
+          Suites: noble noble-updates noble-security
+          Components: main universe
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+            if sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update &&
+                sudo apt-get "${apt_options[@]}" install --yes libopus0 libcjson-dev; then
+              exit 0
+            else
+              status=$?
+              echo "::warning::Codec package setup failed via $archive (exit $status)"
+            fi
+          done
+          exit "$status"
       - name: Install locked dependencies
         run: uv sync --frozen --python '${{ matrix.python }}'
       - name: Lint and formatting

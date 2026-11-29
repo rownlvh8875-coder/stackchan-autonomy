@@ -40,6 +40,7 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 [단일 표본 집중도와 통합 복구 오프라인 검증](validation/2026-11-29-k151-aec-gain-offline.ko.md#단일-표본-집중도와-통합-복구-오프라인-검증) ·
 [집중도 진단 1회 검토 묶음](validation/2026-11-29-k151-aec-gain-offline.ko.md#실물-1회-검토-묶음) ·
 [집중도 진단 실물 결과](validation/2026-11-29-k151-aec-gain-offline.ko.md#단일-표본-집중도-실물-결과) ·
+[AW88298 I²S 형식 진단](validation/2026-11-29-k151-aec-gain-offline.ko.md#aw88298-i²s-형식-읽기) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
 
@@ -52,6 +53,17 @@ APT 오류는 `Could not wait for server fd - select (11: Resource temporarily u
 종료 코드는 100이다. 해당 Ubuntu 테스트는 시작하지 못했다.
 [PR Linux 3.12 작업](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46241706868/job/141279758906) ·
 [push Linux 3.11 작업](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46241702261/job/141279745886)
+
+`926de53`에서도 같은 준비 단계 실패를 확인했다. 기본 Ubuntu
+아카이브에서 색인을 읽거나 패키지를 받는 단계가 실패하면, Ubuntu
+아카이브 키링으로 서명 검증을 유지한 채 Azure 미러 한 곳에 이어서
+시도하도록 수정했다. 두 경로 모두 실패하면 APT 종료 코드를
+유지한다. WSL Ubuntu 24.04에서 정상·색인 실패·패키지 실패·두
+경로 실패 네 가지를 모의 검증했다. 사용자 패키지를 설치하지 않는
+격리된 APT 환경에서 대체 주소의 서명된 색인을 읽고 `libopus0`와
+`libcjson-dev`를 실제로 받았다. 이 변경은 테스트 조건을 건드리지
+않는다.
+[후속 push Linux 3.12 작업](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46242777845/job/141283115928)
 
 ## 2026-11-29 Windows 3.11 Mock CLI 시간 초과
 
