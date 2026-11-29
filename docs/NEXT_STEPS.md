@@ -34,6 +34,7 @@ ES7210 24kHz 진단은 실제 스피커 기준 신호와 음소거 관찰을 위
 [광대역 성분과 MIC3 이득 오프라인 대조](validation/2026-11-29-k151-aec-gain-offline.ko.md) ·
 [MIC3 24dB 진단 이미지와 복구 검토](validation/2026-11-29-k151-aec-gain-offline.ko.md#mic3-24db-진단-이미지) ·
 [MIC3 24dB 실물 대조](validation/2026-11-29-k151-aec-gain-offline.ko.md#mic3-24db-실물-대조) ·
+[단일 표본 집중도와 통합 복구 오프라인 검증](validation/2026-11-29-k151-aec-gain-offline.ko.md#단일-표본-집중도와-통합-복구-오프라인-검증) ·
 [통합 실물 시험 조건](K151_NATIVE_INSTALL_PREP.ko.md#설치-보류와-통합-시험-절차) ·
 [순정 복구](K151_BACKUP_RECOVERY.ko.md)
 
@@ -52,6 +53,11 @@ soak 본체 0.500초였다. 최대 직렬 큐 대기 0.020ms, 실행기 대기
 지연 37.4ms가 기록됐다. 인터럽트는 없었다. 단계 수치는 서로
 중첩되며 SQLite 호출의 최대값으로 물리 I/O를 분리할 수 없다.
 제한을 유지한 로컬 대조에서 CI 실패는 재현되지 않았다.
+후속 `f04b0e0`의 PR·push Python CI는 통과했다. Windows 3.11에서
+soak와 시간 진단 회귀 31개도 통과했다. 두 실행 결과로 이전 시간
+초과의 원인을 확정할 수 없다.
+[후속 PR CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46238157091) ·
+[후속 push CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/46238151777)
 
 ## 2026-11-29 공유 예산 CI의 SQLite 실패 단계
 
