@@ -10,7 +10,8 @@
 
 상시 운영 전에는 전원·리셋·음소거·STOP과 재생 종료 근거, 재부팅 후
 예산 유지와 연속 대화의 실물 검증이 남아 있다. 공개 빌드는 HOLD로
-시작한다. [현재 진행 상태와 남은 작업](docs/NEXT_STEPS.md)
+시작한다. 개인 호출어 `조수`는 PC 연구·개인 등록 도구로 보존한다.
+[현재 진행 상태와 남은 작업](docs/K151_STATUS.ko.md)
 
 ## PC 자율행동 Mock
 
@@ -70,9 +71,8 @@ uv run --frozen stackchan-autonomy --cycles 1 --event voice --text "안녕"
 uv run --frozen stackchan-autonomy --forever
 ```
 
-Linux에서도 같은 uv 명령을 사용한다. 현재 클라우드 환경에서는 Python 3.12.14로
-검증했다. Windows/Linux × Python 3.11/3.12의 [GitHub Actions CI](docs/CI.md)도
-네 조합 모두 통과했다. Windows는 192개 통과, fork/libopus 미지원 2개 건너뜀이다.
+Linux에서도 같은 uv 명령을 사용한다. [GitHub Actions CI](docs/CI.md)의
+검증 조합은 Windows/Linux × Python 3.11/3.12/3.13이다.
 클라우드 sandbox에서 SDK 플랫폼 정보 조회가 정지하면 테스트 환경의 실행 권한을
 확인한다. 제품 코드의 TLS/체크섬을 끄거나 Mock을 실제 API 요청으로 대체하지 않는다.
 

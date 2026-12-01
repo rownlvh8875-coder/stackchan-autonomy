@@ -1,6 +1,11 @@
 # K151 Standalone GPT: portable safety core (reconstruction)
 
-**STATUS: PORTABLE HOST TESTS + ESP32-S3 COMPILE-ONLY DRIVER. NOT APPROVED FOR DEVICE INSTALLATION.**
+**One standalone K151 voice turn verified. Always-on installation on hold.**
+
+The standalone voice path uses the built-in **Hi StackChan** model. A
+scoped K151 trial completed a GPT voice turn with USB disconnected and
+restored factory OTA1 and pre-trial NVS afterward.
+[Current status and release conditions](../../docs/K151_STATUS.ko.md)
 
 This directory is a fresh reconstruction of **portable** mechanisms from the
 approved 2026-11-18 standalone design, not a recovery of the prior Codex
@@ -8,9 +13,12 @@ workspace. The prior uncommitted `firmware/standalone` implementation was not
 present in the latest GitHub branch. Never overwrite recovered work with this
 branch without an explicit review/diff.
 
-## 2026-11-20 wake-word migration: 조수
+## 2026-11-20 PC wake-word research: 조수
 
-New **development default** wake phrase is **조수**, replacing the previous 조수야 in freshly generated examples and PC-only exact-transcript research gates. The original frozen 조수야 datasets and experimental reports remain unchanged. New synthetic 조수 WAVs, SWK1 acoustic template, and regression tests are in fixtures/korean_josu_sapi_20261120/. See docs/2026-11-20-josu-wakeword-migration.md for methodology and limitations. Firmware HOLD remains active; neither real K151 wake recognition nor always-on speech has been enabled or validated.
+**조수** is the default phrase for PC research, synthetic examples and
+private enrollment. The original frozen 조수야 datasets and reports are
+preserved. The synthetic 조수 WAVs, SWK1 template and research tests are
+documented in [the wake-word migration record](docs/2026-11-20-josu-wakeword-migration.md).
 
 ## 2026-11-20 PC microphone wake probe (host-only)
 
@@ -42,6 +50,9 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic \
 ```
 
 ## Not implemented or proved in this reconstruction
+
+This section records the initial reconstruction. See the status above for
+later work and live evidence.
 
 - Actual Korean wake accuracy or acoustic thresholds, physical USB receiver,
   verified K151 board power/mute/reset, LCD and microphone/speaker operation,

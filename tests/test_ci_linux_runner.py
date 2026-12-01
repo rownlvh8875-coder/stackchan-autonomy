@@ -11,7 +11,7 @@ def test_ci_linux_runner_is_explicit_stable_target():
     config = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     matrix = config["jobs"]["verify"]["strategy"]["matrix"]
     assert matrix["os"] == ["ubuntu-24.04", "windows-latest"]
-    assert matrix["python"] == ["3.11", "3.12"]
+    assert matrix["python"] == ["3.11", "3.12", "3.13"]
 
 
 def test_codec_dependencies_have_bounded_network_retries():

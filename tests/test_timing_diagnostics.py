@@ -119,23 +119,35 @@ async def test_shared_executor_queue_is_distinct_from_operation():
         executor.shutdown()
 
 
-async def test_cancellation_after_worker_completion_keeps_delivery_stage():
+async def test_cancellation_after_worker_completion_keeps_delivery_stage(monkeypatch):
     from stackchan_autonomy.timing_diagnostics import TimingProbe
 
     probe, storage = TimingProbe(), AsyncStorage()
+    entered, release = threading.Event(), threading.Event()
     original_finished = storage._finished
     task = None
+
+    def operation():
+        entered.set()
+        assert release.wait(3)
+        return 7
 
     def cancel_before_delivery(future):
         original_finished(future)
         task.cancel()
 
-    storage._finished = cancel_before_delivery
+    monkeypatch.setattr(storage, "_finished", cancel_before_delivery)
     with probe.collect():
-        task = asyncio.create_task(storage.call(lambda: 7))
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        await storage.aclose()
+        task = asyncio.create_task(storage.call(operation))
+        try:
+            # An already-completed executor Future can be returned without yielding.
+            await wait_thread(entered)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+            await storage.aclose()
     assert probe.snapshot()["interruptions"][-1]["stage"] == "delivery"
     assert not storage.pending and not storage._slot.locked()
 
@@ -279,31 +291,45 @@ async def test_interrupted_commit_preserves_busy_result_from_real_sqlite(tmp_pat
     assert "private-" not in json.dumps(probe.snapshot())
 
 
-async def test_result_delivery_and_loop_stall_are_measured_separately():
+async def test_result_delivery_and_loop_stall_are_measured_separately(monkeypatch):
     from stackchan_autonomy.timing_diagnostics import TimingProbe
 
     probe, storage = TimingProbe(), AsyncStorage()
-    entered, done = threading.Event(), threading.Event()
+    entered, release, delivery_ready = (threading.Event() for _ in range(3))
+    loop = asyncio.get_running_loop()
+    original_submit = loop.run_in_executor
 
     def work():
         entered.set()
-        done.set()
+        assert release.wait(3)
         return 7
 
+    def submit(executor, fn, *args):
+        def run():
+            try:
+                return fn(*args)
+            finally:
+                # The traced worker has entered delivery by this point.
+                delivery_ready.set()
+
+        return original_submit(executor, run)
+
+    monkeypatch.setattr(loop, "run_in_executor", submit)
     with probe.collect():
-        probe.start_loop_monitor(asyncio.get_running_loop(), interval_s=0.01)
+        probe.start_loop_monitor(loop, interval_s=0.01)
         try:
             task = asyncio.create_task(storage.call(work))
-            # Block the loop only AFTER submission; the worker still completes.
-            while not entered.is_set():
-                await asyncio.sleep(0)
+            await wait_thread(entered)
+            release.set()
+            # Hold the loop until the worker finishes, then delay result delivery.
+            assert delivery_ready.wait(3)
             time.sleep(0.06)
-            assert done.is_set()
             assert await task == 7
             await asyncio.sleep(0.02)
-            await storage.aclose()
         finally:
+            release.set()
             probe.stop_loop_monitor()
+            await storage.aclose()
     report = probe.snapshot()
     assert report["stages"]["storage_delivery"]["max_s"] >= 0.04
     assert report["loop_lag_max_s"] >= 0.04
