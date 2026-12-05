@@ -79,23 +79,27 @@ int main() {
     assert(at(tail, 60000) == DmaTxTail::Result::failed);
   }
   K151OutputEvidence e;
-  assert(assess_k151_output(e) == OutputBlock::board_unknown);
-  assert(!may_enable_k151_output(e));
+  const auto expect_output = [&](OutputBlock reason, bool measurements_verified = false) {
+    const auto evidence = review_k151_output(e);
+    assert(evidence.measurements_verified == measurements_verified);
+    assert(assess_k151_output(e) == reason);
+    assert(!may_enable_k151_output(e));
+  };
+  expect_output(OutputBlock::board_unknown);
   e.exact_board_revision_verified = true;
-  assert(assess_k151_output(e) == OutputBlock::i2c_not_exclusive);
+  expect_output(OutputBlock::i2c_not_exclusive);
   e.exclusive_i2c_ownership_verified = true;
-  assert(assess_k151_output(e) == OutputBlock::rails_not_measured);
+  expect_output(OutputBlock::rails_not_measured);
   e.axp2101_rails_measured = true;
-  assert(assess_k151_output(e) == OutputBlock::aw9523_reset_unverified);
+  expect_output(OutputBlock::aw9523_reset_unverified);
   e.aw9523_reset_sequence_verified = true;
-  assert(assess_k151_output(e) == OutputBlock::amplifier_mute_unverified);
+  expect_output(OutputBlock::amplifier_mute_unverified);
   e.aw88298_hardware_mute_measured = true;
-  assert(assess_k151_output(e) == OutputBlock::physical_stop_unmeasured);
+  expect_output(OutputBlock::physical_stop_unmeasured);
   e.independent_stop_latency_measured = true;
-  assert(assess_k151_output(e) == OutputBlock::tx_drain_telemetry_unavailable);
+  expect_output(OutputBlock::tx_drain_telemetry_unavailable);
   e.dma_tx_empty_and_codec_idle_observable = true;
-  assert(assess_k151_output(e) == OutputBlock::hold_image_never_enables_audio);
-  assert(!may_enable_k151_output(e));
+  expect_output(OutputBlock::hold_image_never_enables_audio, true);
   static_assert(!kK151PhysicalOutputEnabledInHoldImage);
   static_assert(!kK151SafeDmaDrainDriverAvailable);
 

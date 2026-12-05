@@ -14,7 +14,9 @@ void assert_measured_output_required(const K151ConversationPolicy& approved,
                                      const K151ConversationBootFacts& facts,
                                      const K151OneTurnDeviceEvidence& observations) {
   using Boot = K151ConversationBootStage;
-  assert(conversation_boot_stage(approved, facts) == Boot::ready);
+  const auto admitted = admit_conversation_boot(approved, facts);
+  assert(admitted && admitted->stop_evidence.electrical_safety_proven);
+  assert(!admitted->stop_evidence.functional_evidence_accepted_by_owner);
 
   for (bool K151OutputEvidence::*field : {
        &K151OutputEvidence::exact_board_revision_verified,
@@ -52,6 +54,12 @@ void assert_owner_approved_functional_output(const K151ConversationPolicy& appro
   assert(admitted && admitted->mode == approved.mode);
   assert(admitted->stop_evidence.functional_evidence_accepted_by_owner);
   assert(!admitted->stop_evidence.electrical_safety_proven);
+
+  auto with_measurements = functional;
+  with_measurements.output = approved.output;
+  const auto still_functional = admit_conversation_boot(with_measurements, facts);
+  assert(still_functional && still_functional->stop_evidence.functional_evidence_accepted_by_owner);
+  assert(!still_functional->stop_evidence.electrical_safety_proven);
 
   for (auto field : {&K151FunctionalStopEvidence::audible_front_stop,
                      &K151FunctionalStopEvidence::v3_front_stop,
@@ -166,6 +174,10 @@ int main() {
   assert(observed && observed->mode == K151ConversationBuildMode::one_paid_turn);
   assert(!observed->stop_evidence.functional_evidence_accepted_by_owner);
   assert(!observed->stop_evidence.electrical_safety_proven);
+  auto observed_with_measurements = observed_trial;
+  observed_with_measurements.output = policy.output;
+  const auto still_observed = admit_conversation_boot(observed_with_measurements, facts);
+  assert(still_observed && !still_observed->stop_evidence.electrical_safety_proven);
   auto wrong_scope = policy;
   wrong_scope.functional_stop_evidence = kOwnerApproved;
   assert(!admit_conversation_boot(wrong_scope, facts));

@@ -33,16 +33,25 @@ struct K151OutputEvidence {
 
 // No Boolean evidence, USB frame, or GPT request can enable audio in HOLD.
 inline constexpr bool kK151PhysicalOutputEnabledInHoldImage = false;
-inline constexpr OutputBlock assess_k151_output(const K151OutputEvidence& e) {
-  if (!e.exact_board_revision_verified) return OutputBlock::board_unknown;
-  if (!e.exclusive_i2c_ownership_verified) return OutputBlock::i2c_not_exclusive;
-  if (!e.axp2101_rails_measured) return OutputBlock::rails_not_measured;
-  if (!e.aw9523_reset_sequence_verified) return OutputBlock::aw9523_reset_unverified;
-  if (!e.aw88298_hardware_mute_measured) return OutputBlock::amplifier_mute_unverified;
-  if (!e.independent_stop_latency_measured) return OutputBlock::physical_stop_unmeasured;
+struct K151OutputReview {
+  OutputBlock hold_reason;
+  bool measurements_verified = false;
+};
+
+inline constexpr K151OutputReview review_k151_output(const K151OutputEvidence& e) {
+  if (!e.exact_board_revision_verified) return {OutputBlock::board_unknown};
+  if (!e.exclusive_i2c_ownership_verified) return {OutputBlock::i2c_not_exclusive};
+  if (!e.axp2101_rails_measured) return {OutputBlock::rails_not_measured};
+  if (!e.aw9523_reset_sequence_verified) return {OutputBlock::aw9523_reset_unverified};
+  if (!e.aw88298_hardware_mute_measured) return {OutputBlock::amplifier_mute_unverified};
+  if (!e.independent_stop_latency_measured) return {OutputBlock::physical_stop_unmeasured};
   if (!e.dma_tx_empty_and_codec_idle_observable)
-    return OutputBlock::tx_drain_telemetry_unavailable;
-  return OutputBlock::hold_image_never_enables_audio;
+    return {OutputBlock::tx_drain_telemetry_unavailable};
+  return {OutputBlock::hold_image_never_enables_audio, true};
+}
+
+inline constexpr OutputBlock assess_k151_output(const K151OutputEvidence& e) {
+  return review_k151_output(e).hold_reason;
 }
 inline constexpr bool kK151SafeDmaDrainDriverAvailable = false;
 inline bool may_enable_k151_output(const K151OutputEvidence&) {
