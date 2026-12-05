@@ -30,6 +30,12 @@ const char* k151_local_release_marker() {
   else
     return "K151_CONVERSATION_LOCAL_RELEASE_CONTINUOUS";
 }
+
+const char* k151_local_policy_b_marker() {
+  if constexpr (policy.functional_stop_evidence.has_value())
+    return "functional_evidence_accepted_by_owner";
+  return nullptr;
+}
 #endif
 
 bool k151_local_trial_budget_matches(const ReadValue& read) {

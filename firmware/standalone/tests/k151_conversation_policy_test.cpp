@@ -6,6 +6,10 @@ using namespace stackchan::standalone;
 
 namespace {
 
+constexpr auto kOwnerApproved =
+#include "k151_policy_b_receipt_fixture.inc"
+    ;
+
 void assert_measured_output_required(const K151ConversationPolicy& approved,
                                      const K151ConversationBootFacts& facts,
                                      const K151OneTurnDeviceEvidence& observations) {
@@ -35,6 +39,61 @@ void assert_measured_output_required(const K151ConversationPolicy& approved,
   with_one_turn_receipts.output = {true, true, false, false, false, false, true};
   assert(!local_conversation_scope_complete(with_one_turn_receipts));
   assert(conversation_boot_stage(with_one_turn_receipts, facts) == Boot::policy);
+}
+
+void assert_owner_approved_functional_output(const K151ConversationPolicy& approved,
+                                             const K151ConversationBootFacts& facts) {
+  using Boot = K151ConversationBootStage;
+  auto functional = approved;
+  functional.output = {true, true, false, false, false, false, true};
+  assert(conversation_boot_stage(functional, facts) == Boot::policy);
+  functional.functional_stop_evidence = kOwnerApproved;
+  const auto admitted = admit_conversation_boot(functional, facts);
+  assert(admitted && admitted->mode == approved.mode);
+  assert(admitted->stop_evidence.functional_evidence_accepted_by_owner);
+  assert(!admitted->stop_evidence.electrical_safety_proven);
+
+  for (auto field : {&K151FunctionalStopEvidence::audible_front_stop,
+                     &K151FunctionalStopEvidence::v3_front_stop,
+                     &K151FunctionalStopEvidence::modified_usb_stop,
+                     &K151FunctionalStopEvidence::december_01_stop,
+                     &K151FunctionalStopEvidence::owner_approval_sha256}) {
+    auto denied = functional;
+    denied.functional_stop_evidence.value().*field = {};
+    assert(conversation_boot_stage(denied, facts) == Boot::policy);
+    denied.functional_stop_evidence.value().*field = (kOwnerApproved.*field).substr(1);
+    assert(conversation_boot_stage(denied, facts) == Boot::policy);
+  }
+
+  auto wrong_report = functional;
+  wrong_report.functional_stop_evidence->v3_front_stop =
+      "e88b2170b2e9e4e43b45fdb43d592527ca7a8527";
+  assert(conversation_boot_stage(wrong_report, facts) == Boot::policy);
+  wrong_report.output = approved.output;
+  assert(conversation_boot_stage(wrong_report, facts) == Boot::policy);
+
+  for (auto field : {&K151OutputEvidence::exact_board_revision_verified,
+                     &K151OutputEvidence::exclusive_i2c_ownership_verified,
+                     &K151OutputEvidence::dma_tx_empty_and_codec_idle_observable}) {
+    auto denied = functional;
+    denied.output.*field = false;
+    assert(conversation_boot_stage(denied, facts) == Boot::policy);
+  }
+  for (auto field : {&K151ConversationPolicy::physical_lcd_verified,
+                     &K151ConversationPolicy::exclusive_i2s0_verified,
+                     &K151ConversationPolicy::paid_scope_approved,
+                     &K151ConversationPolicy::budget_scope_approved}) {
+    auto denied = functional;
+    denied.*field = false;
+    assert(conversation_boot_stage(denied, facts) == Boot::policy);
+  }
+  auto other_board = facts;
+  other_board.factory_identity_sha256[0] ^= 0xff;
+  assert(conversation_boot_stage(functional, other_board) == Boot::identity);
+
+  auto conflicting = functional;
+  conflicting.one_turn_device_evidence = K151OneTurnDeviceEvidence{{1}, {2}, {3}};
+  assert(conversation_boot_stage(conflicting, facts) == Boot::policy);
 }
 
 } // namespace
@@ -105,6 +164,11 @@ int main() {
   observed_trial.one_turn_device_evidence = observations;
   const auto observed = admit_conversation_boot(observed_trial, facts);
   assert(observed && observed->mode == K151ConversationBuildMode::one_paid_turn);
+  assert(!observed->stop_evidence.functional_evidence_accepted_by_owner);
+  assert(!observed->stop_evidence.electrical_safety_proven);
+  auto wrong_scope = policy;
+  wrong_scope.functional_stop_evidence = kOwnerApproved;
+  assert(!admit_conversation_boot(wrong_scope, facts));
   assert(matches_reviewed_trial_budget(observed_trial, false, facts.factory_identity_sha256));
   assert(!matches_reviewed_trial_budget(observed_trial, false, K151BudgetDigest{99}));
   for (auto field : {&K151OneTurnDeviceEvidence::normal_playback,
@@ -176,6 +240,9 @@ int main() {
     assert(!admit_conversation_boot(denied, facts));
   }
   assert_measured_output_required(policy, facts, observations);
+  assert(continuous->stop_evidence.electrical_safety_proven);
+  assert(!continuous->stop_evidence.functional_evidence_accepted_by_owner);
+  assert_owner_approved_functional_output(policy, facts);
   for (bool K151ConversationBootFacts::*field : {
        &K151ConversationBootFacts::esp32s3, &K151ConversationBootFacts::ota1,
        &K151ConversationBootFacts::psram_ready}) {
@@ -195,6 +262,7 @@ int main() {
   auto local = admit_conversation_boot(reversible, facts);
   assert(local && local->reversible_owner_unlock && !local->owner_hmac_slot);
   assert_measured_output_required(reversible, facts, observations);
+  assert_owner_approved_functional_output(reversible, facts);
   auto combined = reversible;
   combined.mode = K151ConversationBuildMode::reboot_trial;
   assert(!admit_conversation_boot(combined, facts));
@@ -206,6 +274,7 @@ int main() {
   assert(matches_reviewed_trial_budget(combined, true, std::nullopt));
   assert(!matches_reviewed_trial_budget(combined, false, K151BudgetDigest{1}));
   assert_measured_output_required(combined, facts, observations);
+  assert_owner_approved_functional_output(combined, facts);
   combined.reboot_trial_id.reset();
   assert(!admit_conversation_boot(combined, facts));
   reversible.owner_hmac_slot = 2;

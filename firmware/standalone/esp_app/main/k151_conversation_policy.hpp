@@ -2,6 +2,7 @@
 #pragma once
 
 #include "board_evidence.hpp"
+#include "k151_functional_stop_evidence.hpp"
 #include "k151_mic_only_evidence.hpp"
 #include "k151_output_evidence.hpp"
 #include <algorithm>
@@ -52,6 +53,8 @@ struct K151ConversationPolicy {
   std::optional<std::uint8_t> owner_hmac_slot = std::nullopt;
   bool reversible_owner_unlock = false;
   std::optional<K151BudgetDigest> reboot_trial_id = std::nullopt;
+  // Owner-accepted functional STOP evidence for continuous and reboot trial.
+  std::optional<K151FunctionalStopEvidence> functional_stop_evidence = std::nullopt;
 };
 
 // Read-only, observed on each approved boot. Empty fields fail closed.
@@ -81,6 +84,7 @@ struct K151AdmittedConversation {
   std::optional<std::uint8_t> owner_hmac_slot;
   bool reversible_owner_unlock;
   std::optional<K151BudgetDigest> reboot_trial_id;
+  K151StopEvidenceVerdict stop_evidence;
 };
 
 inline constexpr bool local_conversation_scope_complete(const K151ConversationPolicy& policy) {
@@ -108,14 +112,24 @@ inline constexpr bool local_conversation_scope_complete(const K151ConversationPo
     case K151ConversationBuildMode::hold:
       return false;
   }
-  // Device observations are a separate output basis for a single paid turn.
-  // The final HOLD verdict on the other path means its measured-output checks passed.
-  const bool output_reviewed = policy.one_turn_device_evidence
-      ? policy.mode == K151ConversationBuildMode::one_paid_turn &&
-        policy.one_turn_device_evidence->complete() && policy.output.exact_board_revision_verified &&
-        policy.output.exclusive_i2c_ownership_verified &&
-        policy.output.dma_tx_empty_and_codec_idle_observable
-      : assess_k151_output(policy.output) == OutputBlock::hold_image_never_enables_audio;
+  // Both functional paths require local board, bus and shutdown observability.
+  const bool output_observable = policy.output.exact_board_revision_verified &&
+      policy.output.exclusive_i2c_ownership_verified &&
+      policy.output.dma_tx_empty_and_codec_idle_observable;
+  bool output_reviewed;
+  if (policy.functional_stop_evidence) {
+    output_reviewed = output_observable && !policy.one_turn_device_evidence &&
+        (policy.mode == K151ConversationBuildMode::continuous ||
+         policy.mode == K151ConversationBuildMode::reboot_trial) &&
+        assess_k151_functional_stop(*policy.functional_stop_evidence)
+            .functional_evidence_accepted_by_owner;
+  } else if (policy.one_turn_device_evidence) {
+    output_reviewed = output_observable && policy.mode == K151ConversationBuildMode::one_paid_turn &&
+        policy.one_turn_device_evidence->complete();
+  } else {
+    // The last HOLD verdict means all measured-output checks passed.
+    output_reviewed = assess_k151_output(policy.output) == OutputBlock::hold_image_never_enables_audio;
+  }
   return scoped && output_reviewed && policy.physical_lcd_verified && policy.exclusive_i2s0_verified &&
          policy.paid_scope_approved && policy.budget_scope_approved &&
          std::ranges::any_of(policy.expected_factory_identity, [](auto value) { return value != 0; });
@@ -149,7 +163,9 @@ inline std::optional<K151AdmittedConversation> admit_conversation_boot(
       {policy.output.exact_board_revision_verified, policy.exclusive_i2s0_verified},
       policy.physical_lcd_verified, policy.paid_scope_approved, policy.budget_scope_approved,
       policy.allow_first_budget, policy.mode, policy.owner_hmac_slot, policy.reversible_owner_unlock,
-      policy.reboot_trial_id};
+      policy.reboot_trial_id,
+      {.functional_evidence_accepted_by_owner = policy.functional_stop_evidence.has_value(),
+       .electrical_safety_proven = !policy.functional_stop_evidence && !policy.one_turn_device_evidence}};
 }
 
 inline bool matches_reviewed_trial_budget(const K151ConversationPolicy& policy, bool missing,
@@ -167,6 +183,7 @@ struct ReadValue;
 const K151ConversationPolicy& k151_local_conversation_policy();
 #ifdef STACKCHAN_K151_PRIVATE_POLICY
 const char* k151_local_release_marker();
+const char* k151_local_policy_b_marker();
 #endif
 bool k151_local_trial_budget_matches(const ReadValue& read);
 bool k151_conversation_boot_armed();

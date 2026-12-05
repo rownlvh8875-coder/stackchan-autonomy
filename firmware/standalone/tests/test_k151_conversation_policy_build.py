@@ -37,28 +37,36 @@ def test_k151_conversation_boot_policy(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("mode", "first_budget", "device_observed", "owner_slot", "marker"),
+    ("mode", "first_budget", "device_observed", "owner_slot", "marker", "policy_b"),
     [
-        ("hold", False, False, None, None),
-        ("one_paid_turn", False, False, None, b"ONE_PAID_TURN"),
-        ("one_paid_turn", True, False, None, b"ONE_PAID_TURN"),
-        ("one_paid_turn", False, True, None, b"ONE_PAID_TURN_DEVICE_OBSERVED"),
-        ("one_paid_turn", True, True, None, b"ONE_PAID_TURN_DEVICE_OBSERVED"),
-        ("one_paid_turn", False, False, 1, None),
-        ("continuous", False, False, None, None),
-        ("continuous", False, False, 0, b"CONTINUOUS"),
-        ("continuous", False, True, 0, None),
-        ("continuous", False, False, "local", b"CONTINUOUS_LOCAL_UNLOCK"),
-        ("continuous", False, True, "local", None),
-        ("reboot_trial", False, False, "local", b"REBOOT_TRIAL"),
-        ("reboot_trial", True, False, "local", b"REBOOT_TRIAL"),
-        ("reboot_trial", True, True, "local", None),
-        ("reboot_trial", True, False, 1, None),
-        ("one_paid_turn", True, False, "local", None),
+        ("hold", False, False, None, None, None),
+        ("one_paid_turn", False, False, None, b"ONE_PAID_TURN", None),
+        ("one_paid_turn", True, False, None, b"ONE_PAID_TURN", None),
+        ("one_paid_turn", False, True, None, b"ONE_PAID_TURN_DEVICE_OBSERVED", None),
+        ("one_paid_turn", True, True, None, b"ONE_PAID_TURN_DEVICE_OBSERVED", None),
+        ("one_paid_turn", False, False, 1, None, None),
+        ("continuous", False, False, None, None, None),
+        ("continuous", False, False, 0, b"CONTINUOUS", None),
+        ("continuous", False, True, 0, None, None),
+        ("continuous", False, False, "local", b"CONTINUOUS_LOCAL_UNLOCK", None),
+        ("continuous", False, True, "local", None, None),
+        ("reboot_trial", False, False, "local", b"REBOOT_TRIAL", None),
+        ("reboot_trial", True, False, "local", b"REBOOT_TRIAL", None),
+        ("reboot_trial", True, True, "local", None, None),
+        ("reboot_trial", True, False, 1, None, None),
+        ("one_paid_turn", True, False, "local", None, None),
+        ("continuous", False, False, 0, b"CONTINUOUS", "approved"),
+        ("continuous", False, False, "local", b"CONTINUOUS_LOCAL_UNLOCK", "approved"),
+        ("reboot_trial", False, False, "local", b"REBOOT_TRIAL", "approved"),
+        ("reboot_trial", True, False, "local", b"REBOOT_TRIAL", "approved"),
+        ("reboot_trial", True, False, "local", None, "corrupted_approval"),
+        ("reboot_trial", True, False, "local", None, "missing_report"),
+        ("reboot_trial", True, True, "local", None, "approved"),
+        ("one_paid_turn", True, False, None, None, "approved"),
     ],
 )
 def test_local_policy_marker_requires_complete_compiled_scope(
-    tmp_path, mode, first_budget, device_observed, owner_slot, marker
+    tmp_path, mode, first_budget, device_observed, owner_slot, marker, policy_b
 ):
     compiler = shutil.which("g++")
     if not compiler:
@@ -81,8 +89,8 @@ def test_local_policy_marker_requires_complete_compiled_scope(
         trial_budget = ",\n.trial_budget_sha256 = K151BudgetDigest{2}"
     output = (
         "{true, true, false, false, false, false, true}"
-        if device_observed
-        else ("{true, true, true, true, true, true, true}")
+        if device_observed or policy_b
+        else "{true, true, true, true, true, true, true}"
     )
     observed = (
         ",\n.one_turn_device_evidence = K151OneTurnDeviceEvidence{{1}, {2}, {3}}"
@@ -97,13 +105,23 @@ def test_local_policy_marker_requires_complete_compiled_scope(
         else ""
     )
     reboot_id = ",\n.reboot_trial_id = K151BudgetDigest{3}" if mode == "reboot_trial" else ""
+    functional = ""
+    if policy_b:
+        receipt = (
+            (root / "tests/k151_policy_b_receipt_fixture.inc").read_text(encoding="utf-8").strip()
+        )
+        if policy_b == "corrupted_approval":
+            receipt = receipt.replace("e3d7f", "e3d7e")
+        if policy_b == "missing_report":
+            receipt = receipt.replace("989771a38e05d08fe46af2e2446080e05628bd0f", "")
+        functional = f",\n.functional_stop_evidence = {receipt}"
     (tmp_path / "k151_private_policy.inc").write_text(
         "{\n.expected_factory_identity = {1},\n"
         f".output = {output},\n"
         ".physical_lcd_verified = true,\n.exclusive_i2s0_verified = true,\n"
         f".paid_scope_approved = true,\n.budget_scope_approved = true,\n"
         f".allow_first_budget = {str(first_budget).lower()},\n"
-        f".mode = K151ConversationBuildMode::{mode}{trial_budget}{observed}{slot}{reboot_id}\n}}\n"
+        f".mode = K151ConversationBuildMode::{mode}{trial_budget}{observed}{slot}{reboot_id}{functional}\n}}\n"
     )
     object_file = tmp_path / "policy.o"
     result = subprocess.run(
@@ -115,6 +133,8 @@ def test_local_policy_marker_requires_complete_compiled_scope(
             "-Wextra",
             "-Werror",
             "-pedantic",
+            # Inspect compiled strings without debug info containing member names.
+            "-g0",
             "-DSTACKCHAN_K151_PRIVATE_POLICY=1",
             "-I",
             str(tmp_path),
@@ -146,3 +166,4 @@ def test_local_policy_marker_requires_complete_compiled_scope(
             assert (b"K151_CONVERSATION_LOCAL_RELEASE_" + suffix + b"\0" in data) == (
                 suffix == marker
             )
+        assert (b"functional_evidence_accepted_by_owner\0" in data) == (policy_b == "approved")

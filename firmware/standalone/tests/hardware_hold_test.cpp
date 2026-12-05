@@ -28,6 +28,19 @@ class MemoryKv final : public AtomicKv {
   }
 };
 int main() {
+  constexpr auto owner_approved =
+#include "k151_policy_b_receipt_fixture.inc"
+      ;
+  const auto evidence = assess_policy_b_install_hold(owner_approved);
+  assert(evidence.functional_evidence_accepted_by_owner);
+  assert(!evidence.electrical_safety_proven);
+  auto missing_report = owner_approved;
+  missing_report.december_01_stop = {};
+  assert(!assess_policy_b_install_hold(missing_report).functional_evidence_accepted_by_owner);
+  auto changed_scope = owner_approved;
+  changed_scope.owner_approval_sha256 =
+      "20fefd324ea718d08806f85154db5938e3f38c949caf93abbbb513b49cae3d7e";
+  assert(!assess_policy_b_install_hold(changed_scope).functional_evidence_accepted_by_owner);
   RecoveryReadiness facts{};
   assert(assess_install_hold(facts)==InstallHoldReason::original_missing);
   assert(!can_activate_hardware(facts));
@@ -39,6 +52,8 @@ int main() {
   facts.live_device_identity_unchanged=true;
   assert(assess_install_hold(facts)==InstallHoldReason::app_slot_unknown);
   facts.active_slot_and_boot_selection_known=true;
+  assert(assess_install_hold(facts)==InstallHoldReason::stop_unmeasured);
+  assert(!can_activate_hardware(facts));
   facts.physical_stop_measured=true;
   facts.exact_lcd_variant_verified=true;
   facts.exclusive_i2c_bus_verified=true;
