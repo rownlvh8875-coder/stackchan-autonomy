@@ -20,6 +20,8 @@ ONE_TURN_MARKER = PRIVATE_MARKER + b"_ONE_PAID_TURN\0"
 DEVICE_OBSERVED_MARKER = PRIVATE_MARKER + b"_ONE_PAID_TURN_DEVICE_OBSERVED\0"
 CONTINUOUS_MARKER = PRIVATE_MARKER + b"_CONTINUOUS"
 REBOOT_TRIAL_MARKER = PRIVATE_MARKER + b"_REBOOT_TRIAL\0"
+POLICY_B_BASIS = "functional_evidence_accepted_by_owner"
+POLICY_B_MARKER = POLICY_B_BASIS.encode("ascii") + b"\0"
 
 
 def verify_reboot_trial_marker(app: bytes) -> None:
@@ -59,6 +61,9 @@ def inspect_image(
 ) -> dict:
     if local_one_turn and local_reboot_trial:
         raise ValueError("choose one local review mode")
+    policy_b = POLICY_B_MARKER in app
+    if policy_b and not local_reboot_trial:
+        raise ValueError("Policy B requires a local reboot trial review")
     envelope = inspect_model_image(app, elf_sha256, b"k151_conversation_review")
     if local_reboot_trial:
         verify_reboot_trial_marker(app)
@@ -80,12 +85,12 @@ def inspect_image(
     markers = (b"Say Hi StackChan\0",)
     if local_reboot_trial:
         markers += (b"Reboot ready. Power off and on.\0", b"Previous budget verified\0")
-    else:
+    if not local_reboot_trial or policy_b:
         markers += (b"Standby verified. Trial ended.\0",)
     for marker in markers:
         if marker not in app:
             raise ValueError(f"missing expected conversation marker {marker!r}")
-    verify_realtime_transport(app)
+    verify_realtime_transport(app, require_owner_model=policy_b)
     local = local_one_turn or local_reboot_trial
     kind = "CONVERSATION_REVIEW_NO_RELEASE"
     if local_reboot_trial:
@@ -109,7 +114,9 @@ def inspect_image(
             runtime_budget_write_scope=list(REBOOT_TRIAL_BUDGET_KEYS),
             runtime_owner_setup_write_scope="sc_owner/owner_cfg_v2",
         )
-    elif local_one_turn:
+    if policy_b:
+        result.update(output_basis=POLICY_B_BASIS, electrical_safety_proven=False)
+    if local_one_turn:
         result["one_turn_output_basis"] = (
             "device_diagnostics" if device_observed else "electrical_measurement"
         )
@@ -125,6 +132,11 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--local-one-turn", action="store_true")
     mode.add_argument("--local-reboot-trial", action="store_true")
+    parser.add_argument(
+        "--offline-nvs-rehearsal",
+        action="store_true",
+        help="Review an archived NVS snapshot and disable the paid-trial launcher",
+    )
     parser.add_argument(
         "--idf-dir", type=Path, help="Pinned IDF checkout for the reboot budget review"
     )
@@ -146,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("restore inputs are only supported for a private trial review")
     if args.local_reboot_trial != (args.idf_dir is not None):
         parser.error("--idf-dir is required only for --local-reboot-trial")
+    if args.offline_nvs_rehearsal and not args.local_reboot_trial:
+        parser.error("--offline-nvs-rehearsal requires --local-reboot-trial")
     local_kind = (
         "LOCAL_REBOOT_PAID_TRIAL_REVIEW"
         if args.local_reboot_trial
@@ -182,7 +196,9 @@ def main(argv: list[str] | None = None) -> int:
                 != result["recovery"]["restore_in_order"][1]["sha256"]
             ):
                 raise ValueError("pretrial NVS changed during review")
-            result["fresh_reboot_state_verified"] = True
+            result["fresh_reboot_state_verified"] = not args.offline_nvs_rehearsal
+            if args.offline_nvs_rehearsal:
+                result["offline_rehearsal_only"] = True
             result["budget_baseline"] = {
                 field: baseline[field]
                 for field in (

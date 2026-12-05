@@ -1,6 +1,8 @@
 """The public operating review must contain the model and deny device activation."""
 
+import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +25,8 @@ CONTINUOUS = b"K151_CONVERSATION_LOCAL_RELEASE_CONTINUOUS\0"
 REBOOT_TRIAL = b"K151_CONVERSATION_LOCAL_RELEASE_REBOOT_TRIAL\0"
 STATUS = b"Say Hi StackChan\0Standby verified. Trial ended.\0"
 ROUTE = b"/v1/realtime?model=gpt-realtime-2.1-mini\0"
+OWNER_ROUTE = b"/v1/realtime?model=\0"
+POLICY_B = b"functional_evidence_accepted_by_owner\0"
 PRIVATE_TABLE = "nvs,data,nvs,0x9000,0x4000,\n" + TABLE
 
 
@@ -46,6 +50,7 @@ def test_review_scope_is_bound_to_app_elf_and_model(pinned_pack):
         REVIEW + STATUS,
         REVIEW + STATUS + ROUTE + b"K151_CONVERSATION_LOCAL_RELEASE\0",
         REVIEW + STATUS + ROUTE + b"Error write Upgrade header",
+        REVIEW + STATUS + OWNER_ROUTE + POLICY_B,
     ],
 )
 def test_refuse_missing_paths_private_policy_and_unsafe_logging(pinned_pack, payload):
@@ -80,6 +85,7 @@ def test_private_review_requires_one_turn_marker_and_keeps_approval_unset(
         ONE_TURN + CONTINUOUS,
         ONE_TURN + REVIEW,
         ONE_TURN + DEVICE_OBSERVED,
+        ONE_TURN + POLICY_B,
     ],
 )
 def test_private_review_rejects_other_build_modes(pinned_pack, markers):
@@ -167,9 +173,39 @@ def test_combined_review_refuses_incompatible_images(pinned_pack, markers, statu
         inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True)
 
 
+def test_policy_b_owner_receipt_matches_documented_decision():
+    standalone = Path(__file__).resolve().parents[1]
+    docs = standalone.parents[1] / "docs" / "K151_NATIVE_INSTALL_PREP.ko.md"
+    fixture = standalone / "tests" / "k151_policy_b_receipt_fixture.inc"
+    receipt = re.search(
+        r"```text\n(k151-policy-b-functional-stop-evidence-v1\n.*?\n)```",
+        docs.read_text(encoding="utf-8"),
+        re.DOTALL,
+    )
+    assert receipt is not None
+    digest = hashlib.sha256(receipt[1].encode()).hexdigest()
+    assert f'.owner_approval_sha256 = "{digest}"' in fixture.read_text(encoding="utf-8")
+
+
+def test_policy_b_reboot_review_requires_owner_model_and_final_status(pinned_pack):
+    def inspect_policy_b(status, route):
+        fixture = image(pinned_pack + REBOOT_TRIAL + POLICY_B + status + route, project=PROJECT)
+        return inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True)
+
+    report = inspect_policy_b(STATUS + REBOOT_STATUS, OWNER_ROUTE)
+    assert report["output_basis"] == "functional_evidence_accepted_by_owner"
+    assert report["electrical_safety_proven"] is False
+    assert report["install_authorized"] is False
+    with pytest.raises(ValueError, match="owner-selected"):
+        inspect_policy_b(STATUS + REBOOT_STATUS, ROUTE)
+    with pytest.raises(ValueError, match="Standby verified"):
+        inspect_policy_b(b"Say Hi StackChan\0" + REBOOT_STATUS, OWNER_ROUTE)
+
+
+@pytest.mark.parametrize("offline_rehearsal", [False, True])
 @pytest.mark.parametrize("changed_snapshot", [False, True])
 def test_reboot_manifest_uses_verified_restore_snapshot(
-    pinned_pack, monkeypatch, tmp_path, capsys, changed_snapshot
+    pinned_pack, monkeypatch, tmp_path, capsys, changed_snapshot, offline_rehearsal
 ):
     monkeypatch.delenv("CI", raising=False)
     app = image(pinned_pack + REBOOT_TRIAL + STATUS + REBOOT_STATUS + ROUTE, project=PROJECT)
@@ -200,6 +236,8 @@ def test_reboot_manifest_uses_verified_restore_snapshot(
 
     monkeypatch.setattr(checker, "inspect_pinned_snapshot", read_baseline)
     args = ["--local-reboot-trial"]
+    if offline_rehearsal:
+        args.append("--offline-nvs-rehearsal")
     for option in (
         "elf",
         "bin",
@@ -232,7 +270,8 @@ def test_reboot_manifest_uses_verified_restore_snapshot(
         assert status == 0
         report = json.loads(output.read_bytes())
         assert report["budget_baseline"]["trial_budget_sha256"] == "c" * 64
-        assert report["fresh_reboot_state_verified"] is True
+        assert report["fresh_reboot_state_verified"] is (not offline_rehearsal)
+        assert report.get("offline_rehearsal_only", False) is offline_rehearsal
         assert report["runtime_owner_setup_write_scope"] == "sc_owner/owner_cfg_v2"
         assert report["install_authorized"] is False
         assert report["recovery"]["restore_authorized"] is False

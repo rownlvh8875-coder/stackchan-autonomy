@@ -709,16 +709,57 @@ GPIO 표본부터 대기 확인까지이며 전기적 음소거 지연은 별도
 
 ### 설치 보류와 통합 시험 절차
 
-현재 판정은 **통합 실물 시험 설치 보류**다. 같은 기기에서 한 턴을
-확인한 재생 및 STOP 기록은 한 턴 정책에 묶여 있다. 현재 연속 대화
-정책은 전원 레일, 리셋 순서, 앰프 음소거, STOP 지연과 DMA·코덱 유휴
-근거를 확인해야 시작한다. 계측기 없이 직접 듣고 화면을 보는 단계는
-기능 확인에 사용하며, 해당 근거를 대신하지 않는다.
+현재 상태는 **오프라인 통합 검토**다. 소유자 이준호는 2026-12-05에
+가정용 K151의 연속 대화와 재부팅 통합 시험에 B 정책을 선택했다.
+기존 실물 근거와 승인 기록을 모두 대조하면
+`functional_evidence_accepted_by_owner`로 판정한다.
+장치 설치와 유료 요청에는 시험별 승인이 필요하다.
+
+- V3 수동 앞면 STOP에서 사용자가 터치 직후 삐 소리가 끊겼다고 확인했다.
+  [V3 시험 기록](https://github.com/rownlvh8875-coder/stackchan-autonomy/commit/e88b2170b2e9e4e43b45fdb43d592527ca7a8528) ·
+  [사용자 확인](https://github.com/rownlvh8875-coder/stackchan-autonomy/commit/0db277b837d5a987a4b7c7fc6d28218e30677f05)
+- 수정판 USB STOP은 전송 중 6블록에서 PCM 제출을 끝냈고, 앰프 대기
+  읽기와 I²S TX 유휴를 기록했다. 별도의 PCM 쓰기 거부 검사는
+  성공으로 기록되지 않았다.
+  [수정판 USB STOP](https://github.com/rownlvh8875-coder/stackchan-autonomy/commit/3466b6afdf3d1d550fb77900020c5835307ef0ee)
+- 12월 1일 DC 분리 시험은 앞면 STOP 표본과 앰프 대기를 확인했다.
+  DC 제거 뒤에도 기존 저에너지 기준을 통과한 구간은 0/120이었다.
+  기존 10ms 기준과 실제 소리 중단 시점 판정은 그대로 유지한다.
+  [DC 분리 STOP 결과](https://github.com/rownlvh8875-coder/stackchan-autonomy/commit/989771a38e05d08fe46af2e2446080e05628bd0f)
+
+수용한 잔여 위험은 전원 레일 파형, 물리 리셋 순서, 스피커 단자
+전기 신호, STOP에서 전기적 음소거까지의 지연이 미측정이라는 점이다.
+`physical_stop_measured`, `power_rails_measured`, `amp_mute_measured`,
+`electrical_safety_proven`은 B 정책에서 모두 `false`다.
+단방향 STOP 래치, 분당 2 / 시간당 30 / 일 100 예산, 저장 결과가
+불확실할 때 요청 차단, OTA1·NVS 복구 범위를 적용한다. 자동 플래시,
+서보 구동, 출고 초기화는 시험 범위에서 제외한다.
+
+승인 기록은 아래 UTF-8 텍스트의 LF 줄 끝과 마지막 LF를 포함해
+SHA256 `20fefd324ea718d08806f85154db5938e3f38c949caf93abbbb513b49cae3d7f`로 고정한다.
+
+```text
+k151-policy-b-functional-stop-evidence-v1
+owner=이준호
+approved_on=2026-12-05
+scope=owner's hobby K151 only for continuous and reboot_trial operation
+audible_front_stop=0db277b837d5a987a4b7c7fc6d28218e30677f05
+v3_front_stop=e88b2170b2e9e4e43b45fdb43d592527ca7a8528
+modified_usb_stop=3466b6afdf3d1d550fb77900020c5835307ef0ee
+december_01_stop=989771a38e05d08fe46af2e2446080e05628bd0f
+december_01_diagnostic=fc1d2fb668e8ef11a1219c75618a318f8c758e81
+residual_risks=AXP2101 power rails, AW9523 reset sequence, AW88298 electrical mute, and independent physical STOP latency remain unmeasured. Electrical safety is unproven.
+```
 
 한 번의 임시 설치로 확인할 순서는 아래와 같다.
 
-1. 로봇에 설정을 암호화해 저장한다. 기존 시험에서 NVS를 복구했으므로
-   이번에는 재부팅 전에 합의한 짧은 질문으로 비어 있지 않은 예산
+1. 로봇에 설정과 소유자가 고른 음성 합성 모델을 함께 암호화해 저장한다.
+   현재 허용 목록은 검증한 `gpt-realtime-2.1-mini` 한 개다. 모델이 없는
+   이전 레코드는 기존 형식으로 읽되 네트워크를 시작하지 않는다.
+   이 경우 별도 승인된 복구·재등록 절차에서 모델을 선택해야 한다.
+   모델 누락, 서버 404나 접근 거부는 `모델 확인 필요`를 표시하고 대기로
+   돌아간다. 자동 재요청이나 대체 모델 전환은 없다.
+   재부팅 전에 합의한 짧은 질문으로 비어 있지 않은 예산
    기록을 만든다. 예약이 확인된 시점의 기록을 기준으로 잡는다.
 2. 전원을 껐다 켠 뒤 USB 없이 로봇에서 잠금을 해제한다. 새 요청 전
    앞 단계의 예산이 그대로 로드되고 다시 초기화되지 않았음을
@@ -765,15 +806,17 @@ STOP 감시를 유지한 채 시험 ID와 당시 예산을 `sc_gpt/trial_ckpt`�
 다음 부팅은 저장한 설정을 잠금 해제하고, 앞의 안내를 본 사람이
 화면에서 두 턴을 새로 승인하는 절차다. 별도 저장한 예산과 현재
 시험 예산을 바이트 단위로 비교한다. 권한을 다시 저장·검증하고
-화면에 예산 확인을 표시한 다음 네트워크를 시작한다. 과거 한 턴
-기록은 이 모드의 연속 재생 조건을 충족시키지 않는다.
+화면에 예산 확인을 표시한 다음 네트워크를 시작한다. B 정책은 위
+근거 묶음 전체와 승인 기록의 일치를 요구한다.
 
 로컬 통합 검토는 `check_conversation_image.py --local-reboot-trial`에서 한다.
 핀 고정 ESP-IDF 체크아웃(`--idf-dir`)과 시험 직전 NVS로 예산 기준을 분석하고,
 앱·ELF·소스 버전·복구 범위와 함께 하나의 매니페스트에 기록한다. 이전 시험의
 재부팅 체크포인트 또는 잠금 설정이 남아 있으면 설치 전 검토를 중단한다. 통합 이미지
 표시와 복구용 A/B 원본, 원본 OTA1, 시험 직전 NVS가 모두 필요하다. 검토 결과는
-설치나 복구를 승인하지 않는다.
+설치나 복구를 승인하지 않는다. 이전에 보관한 NVS를 사용하는 오프라인
+리허설은 `--offline-nvs-rehearsal`로 표시한다. 실행기는 그 매니페스트를
+거부한다. 실물 단계에는 최신 시험 직전 NVS와 별도 승인 파일이 필요하다.
 
 통합 실행기는 `paid_trial_operator.py --execute --reboot-trial`을 사용한다.
 같은 로컬 폴더의 `approval.json`에 `review_sha256`과 `board_reference_sha256`,
