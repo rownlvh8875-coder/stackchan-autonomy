@@ -550,9 +550,11 @@ bool K151SetupLvgl::present_model_check() {
 }
 void K151SecurePcSetup::stop() {}
 K151ScpsUsbPort::~K151ScpsUsbPort() { assert(!setup_usb); }
-bool K151ScpsUsbPort::start(uint64_t, bool exact, bool panel, bool uart, bool exclusive) {
+std::optional<scpswire::SetupFailure> K151ScpsUsbPort::start(
+    uint64_t, bool exact, bool panel, bool uart, bool exclusive) {
   assert(exact && panel && uart && exclusive && lvgl_on && !restored_conversation());
-  return running_ = setup_usb = true;
+  running_ = setup_usb = true;
+  return std::nullopt;
 }
 bool K151ScpsUsbPort::poll_once(uint64_t, bool lock) { return lock && setup_usb; }
 bool K151ScpsUsbPort::finalize_after_touch(uint64_t now) {

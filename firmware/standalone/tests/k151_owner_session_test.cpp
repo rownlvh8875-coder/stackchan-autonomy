@@ -194,9 +194,12 @@ bool K151HeadTouchOwner::detach() {
 K151HeadTouchOwner::~K151HeadTouchOwner() { assert(!head); }
 K151ScpsUsbPort::~K151ScpsUsbPort() { assert(!usb); }
 void K151SecurePcSetup::stop() {}
-bool K151ScpsUsbPort::start(uint64_t now, bool exact, bool panel, bool uart, bool exclusive) {
+std::optional<scpswire::SetupFailure> K151ScpsUsbPort::start(
+    uint64_t now, bool exact, bool panel, bool uart, bool exclusive) {
   assert(now == ms && exact && panel && uart && exclusive && lcd && head_window && !usb);
-  return usb = scenario != "usb_failed";
+  if (scenario == "usb_failed") return scpswire::SetupFailure::hello_write;
+  usb = true;
+  return std::nullopt;
 }
 bool K151ScpsUsbPort::poll_once(uint64_t now, bool lock) {
   assert(now == ms && lock && usb && head_window && !pairing_complete);
@@ -373,7 +376,7 @@ int main(int argc, char* argv[]) {
     } else if (scenario == "no_head_touch") {
       assert(!receive_calls && session.early_setup_failure() == Failure::head_input);
     } else if (scenario == "usb_failed") {
-      assert(touches > 1 && !receive_calls && session.early_setup_failure() == Failure::usb_start);
+      assert(touches > 1 && !receive_calls && session.early_setup_failure() == Failure::hello_write);
     } else {
       assert(!session.early_setup_failure());
     }

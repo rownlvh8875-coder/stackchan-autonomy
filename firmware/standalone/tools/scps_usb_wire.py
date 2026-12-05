@@ -45,6 +45,10 @@ _SETUP_FAILURES = {
     5: "device_head_input",
     6: "device_usb_start",
     7: "device_pairing_display",
+    8: "device_hello_create",
+    9: "device_usb_driver",
+    10: "device_hello_write",
+    11: "device_owner_storage",
 }
 
 
@@ -64,7 +68,9 @@ class ScpsWireError(ValueError):
 
 
 class ScpsResponseTimeout(ScpsWireError):
-    diagnostic = "response_timeout"
+    def __init__(self, message: str, *, diagnostic: str = "response_timeout"):
+        self.diagnostic = diagnostic
+        super().__init__(message)
 
 
 class ScpsInvalidFrame(ScpsWireError):
@@ -126,11 +132,13 @@ def decode(wire: bytes) -> Frame:
     return Frame(op, payload)
 
 
-def _read_exact(port: SerialLike, length: int, expires_at: float) -> bytes:
+def _read_exact(
+    port: SerialLike, length: int, expires_at: float, *, timeout_reason: str = "response_timeout"
+) -> bytes:
     chunks = bytearray()
     while len(chunks) < length:
         if time.monotonic() >= expires_at:
-            raise ScpsResponseTimeout("USB read deadline expired")
+            raise ScpsResponseTimeout("USB read deadline expired", diagnostic=timeout_reason)
         part = port.read(min(96, length - len(chunks)))
         if not isinstance(part, bytes) or len(part) > length - len(chunks):
             raise ScpsInvalidFrame("invalid serial read")
@@ -148,13 +156,16 @@ def _read_setup_header(port: SerialLike, cutoff: float) -> bytes:
         except ScpsResponseTimeout as exc:
             if seen:
                 raise ScpsInvalidFrame(
-                    "startup data without an initial frame", diagnostic="startup_without_frame"
+                    "startup data without an initial frame",
+                    diagnostic="startup_partial_magic" if matched else "startup_without_frame",
                 ) from exc
             raise
         if octet == MAGIC[matched]:
             matched += 1
             if matched == len(MAGIC):
-                return MAGIC + _read_exact(port, HEADER_BYTES - len(MAGIC), cutoff)
+                return MAGIC + _read_exact(
+                    port, HEADER_BYTES - len(MAGIC), cutoff, timeout_reason="startup_header_timeout"
+                )
         else:
             matched = int(octet == MAGIC[0])
     raise ScpsInvalidFrame(
@@ -179,7 +190,12 @@ def read_one(
     payload_size = int.from_bytes(header[6:], "little")
     if not _length_allowed(op, payload_size):
         raise ScpsInvalidFrame("invalid declared length", diagnostic="invalid_length")
-    trailer = _read_exact(port, payload_size + CRC_BYTES, cutoff)
+    trailer = _read_exact(
+        port,
+        payload_size + CRC_BYTES,
+        cutoff,
+        timeout_reason="startup_body_timeout" if first_setup_frame else "response_timeout",
+    )
     try:
         return decode(header + trailer)
     except ScpsWireError as exc:

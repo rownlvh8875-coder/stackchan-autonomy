@@ -52,6 +52,15 @@ int main() {
     assert(g.phase()==TouchConsentPhase::clear_for_arm);
     assert(!g.owner_window_open(3500));
   }
+  { // The PC can end its receive window before untouched firmware faults.
+    HeadTouchConsent g;
+    assert(g.begin(true, 0));
+    assert(feed(g, 0, 20000, kClear) == TouchConsentEvent::none);
+    assert(g.phase() == TouchConsentPhase::wait_arm_press);
+    assert(!g.owner_window_open(20000));
+    assert(feed(g, 20050, 29950, kClear) == TouchConsentEvent::none);
+    assert(g.sample(kClear, 30000, true, false) == TouchConsentEvent::invalidated);
+  }
   { // A short head tap never grants local presence.
     HeadTouchConsent g;assert(g.begin(true,0));
     feed(g,0,300,kClear);feed(g,350,2000,kTouch);

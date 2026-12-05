@@ -401,12 +401,19 @@ def test_cli_cues_head_touch_only_after_opening_without_reset(monkeypatch, open_
         ("timeout", "device_hello", "response_timeout", [Op.STOP]),
         ("io_error", "device_hello", "serial_io", [Op.STOP]),
         ("prefix_limit", "device_hello", "startup_prefix_limit", [Op.STOP]),
-        ("partial_prefix", "device_hello", "startup_without_frame", [Op.STOP]),
+        ("prefix_only", "device_hello", "startup_without_frame", [Op.STOP]),
+        ("partial_magic", "device_hello", "startup_partial_magic", [Op.STOP]),
+        ("partial_header", "device_hello", "startup_header_timeout", [Op.STOP]),
+        ("partial_body", "device_hello", "startup_body_timeout", [Op.STOP]),
         ("bad_version", "device_hello", "invalid_header", [Op.STOP]),
         ("bad_length", "device_hello", "invalid_length", [Op.STOP]),
         ("bad_crc", "device_hello", "invalid_body", [Op.STOP]),
         ("sensor_read", "device_hello", "device_sensor_read", [Op.STOP]),
         ("usb_start", "device_hello", "device_usb_start", [Op.STOP]),
+        ("hello_create", "device_hello", "device_hello_create", [Op.STOP]),
+        ("usb_driver", "device_hello", "device_usb_driver", [Op.STOP]),
+        ("hello_write", "device_hello", "device_hello_write", [Op.STOP]),
+        ("owner_storage", "device_hello", "device_owner_storage", [Op.STOP]),
         ("bad_fault_code", "device_hello", "invalid_body", [Op.STOP]),
         (None, "display_ready", "device_denied", [Op.PC_HELLO, Op.STOP]),
     ],
@@ -434,17 +441,31 @@ def test_cli_distinguishes_early_pairing_failures_without_exposing_details(
     port = Serial()
     if hello_failure == "prefix_limit":
         port.rx[:0] = b"x" * 2049
-    elif hello_failure == "partial_prefix":
+    elif hello_failure == "prefix_only":
+        port.rx[:] = b"synthetic-rx-only\x01"
+    elif hello_failure == "partial_magic":
         port.rx[:] = b"synthetic-rx-only\x01SCP"
+    elif hello_failure == "partial_header":
+        port.rx[:] = b"synthetic-rx-only\x01SCPW\x01"
+    elif hello_failure == "partial_body":
+        del port.rx[-1:]
     elif hello_failure == "bad_version":
         port.rx[4] ^= 1
     elif hello_failure == "bad_length":
         port.rx[6] += 1
     elif hello_failure == "bad_crc":
         port.rx[-1] ^= 1
-    elif hello_failure in ("sensor_read", "usb_start", "bad_fault_code"):
-        reason_byte = {"sensor_read": 4, "usb_start": 6, "bad_fault_code": 255}[hello_failure]
-        packet = b"SCPW\x01\x09\x01\x00" + bytes([reason_byte])
+    fault_code = {
+        "sensor_read": 4,
+        "usb_start": 6,
+        "hello_create": 8,
+        "usb_driver": 9,
+        "hello_write": 10,
+        "owner_storage": 11,
+        "bad_fault_code": 255,
+    }.get(hello_failure)
+    if fault_code is not None:
+        packet = b"SCPW\x01\x09\x01\x00" + bytes([fault_code])
         port.rx = bytearray(packet + zlib.crc32(packet).to_bytes(4, "little"))
     monkeypatch.setitem(
         sys.modules, "serial", SimpleNamespace(Serial=lambda **_: port, SerialException=OSError)
@@ -456,11 +477,44 @@ def test_cli_distinguishes_early_pairing_failures_without_exposing_details(
     assert cli.main(["--port", "COM3", "--interactive", "--failure-receipt", str(receipt)]) == 1
     output = capsys.readouterr().out
     assert f"Pairing failed at {stage} ({reason})." in output
+    assert ("SETUP PRESENCE or USB SETUP" in output) is (stage == "device_hello")
     assert "internal test detail" not in output
     assert "synthetic-rx-only" not in output
     assert "PC pairing code" not in output
     assert json.loads(receipt.read_text(encoding="utf-8")) == {"stage": stage, "reason": reason}
     assert [frame.op for frame in port.writes] == sent
+
+
+def test_first_hello_uses_one_deadline_through_body(monkeypatch):
+    # The header arrives at 19 s. A new body deadline would accept the late CRC.
+    hello = encode(Frame(Op.DEVICE_HELLO, bytes(86)))
+
+    class Port:
+        now = 0.0
+
+        def read(self, size):
+            if self.now < 19:
+                self.now = min(19, self.now + 0.2)
+                return b""
+            if self.now >= 20.1:
+                offset = 8
+            else:
+                offset = self.header_offset
+                if offset == 8:
+                    self.now += 0.2
+                    return b""
+            result = hello[offset : offset + size]
+            self.header_offset += len(result)
+            return result
+
+        header_offset = 0
+
+    port = Port()
+    monkeypatch.setattr(wire, "time", SimpleNamespace(monotonic=lambda: port.now))
+    with pytest.raises(ScpsWireError) as caught:
+        wire.expect(port, Op.DEVICE_HELLO, 20)
+    assert caught.value.diagnostic == "startup_body_timeout"
+    assert 20 <= port.now < 20.21
 
 
 @pytest.mark.parametrize(

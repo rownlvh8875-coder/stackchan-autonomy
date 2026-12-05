@@ -170,7 +170,7 @@ K151OwnerSession::Step K151OwnerSession::poll() {
   if (step_ == Step::head_touch && event == TouchConsentEvent::owner_window_open) {
     if (unlock_) {
       const auto present = unlock_->inspect();
-      if (present == ReadCode::failure || stop_.load()) return abort_setup();
+      if (present == ReadCode::failure || stop_.load()) return abort_setup(Failure::owner_storage);
       if (present == ReadCode::found) {
         if (!view_.present_unlock(K151SetupLvgl::UnlockScreen::enter)) return abort_setup();
         unlock_started_ms_ = now;
@@ -179,7 +179,7 @@ K151OwnerSession::Step K151OwnerSession::poll() {
     } else if (saved_) {
       setup_input_.store(true);
       const auto restored = setup_.restore_saved(*saved_, now);
-      if (restored == SavedSetupLoad::unusable) return abort_setup();
+      if (restored == SavedSetupLoad::unusable) return abort_setup(Failure::owner_storage);
       if (restored == SavedSetupLoad::restored) {
         if (!view_.present_saved_setup(K151SetupLvgl::SavedSetupScreen::restored))
           return abort_setup();
@@ -190,8 +190,9 @@ K151OwnerSession::Step K151OwnerSession::poll() {
     }
     // Admission was verified before start. The USB port independently checks
     // the current head window, shared latches, LCD and unclaimed driver.
-    if (!usb_.start(now, board_verified_, lcd_verified_, kSeparateUartConsole, true))
-      return abort_setup(Failure::usb_start);
+    if (const auto failure =
+            usb_.start(now, board_verified_, lcd_verified_, kSeparateUartConsole, true))
+      return abort_setup(*failure);
     setup_input_.store(true);
     if (!view_.present(TouchConsentPhase::owner_window, OwnerSetupPhase::hold, true, false, true))
       return abort_setup(Failure::pairing_display);

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace stackchan::standalone {
@@ -33,9 +34,10 @@ class K151ScpsUsbPort final {
 
   // Trust must be established OFF-USB. The already verified display and
   // sensor must be owned exclusively; SCFG must not own USB Serial/JTAG.
-  bool start(uint64_t now_ms,bool exact_board_verified,
-             bool trusted_lcd_verified,bool uart_console_verified,
-             bool usb_exclusively_owned);
+  // Returns a fixed failure code, or no failure once DEVICE_HELLO is queued.
+  std::optional<scpswire::SetupFailure> start(
+      uint64_t now_ms, bool exact_board_verified, bool trusted_lcd_verified,
+      bool uart_console_verified, bool usb_exclusively_owned);
   // The owner task must hold the verified LVGL display mutex before a
   // PC hello is processed. False means no display update and a hard fault.
   bool poll_once(uint64_t now_ms,bool lvgl_lock_held);

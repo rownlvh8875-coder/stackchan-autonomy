@@ -224,7 +224,9 @@ def main(argv: list[str] | None = None) -> int:
                     json.dump({"stage": phase, "reason": reason}, receipt)
             except OSError:
                 print("Setup failure receipt could not be saved.")
-        print(f"Pairing failed at {phase} ({reason}). Restart the local device before retry.")
+        print(f"Pairing failed at {phase} ({reason}).")
+        if phase == "device_hello":
+            print("If visible, note whether the K151 shows SETUP PRESENCE or USB SETUP.")
         return 1
     return 0
 

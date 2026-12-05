@@ -70,33 +70,39 @@ bool K151ScpsUsbPort::send(scpswire::Op op,std::span<const uint8_t> payload) {
   return running_ && send_scps_frame(op,payload);
 }
 
-bool K151ScpsUsbPort::start(uint64_t now,bool exact_board_verified,
-                             bool trusted_lcd_verified,bool uart_console_verified,
-                             bool usb_exclusively_owned) {
+std::optional<scpswire::SetupFailure> K151ScpsUsbPort::start(
+    uint64_t now, bool exact_board_verified, bool trusted_lcd_verified,
+    bool uart_console_verified, bool usb_exclusively_owned) {
+  using Failure = scpswire::SetupFailure;
   if(attempted_ || stop_.load() || !exact_board_verified ||
      !trusted_lcd_verified || !uart_console_verified ||
      !usb_exclusively_owned || !display_.attached() ||
      &stop_!=&touch_.stop_ || &stop_!=&display_.stop_ || &stop_!=&setup_.stop_ ||
      &touch_.owner_mode_!=&setup_.owner_ ||
-     !touch_.owner_window_open(now))return false;
+     !touch_.owner_window_open(now)) return Failure::usb_start;
 #if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED)
   // Never multiplex console, SCFG and secret setup over the same USB bytes.
-  return false;
+  return Failure::usb_start;
 #else
   attempted_=true;
-  if(usb_serial_jtag_is_driver_installed())return fault();
+  const auto abort_start = [this](Failure failure) {
+    (void)fault();
+    return failure;
+  };
+  if(usb_serial_jtag_is_driver_installed()) return abort_start(Failure::usb_driver);
   std::array<uint8_t,K151SecurePcSetup::kHelloBytes> hello{};
-  if(!pairing_.device_hello(now,touch_.owner_window_open(now),
-                            trusted_lcd_verified,hello))return fault();
+  if(!pairing_.device_hello(now,touch_.owner_window_open(now),trusted_lcd_verified,hello))
+    return abort_start(Failure::hello_create);
 
-  if(!open_scps_driver())return fault();
+  if(!open_scps_driver()) return abort_start(Failure::usb_driver);
   running_=true;
   trusted_lcd_=trusted_lcd_verified;
   began_ms_=now;
   state_=State::wait_pc_hello;
   const bool sent=send(scpswire::Op::device_hello,hello);
   std::fill(hello.begin(),hello.end(),uint8_t(0));
-  return sent || fault();
+  if(!sent) return abort_start(Failure::hello_write);
+  return std::nullopt;
 #endif
 }
 
