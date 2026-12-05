@@ -34,8 +34,9 @@ class K151LocalOwnerSetup final {
                    uint64_t now_ms) {
     return setup_.submit_wifi(ssid, pass, now_ms);
   }
-  bool submit_api_key(std::string_view key, uint64_t now_ms) {
-    return setup_.submit_api_key(key, now_ms);
+  bool submit_api_key(std::string_view key, uint64_t now_ms,
+                      SpeechModel speech_model = SpeechModel::none) {
+    return setup_.submit_api_key(key, now_ms, speech_model);
   }
   bool poll(uint64_t now_ms) { return setup_.tick(now_ms); }
   void stop() { setup_.cancel(); }

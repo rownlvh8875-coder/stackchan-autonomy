@@ -27,10 +27,13 @@ DEVICE_MAGIC: Final = b"KSD1"
 PC_MAGIC: Final = b"KSP1"
 SEALED_MAGIC: Final = b"KSE1"
 PAYLOAD_MAGIC: Final = b"KSC1"
+MODEL_PAYLOAD_MAGIC: Final = b"KSC2"
+MODEL_PAYLOAD_VERSION: Final = 2
+SPEECH_MODELS: Final = {"gpt-realtime-2.1-mini": 1}
 VERSION: Final = 1
 HELLO_SIZE: Final = 4 + 1 + 65 + 16
 SEALED_HEADER_SIZE: Final = 4 + 1 + 12 + 2
-MAX_PAYLOAD: Final = 4 + 1 + 3 + 32 + 64 + 220
+MAX_PAYLOAD: Final = 4 + 1 + 4 + 32 + 64 + 220
 KEY_INFO: Final = b"K151-SCPS-v1/aes256gcm/"
 SAS_INFO: Final = b"K151-SCPS-v1/sas/"
 
@@ -84,17 +87,23 @@ def validate_api_key(api_key: str) -> None:
         raise ValueError("invalid API key")
 
 
-def _encode_credentials(ssid: bytes, password: str, api_key: str) -> bytes:
+def _encode_credentials(
+    ssid: bytes, password: str, api_key: str, speech_model: str | None = None
+) -> bytes:
     validate_wifi_credentials(ssid, password)
     validate_api_key(api_key)
     key_bytes, pass_bytes = api_key.encode("ascii"), password.encode("ascii")
-    return (
-        PAYLOAD_MAGIC
-        + bytes([VERSION, len(ssid), len(pass_bytes), len(key_bytes)])
-        + ssid
-        + pass_bytes
-        + key_bytes
-    )
+    lengths = bytes([len(ssid), len(pass_bytes), len(key_bytes)])
+    if speech_model is None:
+        header = PAYLOAD_MAGIC + bytes([VERSION]) + lengths
+    else:
+        if speech_model not in SPEECH_MODELS:
+            raise ValueError("unsupported speech model")
+        header = (
+            MODEL_PAYLOAD_MAGIC + bytes([MODEL_PAYLOAD_VERSION])
+            + lengths + bytes([SPEECH_MODELS[speech_model]])
+        )
+    return header + ssid + pass_bytes + key_bytes
 
 
 @dataclass(frozen=True, repr=False)
@@ -104,6 +113,7 @@ class FakeCredentials:
     ssid: bytes
     password: str
     api_key: str
+    speech_model: str | None = None
 
 
 class PcSession:
@@ -125,10 +135,12 @@ class PcSession:
         api_key: str,
         code_read_from_device_display: str,
         reviewed_locally: bool,
+        *,
+        speech_model: str | None = None,
     ) -> bytes:
         if self._used or not reviewed_locally or code_read_from_device_display != self.sas:
             raise ValueError("manual device display SAS verification missing")
-        payload = _encode_credentials(ssid, password, api_key)
+        payload = _encode_credentials(ssid, password, api_key, speech_model)
         self._used = True  # One attempt, even if AES-GCM construction fails.
         key = _derived(self._shared, self.device_hello, self.pc_hello, KEY_INFO, 32)
         iv = os.urandom(12)
@@ -201,17 +213,29 @@ class OfflineDeviceEmulator:
             )
         except InvalidTag as exc:
             raise ValueError("AEAD authentication failed") from exc
-        if len(plaintext) < 8 or plaintext[:4] != PAYLOAD_MAGIC or plaintext[4] != VERSION:
+        speech_model = None
+        if len(plaintext) >= 9 and plaintext[:5] == MODEL_PAYLOAD_MAGIC + bytes([MODEL_PAYLOAD_VERSION]):
+            speech_model = next(
+                (name for name, code in SPEECH_MODELS.items() if code == plaintext[8]), None
+            )
+            if speech_model is None:
+                raise ValueError("unsupported speech model")
+            header_len = 9
+        elif len(plaintext) >= 8 and plaintext[:5] == PAYLOAD_MAGIC + bytes([VERSION]):
+            header_len = 8
+        else:
             raise ValueError("bad payload format")
         ssid_len, pass_len, key_len = plaintext[5:8]
-        if len(plaintext) != 8 + ssid_len + pass_len + key_len:
+        if len(plaintext) != header_len + ssid_len + pass_len + key_len:
             raise ValueError("malformed payload length")
-        ssid = plaintext[8 : 8 + ssid_len]
-        pw = plaintext[8 + ssid_len : 8 + ssid_len + pass_len].decode("ascii")
-        token = plaintext[8 + ssid_len + pass_len :].decode("ascii")
-        if _encode_credentials(ssid, pw, token) != plaintext:
+        ssid_end = header_len + ssid_len
+        pass_end = ssid_end + pass_len
+        ssid = plaintext[header_len:ssid_end]
+        pw = plaintext[ssid_end:pass_end].decode("ascii")
+        token = plaintext[pass_end:].decode("ascii")
+        if _encode_credentials(ssid, pw, token, speech_model) != plaintext:
             raise ValueError("invalid credentials")
-        return FakeCredentials(ssid, pw, token)
+        return FakeCredentials(ssid, pw, token, speech_model)
 
     def stop(self) -> None:
         self._stopped = True

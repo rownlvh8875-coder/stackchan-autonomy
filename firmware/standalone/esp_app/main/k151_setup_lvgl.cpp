@@ -6,6 +6,7 @@
 #include <array>
 
 namespace stackchan::standalone {
+extern const lv_font_t k151_model_check_font;
 namespace {
 constexpr uint64_t kReviewHoldMs = 1000;
 constexpr uint64_t kReviewMaxGapMs = HeadTouchConsent::kMaxSampleGapMs;
@@ -90,6 +91,15 @@ bool K151SetupLvgl::present_saved_setup(SavedSetupScreen screen) {
   if (restored) review_ = ReviewPhase::closed;
   else save_after_pairing_ = true;
   return true;
+}
+
+bool K151SetupLvgl::present_model_check() {
+  if (!attached() || stop_.load()) return false;
+  lv_label_set_text(title_, "VOICE ON HOLD");
+  lv_obj_set_style_text_font(first_, &k151_model_check_font, LV_PART_MAIN);
+  lv_label_set_text_static(first_, "모델 확인 필요");
+  lv_label_set_text(second_, "Check model and access in setup");
+  return panel_->present_now() && !stop_.load();
 }
 
 bool K151SetupLvgl::add_unlock_label(lv_obj_t* screen, const char* label, int x, int y) {

@@ -26,6 +26,7 @@ class K151HttpChannel final : public VoiceHttpChannel {
                  const std::function<bool()>& spend_dispatch,
                  std::vector<uint8_t>& body,
                  uint64_t& completed_ms) override;
+  bool model_check() const { return model_check_; }
  private:
   const K151WifiTimePort& network_;
   const std::atomic_bool& consent_;
@@ -33,6 +34,7 @@ class K151HttpChannel final : public VoiceHttpChannel {
   const std::atomic_bool& stop_;
   K151HttpsVoicePort http_;
   K151RealtimeSpeechPort realtime_;
+  bool model_check_ = false;
 };
 
 class K151ReplyCodec final : public VoiceReplyCodec {
@@ -58,6 +60,7 @@ class K151VoiceApiAdapter final {
                       const std::atomic_bool& stop);
   static const char* compiled_link_marker();
   VoiceApiPort& api() { return binding_; }
+  bool model_check() const { return http_.model_check(); }
  private:
   K151HttpChannel http_;
   K151ReplyCodec codec_;

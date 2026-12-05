@@ -20,7 +20,7 @@ class K151OwnerSession final {
  public:
   enum class Step {
     idle, head_touch, pairing, unlock_input, unlock_deriving, ready, voice_review, voice_ready,
-    stopped, fault
+    model_check, stopped, fault
   };
   enum class StartupStage : unsigned {
     idle = 0, preconditions = 1, owner_task = 2, board_bus = 3, lvgl = 4,
@@ -47,6 +47,8 @@ class K151OwnerSession final {
                             bool allow_first_budget, bool one_paid_turn = false,
                             std::optional<RebootTrialBoot> reboot_trial = std::nullopt);
   std::optional<RebootTrialBoot> reboot_trial_boot() const;
+  SpeechModel selected_speech_model() const;
+  bool enter_model_check();
   Step poll();
   // Borrow until voice and its independent STOP monitor have shut down.
   std::optional<K151VoiceHandoff> handoff();

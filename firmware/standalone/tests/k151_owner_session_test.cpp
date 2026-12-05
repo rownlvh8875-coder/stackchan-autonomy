@@ -104,6 +104,7 @@ bool K151SetupLvgl::attach(K151LcdPanel&, bool verified, bool lock, bool local) 
   assert(lvgl && lcd && verified && lock && local);
   return view = scenario != "view_failed";
 }
+bool K151SetupLvgl::present_model_check() { return false; } // Owned by the conversation harness.
 bool K151SetupLvgl::present_saved_setup(SavedSetupScreen screen) {
   assert(screen == SavedSetupScreen::presence && view && !usb);
   return scenario == "save_first_pairing" || unlock_case();
@@ -209,7 +210,8 @@ bool K151ScpsUsbPort::finalize_after_touch(uint64_t now) {
   assert(now == ms && usb && panel_reviewed && !ready_page);
   constexpr std::array<uint8_t, 4> ssid{'t','e','s','t'};
   pairing_complete = setup_.arm(now) && setup_.submit_wifi(ssid, "synthetic-password", now) &&
-      setup_.submit_api_key("synthetic-unit-test-token", now) && setup_.confirm(now, true);
+      setup_.submit_api_key("synthetic-unit-test-token", now, SpeechModel::realtime_mini) &&
+      setup_.confirm(now, true);
   return pairing_complete;
 }
 bool K151ScpsUsbPort::close_completed_transport() {
@@ -233,7 +235,8 @@ int main(int argc, char* argv[]) {
   if (unlock_case() && !unlock_enroll()) {
     RuntimeSecrets previous;
     constexpr std::array<uint8_t, 4> ssid{'t', 'e', 's', 't'};
-    assert(previous.provision(ssid, "synthetic-password", "synthetic-unit-test-token", true));
+    assert(previous.provision(ssid, "synthetic-password", "synthetic-unit-test-token", true,
+                              SpeechModel::realtime_mini));
     assert(saved.save_first(previous, [] { return true; }));
     records.commits = 0;
     cipher.reject = scenario == "unlock_wrong";

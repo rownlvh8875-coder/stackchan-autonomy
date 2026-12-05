@@ -35,6 +35,11 @@ class OwnerCredentialCipher {
 
 class SavedOwnerCredentials final {
   static constexpr std::array<uint8_t, 4> kMagic{'K', 'C', 'R', '1'};
+  // The encrypted legacy payload used only six bits of the SSID length byte.
+  // 00xxxxxx is legacy without a choice. 01xxxxxx is the model-bearing format
+  // with the reviewed model selected. Other prefixes are reserved and rejected.
+  static constexpr unsigned kModelShift = 6;
+  static constexpr uint8_t kSsidLengthMask = 0x3f;
 
  public:
   static constexpr std::string_view kKey = "owner_cfg_v1";
@@ -56,13 +61,14 @@ class SavedOwnerCredentials final {
             saved.bytes.data() + kMagic.size(), OwnerCredentialCipher::kSealedBytes),
                       plain.bytes)) return SavedSetupLoad::unusable;
     const auto& bytes = plain.bytes;
-    const size_t ssid_n = bytes[0], pass_n = bytes[1], api_n = bytes[2];
+    const auto model = static_cast<SpeechModel>(bytes[0] >> kModelShift);
+    const size_t ssid_n = bytes[0] & kSsidLengthMask, pass_n = bytes[1], api_n = bytes[2];
     if (ssid_n > OwnerCredentialCipher::kSsidBytes || pass_n > OwnerCredentialCipher::kPassphraseBytes ||
         api_n > OwnerCredentialCipher::kApiKeyBytes) return SavedSetupLoad::unusable;
     const auto* ssid = bytes.data() + 3;
     const auto* pass = reinterpret_cast<const char*>(ssid + ssid_n);
     const auto* api = pass + pass_n;
-    const bool valid = output.provision({ssid, ssid_n}, {pass, pass_n}, {api, api_n}, true);
+    const bool valid = output.provision({ssid, ssid_n}, {pass, pass_n}, {api, api_n}, true, model);
     return valid ? SavedSetupLoad::restored : SavedSetupLoad::unusable;
   }
 
@@ -77,7 +83,8 @@ class SavedOwnerCredentials final {
     const auto pass = setup.passphrase();
     const auto api = setup.api_key();
     PlainBuffer plain;
-    plain.bytes[0] = static_cast<uint8_t>(ssid.size());
+    plain.bytes[0] = static_cast<uint8_t>(
+        (static_cast<uint8_t>(setup.speech_model()) << kModelShift) | ssid.size());
     plain.bytes[1] = static_cast<uint8_t>(pass.size());
     plain.bytes[2] = static_cast<uint8_t>(api.size());
     auto next = std::copy(ssid.begin(), ssid.end(), plain.bytes.begin() + 3);

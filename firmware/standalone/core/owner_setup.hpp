@@ -90,11 +90,14 @@ class OwnerSetupController final {
     return true;
   }
 
-  bool submit_api_key(std::string_view api_key, uint64_t monotonic_ms) {
+  bool submit_api_key(std::string_view api_key, uint64_t monotonic_ms,
+                      SpeechModel speech_model = SpeechModel::none) {
     if (!step(OwnerSetupPhase::api_input, monotonic_ms)) return false;
-    if (!valid_api_key(api_key)) return fault();
+    if (!valid_api_key(api_key) ||
+        (speech_model != SpeechModel::none && speech_model_name(speech_model).empty())) return fault();
     std::copy(api_key.begin(), api_key.end(), key_.begin());
     key_size_ = api_key.size();
+    speech_model_ = speech_model;
     phase_ = OwnerSetupPhase::confirm;
     return true;
   }
@@ -110,7 +113,7 @@ class OwnerSetupController final {
     const bool provisioned = output_.provision(
         std::span<const uint8_t>(ssid_.data(), ssid_size_),
         std::string_view(pass_.data(), pass_size_),
-        std::string_view(key_.data(), key_size_), true);
+        std::string_view(key_.data(), key_size_), true, speech_model_);
     scrub();
     if (!provisioned || !owner_.load() || !input_.load() || stop_.load()) {
       return fault();
@@ -166,6 +169,7 @@ class OwnerSetupController final {
     wipe_secret(reinterpret_cast<volatile unsigned char*>(key_.data()),
                 key_.size());
     ssid_size_ = 0; pass_size_ = 0; key_size_ = 0;
+    speech_model_ = SpeechModel::none;
   }
   static bool valid_ssid(std::span<const uint8_t> ssid) {
     if (ssid.empty() || ssid.size() > 32) return false;
@@ -202,6 +206,7 @@ class OwnerSetupController final {
   size_t ssid_size_ = 0;
   size_t pass_size_ = 0;
   size_t key_size_ = 0;
+  SpeechModel speech_model_ = SpeechModel::none;
   uint64_t started_ms_ = 0;
   uint64_t last_ms_ = 0;
   OwnerSetupPhase phase_ = OwnerSetupPhase::hold;

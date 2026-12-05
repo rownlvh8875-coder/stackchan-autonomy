@@ -23,7 +23,7 @@ enum class SetupFailure : uint8_t {
   head_input=5, usb_start=6, pairing_display=7
 };
 constexpr size_t kHeaderBytes=8, kCrcBytes=4;
-constexpr size_t kHelloBytes=86, kMaxSealedBytes=359;
+constexpr size_t kHelloBytes=86, kMaxSealedBytes=360;
 constexpr size_t kMaxPayload=kMaxSealedBytes;
 constexpr size_t kMaxFrame=kHeaderBytes+kMaxPayload+kCrcBytes;
 constexpr uint64_t kPartialTimeoutMs=3000;

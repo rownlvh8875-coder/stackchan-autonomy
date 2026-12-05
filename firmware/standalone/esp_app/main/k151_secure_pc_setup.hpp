@@ -3,6 +3,8 @@
 // NOT activated from HOLD app_main; NOT a production provisioning service.
 #pragma once
 
+#include "speech_model.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -22,6 +24,7 @@ class PairingCredentials final {
   std::span<const uint8_t> ssid() const { return {ssid_.data(), ssid_len_}; }
   std::span<const char> password() const { return {password_.data(), password_len_}; }
   std::span<const char> api_key() const { return {key_.data(), key_len_}; }
+  SpeechModel speech_model() const { return speech_model_; }
   bool valid() const { return ssid_len_ != 0 && password_len_ != 0 && key_len_ != 0; }
  private:
   friend class K151SecurePcSetup;
@@ -29,13 +32,14 @@ class PairingCredentials final {
   std::array<char,64> password_{};
   std::array<char,224> key_{};
   size_t ssid_len_=0, password_len_=0, key_len_=0;
+  SpeechModel speech_model_ = SpeechModel::none;
 };
 
 class K151SecurePcSetup final {
  public:
   static constexpr size_t kHelloBytes=86;
   static constexpr size_t kSealedHeaderBytes=19;
-  static constexpr size_t kMaxPayload=324;
+  static constexpr size_t kMaxPayload=325;
   static constexpr size_t kMaxSealedBytes=kSealedHeaderBytes+kMaxPayload+16;
   static constexpr uint64_t kSessionMs=120000;
 

@@ -15,6 +15,31 @@ constexpr std::array<uint8_t,4> ssid{'t','e','s','t'};
 constexpr std::string_view password="fake-passphrase";
 constexpr std::string_view key="fake-testing-token-0123456789";
 
+void exercise_legacy_setup() {
+  MockOwnerRecords records;
+  MockOwnerCipher cipher;
+  SavedOwnerCredentials store(records, cipher);
+  std::array<uint8_t, OwnerCredentialCipher::kPlainBytes> plain{
+      4, static_cast<uint8_t>(password.size()), static_cast<uint8_t>(key.size())};
+  auto next = std::copy(ssid.begin(), ssid.end(), plain.begin() + 3);
+  next = std::copy(password.begin(), password.end(), next);
+  std::copy(key.begin(), key.end(), next);
+  records.data = {'K', 'C', 'R', '1'};
+  records.data.resize(SavedOwnerCredentials::kRecordBytes);
+  auto encrypted = OwnerCredentialCipher::MutableRecord(
+      records.data.data() + 4, OwnerCredentialCipher::kSealedBytes);
+  assert(cipher.seal(plain, encrypted));
+  RuntimeSecrets restored;
+  assert(store.restore(restored) == SavedSetupLoad::restored);
+  assert(restored.speech_model() == SpeechModel::none &&
+         restored.passphrase() == password && restored.api_key() == key && !records.commits);
+
+  restored.clear();
+  plain[0] |= 0x80; // An authenticated record with an unknown format is unusable.
+  assert(cipher.seal(plain, encrypted));
+  assert(store.restore(restored) == SavedSetupLoad::unusable && !restored.valid());
+}
+
 void exercise_saved_setup() {
   MockOwnerRecords records;
   MockOwnerCipher cipher;
@@ -26,7 +51,8 @@ void exercise_saved_setup() {
     assert(first.restore_saved(store, 100) == SavedSetupLoad::missing);
     assert(first.phase() == OwnerSetupPhase::hold && !first.ready() && !cipher.opens);
     assert(first.arm(120) && first.submit_wifi(ssid, password, 121) &&
-           first.submit_api_key(key, 122) && first.confirm(123, true));
+           first.submit_api_key(key, 122, SpeechModel::realtime_mini) &&
+           first.confirm(123, true));
     assert(!first.save_first(store, false) && records.commits == 0);
     assert(first.save_first(store, true) && records.commits == 1 && cipher.seals == 1);
     assert(!first.save_first(store, true) && records.commits == 1);
@@ -43,6 +69,7 @@ void exercise_saved_setup() {
     owner = true;
     assert(rebooted.restore_saved(store, 8) == SavedSetupLoad::restored);
     assert(rebooted.ready() && fresh.api_key() == key && fresh.passphrase() == password);
+    assert(fresh.speech_model() == SpeechModel::realtime_mini);
     assert(std::ranges::equal(fresh.ssid(), ssid));
     assert(!rebooted.arm(9) && rebooted.tick(10));
     rebooted.cancel();
@@ -68,6 +95,7 @@ void exercise_saved_setup() {
 
 int main() {
   exercise_saved_setup();
+  exercise_legacy_setup();
   {
     RuntimeSecrets secrets;
     std::atomic_bool owner{false}, surface{true}, stop{false};

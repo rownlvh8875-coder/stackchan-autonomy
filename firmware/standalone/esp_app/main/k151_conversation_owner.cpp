@@ -34,8 +34,10 @@ bool K151ConversationOwner::start(K151AudioBoardEvidence evidence, bool physical
 bool K151ConversationOwner::request_voice(VoiceModelConfig models,
     std::span<const uint8_t> model_pack, bool paid_scope_approved, bool budget_scope_approved,
     bool allow_first_budget, K151VoiceMode mode, std::optional<K151RebootTrialPlan> reboot_trial) {
-  if (!on_owner_task() || progress_.phase != Phase::cloud_off ||
-      !models.valid() || model_pack.empty()) return false;
+  if (!on_owner_task() || progress_.phase != Phase::cloud_off || model_pack.empty())
+    return false;
+  models.speech = speech_model_name(setup_.selected_speech_model());
+  if (!models.valid()) return false;
   const auto trial_boot = reboot_trial ? setup_.reboot_trial_boot() : std::nullopt;
   if (reboot_trial && (!trial_boot || mode != K151VoiceMode::continuous ||
       !reboot_trial->first_budget ||
@@ -55,6 +57,12 @@ bool K151ConversationOwner::request_voice(VoiceModelConfig models,
 K151ConversationOwner::Progress K151ConversationOwner::poll() {
   if (!task_) return {Phase::idle};
   if (!on_owner_task()) return {Phase::fault};
+  if (progress_.phase == Phase::model_check) {
+    const auto step = setup_.poll();
+    if (step == K151OwnerSession::Step::stopped) return finish(Phase::stopped);
+    if (step == K151OwnerSession::Step::fault) return finish(Phase::fault);
+    return progress_;
+  }
   if (progress_.phase == Phase::showing_trial_result) {
     const auto now_us = esp_timer_get_time();
     const auto dwell_us = progress_.voice == NativeVoiceStep::reboot_ready ? 30'000'000 : 3'000'000;
@@ -64,6 +72,10 @@ K151ConversationOwner::Progress K151ConversationOwner::poll() {
   }
   if (progress_.phase == Phase::voice) {
     const auto result = voice_->poll();
+    if (result == NativeVoiceStep::model_check) {
+      if (!setup_.enter_model_check()) return finish(Phase::stopped);
+      return progress_ = {Phase::model_check, result};
+    }
     if (result == NativeVoiceStep::trial_standby || result == NativeVoiceStep::reboot_ready ||
         voice_->keep_failed_trial_frame()) {
       // Bootstrap has already closed audio, model, network and the STOP monitor.
@@ -82,7 +94,12 @@ K151ConversationOwner::Progress K151ConversationOwner::poll() {
     const auto step = setup_.poll();
     if (step == K151OwnerSession::Step::fault) return finish(Phase::fault);
     if (step == K151OwnerSession::Step::stopped) return finish(Phase::stopped);
-    if (step == K151OwnerSession::Step::ready) return progress_ = {Phase::cloud_off};
+    if (step == K151OwnerSession::Step::ready) {
+      if (!speech_model_name(setup_.selected_speech_model()).empty())
+        return progress_ = {Phase::cloud_off};
+      if (!setup_.enter_model_check()) return finish(Phase::stopped);
+      return progress_ = {Phase::model_check, NativeVoiceStep::model_check};
+    }
     if (step == K151OwnerSession::Step::voice_ready) {
       const auto handoff = setup_.handoff();
       if (!handoff) return finish(Phase::fault);

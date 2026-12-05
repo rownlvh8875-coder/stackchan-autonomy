@@ -114,6 +114,7 @@ class K151OwnerSession {
   static Review poll_voice(K151SetupLvgl& setup, uint64_t now) {
     return setup.poll_voice_review(now, true);
   }
+  static bool show_model_check(K151SetupLvgl& setup) { return setup.present_model_check(); }
   static void check_unlock(K151SetupLvgl& setup) {
     using Screen = K151SetupLvgl::UnlockScreen;
     constexpr std::array<char, kOwnerCodeLength> code{
@@ -514,6 +515,12 @@ extern "C" void lv_obj_delete(lv_obj_t* object) {
 extern "C" void lv_obj_set_size(lv_obj_t* obj, int32_t, int32_t) { assert(obj == &root); }
 extern "C" void lv_obj_center(lv_obj_t* obj) { assert(obj == &root); }
 extern "C" void lv_obj_align(lv_obj_t*, lv_align_t, int32_t, int32_t) {}
+extern "C" void lv_obj_set_style_text_font(lv_obj_t* obj, const lv_font_t* font, unsigned) {
+  assert(obj == &labels[1] && font);
+}
+namespace stackchan::standalone {
+extern const lv_font_t k151_model_check_font{};
+}
 extern "C" void lv_label_set_text(lv_obj_t* label, const char* value) {
   if (scenario == "unlock_screen" && label == &unlock_labels[1]) {
     assert(std::ranges::all_of(std::string_view(value), [](char c) { return c == '*'; }));
@@ -540,7 +547,8 @@ extern "C" void lv_label_set_text_static(lv_obj_t* label, const char* value) {
     return;
   }
   assert(label == &labels[1] && (scenario.starts_with("review_voice_status") ||
-                                 scenario.starts_with("review_voice_trial_")));
+                                 scenario.starts_with("review_voice_trial_") ||
+                                 scenario == "model_check_screen"));
   captions[1] = value;
 }
 
@@ -564,7 +572,8 @@ int main(int argc, char** argv) {
   const bool handoff_case = scenario.starts_with("handoff_");
   const bool review_case = scenario.starts_with("review_");
   const bool start_ok = scenario == "ok" || cold_ok || handoff_case || scenario.starts_with("sas_") ||
-                        scenario == "stop_after_start" || review_case || scenario == "unlock_screen";
+                        scenario == "stop_after_start" || review_case || scenario == "unlock_screen" ||
+                        scenario == "model_check_screen";
   auto* handle = scenario == "wrong_bus" ? &other_bus : &bus;
   assert(panel.start(handle, scenario != "not_requested") == start_ok);
   if (!start_ok) {
@@ -593,6 +602,15 @@ int main(int argc, char** argv) {
   assert(!setup.attach(panel, true, false, true));
   assert(!setup.attach(panel, true, true, false));
   assert(setup.attach(panel, true, true, true) && frames == 2 && setup.attached());
+  if (scenario == "model_check_screen") {
+    assert(K151OwnerSession::show_model_check(setup) && frames == 3);
+    assert(captions[0] == "VOICE ON HOLD" && captions[1] == "모델 확인 필요");
+    stop = true;
+    assert(!K151OwnerSession::show_model_check(setup) && frames == 3);
+    assert(setup.detach(true) && panel.shutdown());
+    check_released();
+    return 0;
+  }
   if (scenario == "unlock_screen") {
     K151OwnerSession::check_unlock(setup);
     assert(setup.detach(true) && panel.shutdown());

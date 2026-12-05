@@ -38,7 +38,9 @@ bool fixture_matches(const PairingCredentials& credentials, bool maximum) {
   const std::string ssid = maximum ? std::string(32, 'Z') : "scps-test-network";
   const std::string password = maximum ? std::string(64, 'A') : "scps-test-passphrase";
   const std::string key = maximum ? std::string(220, 'z') : "scps-test-token-only";
-  return credentials.valid() && std::ranges::equal(credentials.ssid(), ssid) &&
+  const auto model = maximum ? SpeechModel::realtime_mini : SpeechModel::none;
+  return credentials.valid() && credentials.speech_model() == model &&
+         std::ranges::equal(credentials.ssid(), ssid) &&
          std::ranges::equal(credentials.password(), password) &&
          std::ranges::equal(credentials.api_key(), key);
 }
