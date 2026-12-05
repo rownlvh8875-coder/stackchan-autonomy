@@ -12,18 +12,49 @@ import argparse
 import getpass
 import json
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from scps_reference import SPEECH_MODELS, PcSession
+from scps_reference import (
+    SPEECH_MODELS,
+    PcSession,
+    validate_api_key,
+    validate_wifi_credentials,
+)
 from scps_saved_setup import load_connected_wifi, load_openai_key
 from scps_usb_wire import Frame, Op, ScpsWireError, SerialLike, expect, write_one
 
 
 class OperatorInputs(Protocol):
     def __call__(self, prompt: str) -> str: ...
+
+
+class _LocalInputError(ScpsWireError):
+    def __init__(self, message: str, diagnostic: str):
+        self.diagnostic = diagnostic
+        super().__init__(message)
+
+
+@contextmanager
+def _local_inputs() -> Iterator[None]:
+    with warnings.catch_warnings():
+        # getpass warns before falling back to an input mode that echoes secrets.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            yield
+        except getpass.GetPassWarning:
+            raise _LocalInputError(
+                "secure console input unavailable", "secure_input_unavailable"
+            ) from None
+        except EOFError:
+            raise _LocalInputError("local setup input closed", "input_closed") from None
+        except KeyboardInterrupt:
+            raise _LocalInputError("local setup input canceled", "input_canceled") from None
+        except OSError:
+            raise _LocalInputError("local setup input unavailable", "input_io") from None
 
 
 def run_pairing(
@@ -47,22 +78,28 @@ def run_pairing(
         on_phase("display_ready")
         expect(port, Op.DISPLAY_READY, 20)
 
-        on_phase("local_credentials")
-        say("PC pairing code: " + pc.sas)
-        say("Compare all eight digits with the K151's trusted physical LCD.")
-        observed = text_input("Type the 8 digits shown on the K151 LCD: ").strip()
-        if len(observed) != 8 or not observed.isdecimal() or observed != pc.sas:
-            raise ScpsWireError("pairing codes do not match; canceled")
-        if speech_model is None:
-            choices = ", ".join(SPEECH_MODELS)
-            speech_model = text_input(f"Choose speech model ({choices}): ").strip()
-        if speech_model not in SPEECH_MODELS:
-            raise ScpsWireError("an explicitly selected supported speech model is required")
-        say(f"Selected speech model: {speech_model}")
-        saved_wifi = load_wifi() if load_wifi is not None else None
-        with warnings.catch_warnings():
-            # getpass warns before it falls back to reading with echo enabled.
-            warnings.simplefilter("error", getpass.GetPassWarning)
+        with _local_inputs():
+            on_phase("pairing_code")
+            say("PC pairing code: " + pc.sas)
+            say("Compare all eight digits with the K151's trusted physical LCD.")
+            observed = text_input("Type the 8 digits shown on the K151 LCD: ").strip()
+            if len(observed) != 8 or not observed.isdecimal() or observed != pc.sas:
+                raise _LocalInputError("pairing codes do not match; canceled", "code_mismatch")
+
+            on_phase("speech_model")
+            if speech_model is None:
+                choices = ", ".join(SPEECH_MODELS)
+                speech_model = text_input(f"Type the full speech model ID ({choices}): ").strip()
+            if not speech_model:
+                raise _LocalInputError(
+                    "an explicitly selected supported speech model is required", "model_required"
+                )
+            if speech_model not in SPEECH_MODELS:
+                raise _LocalInputError("unsupported speech model", "model_unsupported")
+            say(f"Selected speech model: {speech_model}")
+
+            on_phase("wifi_credentials")
+            saved_wifi = load_wifi() if load_wifi is not None else None
             try:
                 if saved_wifi is None:
                     if load_wifi is not None:
@@ -71,17 +108,27 @@ def run_pairing(
                     password = hidden_input("Wi-Fi password (hidden): ")
                 else:
                     ssid, password = saved_wifi
-                api_key = load_api_key() if load_api_key is not None else None
-                if api_key is None:
-                    if load_api_key is not None:
-                        say("The selected file has no usable API key. Enter it locally.")
-                    api_key = hidden_input("OpenAI API key (hidden): ")
-            except getpass.GetPassWarning:
-                raise ScpsWireError("secure console input unavailable") from None
+                validate_wifi_credentials(ssid, password)
+            except ValueError:
+                raise _LocalInputError("invalid Wi-Fi credentials", "wifi_invalid") from None
+
+            on_phase("api_key")
+            api_key = load_api_key() if load_api_key is not None else None
+            if api_key is None:
+                if load_api_key is not None:
+                    say("The selected file has no usable API key. Enter it locally.")
+                api_key = hidden_input("OpenAI API key (hidden): ")
+            try:
+                validate_api_key(api_key)
+            except ValueError:
+                raise _LocalInputError("invalid OpenAI API key format", "api_key_invalid") from None
+
         # The device requires its own on-screen comparison and final head hold.
+        on_phase("seal_credentials")
         sealed = pc.seal(
             ssid, password, api_key, observed, reviewed_locally=True, speech_model=speech_model
         )
+        on_phase("send_credentials")
         write_one(port, Frame(Op.SEALED, sealed))
         on_phase("pending_touch")
         expect(port, Op.PENDING_TOUCH, 20)

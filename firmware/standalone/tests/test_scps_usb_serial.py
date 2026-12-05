@@ -461,3 +461,86 @@ def test_cli_distinguishes_early_pairing_failures_without_exposing_details(
     assert "PC pairing code" not in output
     assert json.loads(receipt.read_text(encoding="utf-8")) == {"stage": stage, "reason": reason}
     assert [frame.op for frame in port.writes] == sent
+
+
+@pytest.mark.parametrize(
+    ("field", "submitted", "stage", "reason"),
+    [
+        ("code", "synthetic-wrong-code", "pairing_code", "code_mismatch"),
+        ("model", "", "speech_model", "model_required"),
+        ("model", "synthetic-unsupported-model", "speech_model", "model_unsupported"),
+        ("model", EOFError("synthetic-read-detail"), "speech_model", "input_closed"),
+        ("ssid", "synthetic-overlength-network-name-012345", "wifi_credentials", "wifi_invalid"),
+        ("password", "shortpw", "wifi_credentials", "wifi_invalid"),
+        (
+            "password",
+            getpass.GetPassWarning("synthetic-read-detail"),
+            "wifi_credentials",
+            "secure_input_unavailable",
+        ),
+        (
+            "password",
+            KeyboardInterrupt("synthetic-read-detail"),
+            "wifi_credentials",
+            "input_canceled",
+        ),
+        ("key", "synthetic rejected key", "api_key", "api_key_invalid"),
+        ("key", EOFError("synthetic-read-detail"), "api_key", "input_closed"),
+        ("key", OSError("synthetic-read-detail"), "api_key", "input_io"),
+    ],
+)
+def test_cli_distinguishes_credential_failures_without_exposing_inputs(
+    monkeypatch, capsys, tmp_path, field, submitted, stage, reason
+):
+    class Serial(FakePort):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+    port = Serial()
+    defaults = {
+        "model": MODEL,
+        "ssid": "synthetic-valid-network",
+        "password": "synthetic-valid-passphrase",
+        "key": "synthetic-valid-api-key",
+    }
+
+    def read(name):
+        if name == field:
+            if isinstance(submitted, BaseException):
+                raise submitted
+            return submitted
+        return port.sas if name == "code" else defaults[name]
+
+    def pair(serial_port, **kwargs):
+        def visible(prompt):
+            if "8 digits" in prompt:
+                return read("code")
+            if prompt.startswith("Type the full speech model ID"):
+                return read("model")
+            assert prompt.startswith("Wi-Fi SSID")
+            return read("ssid")
+
+        def hidden(prompt):
+            return read("password" if prompt.startswith("Wi-Fi password") else "key")
+
+        return run_pairing(serial_port, text_input=visible, hidden_input=hidden, **kwargs)
+
+    monkeypatch.setitem(
+        sys.modules, "serial", SimpleNamespace(Serial=lambda **_: port, SerialException=OSError)
+    )
+    monkeypatch.setattr(cli, "run_pairing", pair)
+    receipt = tmp_path / "setup-failure.json"
+    assert cli.main(["--port", "COM99", "--interactive", "--failure-receipt", str(receipt)]) == 1
+
+    output = capsys.readouterr().out
+    failure = receipt.read_text(encoding="utf-8")
+    assert f"Pairing failed at {stage} ({reason})." in output
+    assert json.loads(failure) == {"stage": stage, "reason": reason}
+    assert port.sas not in failure
+    secrets = [defaults["ssid"], defaults["password"], defaults["key"], str(submitted)]
+    assert all(value not in output + failure for value in secrets if value)
+    assert port.credentials is None
+    assert [frame.op for frame in port.writes] == [Op.PC_HELLO, Op.STOP]
