@@ -106,7 +106,8 @@ def run(review, monkeypatch, command_setup=lambda _tool: None):
     command_setup(tool)
     monkeypatch.setattr(rom, "_load_esptool", lambda: (tool.detect, Chip, tool))
 
-    def exercise():
+    def exercise(speech_model):
+        assert speech_model == "gpt-realtime-2.1-mini"
         assert tool.events[-1] == ("close", 1)
         tool.events.append(("trial", 1))
         tool.flash[0x9000] = b"trial changed the NVS"

@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from scps_models import SPEECH_MODELS
 
 DEVICE_MAGIC: Final = b"KSD1"
 PC_MAGIC: Final = b"KSP1"
@@ -29,7 +30,6 @@ SEALED_MAGIC: Final = b"KSE1"
 PAYLOAD_MAGIC: Final = b"KSC1"
 MODEL_PAYLOAD_MAGIC: Final = b"KSC2"
 MODEL_PAYLOAD_VERSION: Final = 2
-SPEECH_MODELS: Final = {"gpt-realtime-2.1-mini": 1}
 VERSION: Final = 1
 HELLO_SIZE: Final = 4 + 1 + 65 + 16
 SEALED_HEADER_SIZE: Final = 4 + 1 + 12 + 2

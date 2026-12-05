@@ -809,7 +809,8 @@ STOP 감시를 유지한 채 시험 ID와 당시 예산을 `sc_gpt/trial_ckpt`�
 화면에 예산 확인을 표시한 다음 네트워크를 시작한다. B 정책은 위
 근거 묶음 전체와 승인 기록의 일치를 요구한다.
 
-로컬 통합 검토는 `check_conversation_image.py --local-reboot-trial`에서 한다.
+로컬 통합 검토는 `check_conversation_image.py --local-reboot-trial --speech-model gpt-realtime-2.1-mini`에서 한다.
+검토서 해시에 결합한 음성 모델을 실행기가 암호화 설정 도구에 전달한다.
 핀 고정 ESP-IDF 체크아웃(`--idf-dir`)과 시험 직전 NVS로 예산 기준을 분석하고,
 앱·ELF·소스 버전·복구 범위와 함께 하나의 매니페스트에 기록한다. 이전 시험의
 재부팅 체크포인트 또는 잠금 설정이 남아 있으면 설치 전 검토를 중단한다. 통합 이미지
@@ -819,6 +820,10 @@ STOP 감시를 유지한 채 시험 ID와 당시 예산을 `sc_gpt/trial_ckpt`�
 거부한다. 실물 단계에는 최신 시험 직전 NVS와 별도 승인 파일이 필요하다.
 
 통합 실행기는 `paid_trial_operator.py --execute --reboot-trial`을 사용한다.
+장치 연결 전에 모델 허용 목록과 Windows 보안 콘솔을 확인한다. 저장된 입력을
+재사용하는 옵션을 선택하면 로컬 Wi-Fi와 API 키의 형식을 먼저 검사한다.
+이 점검에서 실패하면 기기 쓰기 전에 중단한다. 로컬 형식 검사와 API 접근 권한은
+별개의 검증이다. `--recover`는 이미 승인받아 시작한 복구 범위에서 동작한다.
 같은 로컬 폴더의 `approval.json`에 `review_sha256`과 `board_reference_sha256`,
 `install_and_restore_ota1`과 `restore_nvs`에 대한 승인, `reboot_trial_paid_turns`의
 `before_reboot: 1`과 `after_reboot: 2`가 필요하다. `create_initial_budget`는

@@ -19,7 +19,7 @@ from esp_app_image import (
     SLOT_OFFSET,
 )
 from paid_trial_binding import BoundPaidTrial, PaidTrialPaths, run_bound_paid_trial
-from paid_trial_sequence import PreflightFactoryBoot, TrialResult, TrialStep
+from paid_trial_sequence import PcPreflightFailure, PreflightFactoryBoot, TrialResult, TrialStep
 
 _KEEP = {"flash_mode": "keep", "flash_freq": "keep", "flash_size": "keep"}
 
@@ -162,7 +162,11 @@ class _RomPaidTrial:
                 case _:
                     return False
         if step in (TrialStep.BOOT_AND_RUN_ONE_TURN, TrialStep.BOOT_AND_RUN_REBOOT_TRIAL):
-            return self.exercise_trial is not None and self.exercise_trial() is True
+            return (
+                self.exercise_trial is not None
+                and files.speech_model is not None
+                and self.exercise_trial(files.speech_model) is True
+            )
         return True
 
 
@@ -170,12 +174,13 @@ def run_rom_paid_trial(
     paths: PaidTrialPaths,
     port: str,
     port_available: Callable[[str], bool],
-    exercise_one_turn: Callable[[], bool] | None,
+    exercise_trial: Callable[[str], bool] | None,
     *,
     recover_only: bool = False,
     reboot_trial: bool = False,
+    pc_preflight: Callable[[], PcPreflightFailure | None] | None = None,
 ) -> TrialResult:
-    adapter = _RomPaidTrial(port, port_available, exercise_one_turn)
+    adapter = _RomPaidTrial(port, port_available, exercise_trial)
     try:
         return run_bound_paid_trial(
             paths,
@@ -184,6 +189,7 @@ def run_rom_paid_trial(
             recover_only=recover_only,
             reboot_trial=reboot_trial,
             release_preflight=adapter.release_preflight,
+            pc_preflight=pc_preflight,
         )
     finally:
         with suppress(OSError):
