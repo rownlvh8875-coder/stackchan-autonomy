@@ -49,6 +49,12 @@ int main() {
       TouchConsentPhase::clear_for_arm, OwnerSetupPhase::hold, false, false, false);
   assert(std::string_view(arm.line1) == "Wait for PC instruction");
   assert(std::string_view(arm.line2) == "Touch top for 3 sec, then lift");
+  assert(std::string_view(head_setup_status(TouchConsentPhase::hold)) == "Checking head sensor");
+  assert(std::string_view(head_setup_status(TouchConsentPhase::clear_for_arm)) == "Keep head clear");
+  assert(std::string_view(head_setup_status(TouchConsentPhase::wait_arm_press)) == "Ready for touch");
+  assert(std::string_view(head_setup_status(TouchConsentPhase::arm_press)) == "Touch seen. Keep holding");
+  assert(std::string_view(head_setup_status(TouchConsentPhase::arm_release)) == "Hold accepted. Lift fully");
+  assert(head_setup_status(TouchConsentPhase::owner_window) == nullptr);
   const auto queued = setup_screen_frame(
       TouchConsentPhase::owner_window, OwnerSetupPhase::hold, true, false, false);
   assert(std::string_view(queued.title) == "USB SETUP");

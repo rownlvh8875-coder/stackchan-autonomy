@@ -196,8 +196,9 @@ def main(argv: list[str] | None = None) -> int:
         port.dtr = port.rts = False
         with port:
             print(
-                "로봇에 SETUP PRESENCE가 보이면 머리 윗면에 손가락을 가볍게 "
-                "3초 대고 완전히 떼세요.",
+                "로봇에 SETUP PRESENCE가 보이면 머리 윗면의 손을 먼저 떼세요. "
+                "Ready for touch 또는 Touch top 안내가 나오면 손가락을 가볍게 3초 댔다가 완전히 떼세요. "
+                "Hold accepted를 표시하는 화면에서는 그 문구가 나올 때까지 유지하세요.",
                 flush=True,
             )
             run_pairing(
@@ -226,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("Setup failure receipt could not be saved.")
         print(f"Pairing failed at {phase} ({reason}).")
         if phase == "device_hello":
-            print("If visible, note whether the K151 shows SETUP PRESENCE or USB SETUP.")
+            print("If visible, note the status line under SETUP PRESENCE or USB SETUP.")
         return 1
     return 0
 

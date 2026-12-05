@@ -43,8 +43,9 @@ class K151SetupLvgl final {
   friend class K151OwnerSession;
   enum class ReviewResult : uint8_t { waiting, approved, fault };
   enum class ReviewPhase : uint8_t { idle, wait_clear, wait_press, holding, wait_release, closed };
-  enum class SavedSetupScreen : uint8_t { presence, restored };
-  bool present_saved_setup(SavedSetupScreen screen);
+  bool begin_head_setup(bool save_after_pairing);
+  bool present_head_setup_phase(TouchConsentPhase phase);
+  bool present_saved_setup();
   bool present_model_check();
   enum class UnlockScreen : uint8_t { enter, enroll, deriving };
   enum class UnlockChoice : uint8_t { waiting, confirm, cancel, fault };

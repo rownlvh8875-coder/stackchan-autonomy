@@ -349,9 +349,12 @@ bool K151LcdPanel::present_now() {
 }
 
 bool K151LcdPanel::present_voice_status_rows() {
-  // The one-line status label is centered. Limit changes to the middle 60
-  // rows so a state change cannot queue a full frame during microphone use.
-  return stop_input_handed_off_ && present_rows(kHeight / 2 - 30, kHeight / 2 + 30);
+  return stop_input_handed_off_ && present_center_status_rows();
+}
+
+bool K151LcdPanel::present_center_status_rows() {
+  // Only refresh the centered status label during time-sensitive polling.
+  return present_rows(kHeight / 2 - 30, kHeight / 2 + 30);
 }
 
 bool K151LcdPanel::present_rows(unsigned first, unsigned end) {

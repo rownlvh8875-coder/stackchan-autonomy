@@ -49,6 +49,10 @@ _SETUP_FAILURES = {
     9: "device_usb_driver",
     10: "device_hello_write",
     11: "device_owner_storage",
+    12: "device_head_init_bus",
+    13: "device_head_init_config",
+    14: "device_head_init_clock",
+    15: "device_head_presence_display",
 }
 
 

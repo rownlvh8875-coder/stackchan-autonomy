@@ -126,6 +126,8 @@ int main(int argc, char** argv) {
   if (scenario == "cold" || scenario == "cleanup_retry" || scenario == "configured" ||
       scenario == "poll_error" || scenario == "stop_after_consent") {
     assert(started && sensor_open);
+    assert(owner.setup_init_stage() == K151HeadTouchOwner::SetupInitStage::ready);
+    assert(owner.phase() == TouchConsentPhase::clear_for_arm);
     assert(regs[0x02] == 0x33 && (regs[0x03] & 0x0f) == 0x03);
     assert((regs[0x03] & 0xf0) == (original[0x03] & 0xf0));
     assert(regs[0x08] == 0x22 && regs[0x09] == 0x07 && regs[0x0d] == 0x3f);
@@ -142,8 +144,15 @@ int main(int argc, char** argv) {
       clock_us += 50000;
       return event;
     };
+    if (scenario == "cold") {
+      // The real adapter receives an already-held pad before the first clear window.
+      for (int i = 0; i != 75; ++i) assert(sample(0x20) == TouchConsentEvent::none);
+      assert(owner.phase() == TouchConsentPhase::clear_for_arm && !owner_mode.load());
+    }
     for (int i = 0; i != 7; ++i) assert(sample(0) == TouchConsentEvent::none);
+    assert(owner.phase() == TouchConsentPhase::wait_arm_press);
     for (int i = 0; i != 61; ++i) assert(sample(0x20) == TouchConsentEvent::none);
+    assert(owner.phase() == TouchConsentPhase::arm_release);
     for (int i = 0; i != 6; ++i) assert(sample(0) == TouchConsentEvent::none);
     assert(sample(0) == TouchConsentEvent::owner_window_open && owner_mode.load());
     if (scenario == "poll_error" || scenario == "stop_after_consent") {
@@ -156,6 +165,15 @@ int main(int argc, char** argv) {
     assert(owner.detach() && !owner_mode.load());
   } else {
     assert(!started);
+    using Init = K151HeadTouchOwner::SetupInitStage;
+    if (scenario == "wrong_bus" || scenario == "unverified" || scenario == "bus_not_exclusive") {
+      assert(owner.setup_init_stage() == Init::bus);
+    } else if (scenario == "clock_error" || scenario == "clock_rollback") {
+      assert(owner.setup_init_stage() == Init::clock);
+    } else if (scenario == "wrong_config" || scenario == "read_error" ||
+               scenario == "readback_mismatch" || scenario == "reset_during_settle") {
+      assert(owner.setup_init_stage() == Init::configuration);
+    }
     if (scenario == "wrong_bus" || scenario == "stopped" || scenario == "unverified" ||
         scenario == "bus_not_exclusive" || scenario == "wrong_config" ||
         scenario == "read_error" || scenario == "clock_error")

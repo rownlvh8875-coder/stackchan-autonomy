@@ -40,14 +40,18 @@ bool K151HeadTouchOwner::attach_readonly(i2c_master_bus_handle_t borrowed_bus,
 bool K151HeadTouchOwner::attach_for_setup(i2c_master_bus_handle_t borrowed_bus,
                                          bool board_identity_verified,
                                          bool exclusive_bus_control) {
+  setup_init_stage_ = SetupInitStage::clock;
   const auto start_us = esp_timer_get_time();
-  if (start_us < 0 ||
-      !attach_device(borrowed_bus, board_identity_verified, exclusive_bus_control))
-    return false;
+  if (start_us < 0) return false;
+  setup_init_stage_ = SetupInitStage::bus;
+  if (!attach_device(borrowed_bus, board_identity_verified, exclusive_bus_control)) return false;
+  setup_init_stage_ = SetupInitStage::configuration;
   if (!configure_pads()) return failed();
+  setup_init_stage_ = SetupInitStage::clock;
   const auto ready_us = esp_timer_get_time();
   if (stop_.load() || ready_us < start_us ||
       !gesture_.begin(true, static_cast<uint64_t>(ready_us / 1000))) return failed();
+  setup_init_stage_ = SetupInitStage::ready;
   return true;
 }
 

@@ -51,6 +51,15 @@ int main() {
     assert(feed(g,0,3500,kTouch)==TouchConsentEvent::none);
     assert(g.phase()==TouchConsentPhase::clear_for_arm);
     assert(!g.owner_window_open(3500));
+    assert(feed(g,3550,3850,kClear)==TouchConsentEvent::none);
+    assert(g.phase()==TouchConsentPhase::wait_arm_press);
+    assert(feed(g,3900,6900,kTouch)==TouchConsentEvent::none);
+    assert(g.phase()==TouchConsentPhase::arm_release);
+    assert(feed(g,6950,7200,kClear)==TouchConsentEvent::none);
+    assert(!g.owner_window_open(7200));
+    assert(feed(g,7250,7250,kTouch)==TouchConsentEvent::none); // Unstable lift restarts the clear window.
+    assert(feed(g,7300,7550,kClear)==TouchConsentEvent::none);
+    assert(feed(g,7600,7600,kClear)==TouchConsentEvent::owner_window_open);
   }
   { // The PC can end its receive window before untouched firmware faults.
     HeadTouchConsent g;

@@ -479,9 +479,13 @@ bool K151SetupLvgl::attach(K151LcdPanel&, bool exact, bool lock, bool local) {
 bool K151SetupLvgl::present(TouchConsentPhase, OwnerSetupPhase, bool, bool, bool lock) {
   return lock && lvgl_on;
 }
-bool K151SetupLvgl::present_saved_setup(SavedSetupScreen) {
-  return (restored_conversation() || initial_saved_conversation()) &&
+bool K151SetupLvgl::begin_head_setup(bool save_after_pairing) {
+  return save_after_pairing == (restored_conversation() || initial_saved_conversation()) &&
          lvgl_on && !setup_usb && !network_starts;
+}
+bool K151SetupLvgl::present_head_setup_phase(TouchConsentPhase) { return false; }
+bool K151SetupLvgl::present_saved_setup() {
+  return restored_conversation() && lvgl_on && !setup_usb && !network_starts;
 }
 bool K151SetupLvgl::present_unlock(UnlockScreen screen, const OwnerCode* generated) {
   assert(restored_conversation() && !generated && !setup_usb && !network_starts);

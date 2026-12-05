@@ -30,10 +30,10 @@ int main(){
   for(Op kind:{Op::display_ready,Op::pending_touch,Op::completed,Op::denied,Op::stop}){
     assert(round_trip(kind,{}).payload.empty());
   }
-  for(uint8_t reason:{4,8,9,10,11}) {
+  for(uint8_t reason:{4,8,9,10,11,12,13,14,15}) {
     assert(round_trip(Op::local_setup_fault, {reason}).payload.front() == reason);
   }
-  assert(!encode(Op::local_setup_fault, std::array<uint8_t, 1>{12}));
+  assert(!encode(Op::local_setup_fault, std::array<uint8_t, 1>{16}));
   assert(!encode(Op::local_setup_fault, {}));
   assert(!encode(Op::local_setup_fault, std::array<uint8_t, 1>{255}));
   assert(!encode(Op::pc_hello,{}));

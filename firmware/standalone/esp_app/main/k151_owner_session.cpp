@@ -39,8 +39,9 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
   task_ = xTaskGetCurrentTaskHandle();
   if (!task_) return false;
   core_ = xPortGetCoreID();
-  const auto abort = [this] {
-    (void)abort_setup();
+  using Failure = scpswire::SetupFailure;
+  const auto abort = [this](std::optional<Failure> diagnosis = std::nullopt) {
+    (void)abort_setup(diagnosis);
     return false;
   };
 
@@ -55,15 +56,18 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
   startup_stage_ = StartupStage::view;
   if (!view_.attach(panel_, physical_lcd_verified, true, true)) return abort();
   startup_stage_ = StartupStage::presence_frame;
-  const bool presence = (saved || unlock)
-      ? view_.present_saved_setup(K151SetupLvgl::SavedSetupScreen::presence)
-      : view_.present(TouchConsentPhase::clear_for_arm, OwnerSetupPhase::hold, false, false, true);
-  if (!presence) return abort();
+  if (!view_.begin_head_setup(saved || unlock)) return abort(Failure::head_presence_display);
   startup_stage_ = StartupStage::head;
-  if (!touch_.attach_for_setup(bus_, exact_board_verified, true)) return abort();
+  if (!touch_.attach_for_setup(bus_, exact_board_verified, true)) {
+    switch (touch_.setup_init_stage()) {
+      case K151HeadTouchOwner::SetupInitStage::bus: return abort(Failure::head_init_bus);
+      case K151HeadTouchOwner::SetupInitStage::configuration: return abort(Failure::head_init_config);
+      default: return abort(Failure::head_init_clock);
+    }
+  }
   startup_stage_ = StartupStage::clock;
   const auto now_us = esp_timer_get_time();
-  if (now_us < 0 || stop_.load()) return abort();
+  if (now_us < 0 || stop_.load()) return abort(Failure::head_init_clock);
   last_sample_ms_ = static_cast<uint64_t>(now_us / 1000);
   board_verified_ = exact_board_verified;
   lcd_verified_ = physical_lcd_verified;
@@ -167,6 +171,14 @@ K151OwnerSession::Step K151OwnerSession::poll() {
   if (event == TouchConsentEvent::invalidated)
     return abort_setup(touch_.last_read_failed() ? Failure::sensor_read : Failure::head_input);
   if (step_ == Step::unlock_input || step_ == Step::unlock_deriving) return poll_unlock(now);
+  if (step_ == Step::head_touch && event == TouchConsentEvent::none) {
+    const auto phase = touch_.phase();
+    if (phase != head_setup_phase_) {
+      if (!view_.present_head_setup_phase(phase)) return abort_setup(Failure::head_presence_display);
+      head_setup_phase_ = phase;
+    }
+    return step_;
+  }
   if (step_ == Step::head_touch && event == TouchConsentEvent::owner_window_open) {
     if (unlock_) {
       const auto present = unlock_->inspect();
@@ -181,7 +193,7 @@ K151OwnerSession::Step K151OwnerSession::poll() {
       const auto restored = setup_.restore_saved(*saved_, now);
       if (restored == SavedSetupLoad::unusable) return abort_setup(Failure::owner_storage);
       if (restored == SavedSetupLoad::restored) {
-        if (!view_.present_saved_setup(K151SetupLvgl::SavedSetupScreen::restored))
+        if (!view_.present_saved_setup())
           return abort_setup();
         restored_setup_ = true;
         return step_ = Step::ready;
@@ -286,7 +298,7 @@ bool K151OwnerSession::shutdown() {
 
 K151OwnerSession::Step K151OwnerSession::abort_setup(
     std::optional<scpswire::SetupFailure> diagnosis) {
-  const bool early = step_ == Step::head_touch;
+  const bool early = step_ == Step::head_touch || (step_ == Step::idle && diagnosis);
   const bool released = shutdown();
   const bool stopped = stop_.load();
   if (early && !stopped) early_setup_failure_ = diagnosis;

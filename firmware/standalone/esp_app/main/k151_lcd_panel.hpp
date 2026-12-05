@@ -39,6 +39,7 @@ class K151LcdPanel final {
   bool read_touch_point(uint8_t& count, int& x, int& y) const;
   bool handoff_stop_input(i2c_master_bus_handle_t bus, const std::atomic_bool& expected_stop);
   bool present_voice_status_rows();
+  bool present_center_status_rows();
   bool present_rows(unsigned first, unsigned end);
   bool locate_panel(i2c_master_bus_handle_t bus);
   bool prepare_touch_pins();

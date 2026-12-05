@@ -27,6 +27,8 @@ bool head_window = false, panel_reviewed = false, pairing_complete = false, read
 bool retry_failed = false;
 uint64_t voice_prompt_at = 0;
 unsigned touches = 0, receive_calls = 0, activations = 0;
+std::array<TouchConsentPhase, 4> presence_frames{};
+size_t presence_frames_used = 0;
 bool unlock_case() { return scenario.starts_with("unlock_"); }
 bool unlock_enroll() { return scenario == "unlock_enroll"; }
 constexpr std::array<char, kOwnerCodeLength> mock_code{
@@ -105,10 +107,17 @@ bool K151SetupLvgl::attach(K151LcdPanel&, bool verified, bool lock, bool local) 
   return view = scenario != "view_failed";
 }
 bool K151SetupLvgl::present_model_check() { return false; } // Owned by the conversation harness.
-bool K151SetupLvgl::present_saved_setup(SavedSetupScreen screen) {
-  assert(screen == SavedSetupScreen::presence && view && !usb);
-  return scenario == "save_first_pairing" || unlock_case();
+bool K151SetupLvgl::begin_head_setup(bool save_after_pairing) {
+  assert(view && !head && !usb && save_after_pairing == (scenario == "save_first_pairing" || unlock_case()));
+  return scenario != "presence_frame_failed";
 }
+bool K151SetupLvgl::present_head_setup_phase(TouchConsentPhase phase) {
+  assert(view && head && !usb && !head_window);
+  assert(presence_frames_used < presence_frames.size());
+  presence_frames[presence_frames_used++] = phase;
+  return scenario != "head_status_frame_failed" || phase != TouchConsentPhase::arm_press;
+}
+bool K151SetupLvgl::present_saved_setup() { return false; } // Unlock scenarios use a keypad.
 bool K151SetupLvgl::present_unlock(UnlockScreen screen, const OwnerCode* generated) {
   assert(unlock_case() && !usb && view);
   unlock_busy = screen == UnlockScreen::deriving;
@@ -133,8 +142,6 @@ bool K151SetupLvgl::finish_unlock(bool restored) {
 bool K151SetupLvgl::present(TouchConsentPhase phase, OwnerSetupPhase ready,
                            bool input, bool error, bool lock) {
   assert(lock && view && !error);
-  if (scenario == "presence_frame_failed" && phase == TouchConsentPhase::clear_for_arm)
-    return false;
   if (phase == TouchConsentPhase::owner_window) assert(usb && input);
   if (ready == OwnerSetupPhase::ready) {
     assert(phase == TouchConsentPhase::consumed && usb && pairing_complete && input);
@@ -164,18 +171,34 @@ K151SetupLvgl::ReviewResult K151SetupLvgl::poll_voice_review(uint64_t now, bool 
 bool K151HeadTouchOwner::attach_for_setup(i2c_master_bus_handle_t bus, bool exact, bool exclusive) {
   assert(i2c && lcd && view && bus == &board_bus && exact && exclusive);
   head_started = ms;
-  return head = scenario != "head_failed";
+  if (scenario == "head_bus_failed") {
+    setup_init_stage_ = SetupInitStage::bus;
+    return false;
+  }
+  if (scenario == "head_failed") {
+    setup_init_stage_ = SetupInitStage::configuration;
+    return false;
+  }
+  if (scenario == "head_clock_failed") return false;
+  setup_init_stage_ = SetupInitStage::ready;
+  head = true;
+  return gesture_.begin(true, ms);
 }
 TouchConsentEvent K151HeadTouchOwner::poll_once(uint64_t now) {
   assert(head && i2c && now == ms);
   ++touches;
   last_read_failed_ = scenario == "head_read_error";
-  if (last_read_failed_ || (now - head_started >= 30000U && scenario != "unlock_timeout"))
-    return TouchConsentEvent::invalidated;
-  if (!head_window && scenario != "no_head_touch" && now - head_started >= 3050U) {
-    owner_mode_ = true;
-    head_window = true;
-    return TouchConsentEvent::owner_window_open;
+  if (last_read_failed_) return TouchConsentEvent::invalidated;
+  if (!head_window) {
+    const auto elapsed = now - head_started;
+    const bool finger = scenario == "early_long_touch" ? elapsed <= 3500 :
+        scenario != "no_head_touch" && elapsed >= 400 && elapsed <= 3400;
+    const auto event = gesture_.sample({uint8_t(finger), 0, 0}, now, true, stopped.load());
+    if (event == TouchConsentEvent::owner_window_open) {
+      owner_mode_ = true;
+      head_window = true;
+    }
+    return event;
   }
   if (panel_reviewed && now >= head_started + 6400U)
     return TouchConsentEvent::final_confirmed;
@@ -267,10 +290,17 @@ int main(int argc, char* argv[]) {
       scenario == "panel_failed" ? Startup::panel :
       scenario == "view_failed" ? Startup::view :
       scenario == "presence_frame_failed" ? Startup::presence_frame :
-      scenario == "head_failed" ? Startup::head : Startup::ready;
+      (scenario == "head_failed" || scenario == "head_bus_failed" || scenario == "head_clock_failed")
+          ? Startup::head : Startup::ready;
   if (failed_stage != Startup::ready) {
     assert(!started && !i2c && !lvgl && !session.handoff());
     assert(session.startup_stage() == failed_stage);
+    using Failure = scpswire::SetupFailure;
+    if (scenario == "head_failed") assert(session.early_setup_failure() == Failure::head_init_config);
+    if (scenario == "head_bus_failed") assert(session.early_setup_failure() == Failure::head_init_bus);
+    if (scenario == "head_clock_failed") assert(session.early_setup_failure() == Failure::head_init_clock);
+    if (scenario == "presence_frame_failed")
+      assert(session.early_setup_failure() == Failure::head_presence_display);
     return 0;
   }
   assert(started && i2c && lvgl && head && !usb);
@@ -298,7 +328,7 @@ int main(int argc, char* argv[]) {
   }
   Step terminal = Step::idle;
   const uint64_t end = scenario == "unlock_timeout" ? 70000 :
-                       scenario == "no_head_touch" ? 31000 : 8000;
+                       (scenario == "no_head_touch" || scenario == "early_long_touch") ? 31000 : 8000;
   for (; ms <= end; ms += 50) {
     terminal = session.poll();
     if (terminal == Step::fault || terminal == Step::stopped || terminal == Step::ready) break;
@@ -306,6 +336,15 @@ int main(int argc, char* argv[]) {
     const unsigned previous = touches;
     assert(session.poll() == terminal && touches == previous);
     assert(!session.handoff());
+  }
+  constexpr std::array expected_head_frames{
+      TouchConsentPhase::clear_for_arm, TouchConsentPhase::wait_arm_press,
+      TouchConsentPhase::arm_press, TouchConsentPhase::arm_release};
+  if (head_window) {
+    assert(presence_frames == expected_head_frames);
+  } else if (scenario == "early_long_touch" || scenario == "no_head_touch") {
+    assert(presence_frames_used == 2);
+    assert(std::equal(presence_frames.begin(), presence_frames.begin() + 2, expected_head_frames.begin()));
   }
   if (saved_pairing)
     assert(terminal == Step::ready && pairing_complete && records.reads == 1 &&
@@ -373,8 +412,10 @@ int main(int argc, char* argv[]) {
     assert(terminal == (requested ? Step::stopped : Step::fault) && !session.handoff());
     if (scenario == "head_read_error") {
       assert(touches == 1 && !receive_calls && session.early_setup_failure() == Failure::sensor_read);
-    } else if (scenario == "no_head_touch") {
+    } else if (scenario == "no_head_touch" || scenario == "early_long_touch") {
       assert(!receive_calls && session.early_setup_failure() == Failure::head_input);
+    } else if (scenario == "head_status_frame_failed") {
+      assert(!receive_calls && session.early_setup_failure() == Failure::head_presence_display);
     } else if (scenario == "usb_failed") {
       assert(touches > 1 && !receive_calls && session.early_setup_failure() == Failure::hello_write);
     } else {

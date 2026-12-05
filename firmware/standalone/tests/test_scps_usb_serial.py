@@ -414,6 +414,10 @@ def test_cli_cues_head_touch_only_after_opening_without_reset(monkeypatch, open_
         ("usb_driver", "device_hello", "device_usb_driver", [Op.STOP]),
         ("hello_write", "device_hello", "device_hello_write", [Op.STOP]),
         ("owner_storage", "device_hello", "device_owner_storage", [Op.STOP]),
+        ("head_init_bus", "device_hello", "device_head_init_bus", [Op.STOP]),
+        ("head_init_config", "device_hello", "device_head_init_config", [Op.STOP]),
+        ("head_init_clock", "device_hello", "device_head_init_clock", [Op.STOP]),
+        ("head_presence_display", "device_hello", "device_head_presence_display", [Op.STOP]),
         ("bad_fault_code", "device_hello", "invalid_body", [Op.STOP]),
         (None, "display_ready", "device_denied", [Op.PC_HELLO, Op.STOP]),
     ],
@@ -462,6 +466,10 @@ def test_cli_distinguishes_early_pairing_failures_without_exposing_details(
         "usb_driver": 9,
         "hello_write": 10,
         "owner_storage": 11,
+        "head_init_bus": 12,
+        "head_init_config": 13,
+        "head_init_clock": 14,
+        "head_presence_display": 15,
         "bad_fault_code": 255,
     }.get(hello_failure)
     if fault_code is not None:
@@ -477,7 +485,7 @@ def test_cli_distinguishes_early_pairing_failures_without_exposing_details(
     assert cli.main(["--port", "COM3", "--interactive", "--failure-receipt", str(receipt)]) == 1
     output = capsys.readouterr().out
     assert f"Pairing failed at {stage} ({reason})." in output
-    assert ("SETUP PRESENCE or USB SETUP" in output) is (stage == "device_hello")
+    assert ("status line under SETUP PRESENCE or USB SETUP" in output) is (stage == "device_hello")
     assert "internal test detail" not in output
     assert "synthetic-rx-only" not in output
     assert "PC pairing code" not in output

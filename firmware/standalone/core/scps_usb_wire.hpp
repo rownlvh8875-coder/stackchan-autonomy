@@ -21,7 +21,8 @@ enum class Op : uint8_t {
 enum class SetupFailure : uint8_t {
   clock_invalid=1, clock_backwards=2, sample_gap=3, sensor_read=4,
   head_input=5, usb_start=6, pairing_display=7,
-  hello_create=8, usb_driver=9, hello_write=10, owner_storage=11
+  hello_create=8, usb_driver=9, hello_write=10, owner_storage=11,
+  head_init_bus=12, head_init_config=13, head_init_clock=14, head_presence_display=15
 };
 constexpr size_t kHeaderBytes=8, kCrcBytes=4;
 constexpr size_t kHelloBytes=86, kMaxSealedBytes=360;
@@ -41,7 +42,7 @@ inline bool valid(Op kind, size_t length) {
 }
 inline bool valid_setup_failure(uint8_t code) {
   return code>=static_cast<uint8_t>(SetupFailure::clock_invalid) &&
-         code<=static_cast<uint8_t>(SetupFailure::owner_storage);
+         code<=static_cast<uint8_t>(SetupFailure::head_presence_display);
 }
 struct Frame { Op kind; std::vector<uint8_t> payload; };
 

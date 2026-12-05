@@ -90,6 +90,7 @@ class K151OwnerSession final {
   bool bus_release_unverified_ = false;
   Step step_ = Step::idle;
   StartupStage startup_stage_ = StartupStage::idle;
+  TouchConsentPhase head_setup_phase_ = TouchConsentPhase::hold;
   std::optional<scpswire::SetupFailure> early_setup_failure_;
 };
 

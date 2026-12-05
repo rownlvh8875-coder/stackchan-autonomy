@@ -80,16 +80,33 @@ bool K151SetupLvgl::present_pairing_sas(std::string_view code,
   return sas_visible_;
 }
 
-bool K151SetupLvgl::present_saved_setup(SavedSetupScreen screen) {
+bool K151SetupLvgl::begin_head_setup(bool save_after_pairing) {
   if (!attached() || panel_->stop_input_handed_off_ || review_ != ReviewPhase::idle ||
       sas_visible_ || stop_.load()) return false;
-  const bool restored = screen == SavedSetupScreen::restored;
-  lv_label_set_text(title_, restored ? "SAVED SETUP READY" : "SETUP PRESENCE");
-  lv_label_set_text(first_, restored ? "Cloud still OFF" : "Restore saved setup if available");
-  lv_label_set_text(second_, restored ? "Review paid voice next" : "Touch top for 3 sec, then lift");
+  lv_label_set_text_static(title_, "SETUP PRESENCE");
+  lv_label_set_text_static(first_, head_setup_status(TouchConsentPhase::hold));
+  lv_label_set_text_static(second_, "Follow PC and screen");
   if (!panel_->present_now() || stop_.load()) return false;
-  if (restored) review_ = ReviewPhase::closed;
-  else save_after_pairing_ = true;
+  save_after_pairing_ = save_after_pairing;
+  return true;
+}
+
+bool K151SetupLvgl::present_head_setup_phase(TouchConsentPhase phase) {
+  const char* status = head_setup_status(phase);
+  if (!status || !attached() || panel_->stop_input_handed_off_ || review_ != ReviewPhase::idle ||
+      sas_visible_ || stop_.load()) return false;
+  lv_label_set_text_static(first_, status);
+  return panel_->present_center_status_rows() && !stop_.load();
+}
+
+bool K151SetupLvgl::present_saved_setup() {
+  if (!attached() || panel_->stop_input_handed_off_ || review_ != ReviewPhase::idle ||
+      sas_visible_ || stop_.load()) return false;
+  lv_label_set_text_static(title_, "SAVED SETUP READY");
+  lv_label_set_text_static(first_, "Cloud still OFF");
+  lv_label_set_text_static(second_, "Review paid voice next");
+  if (!panel_->present_now() || stop_.load()) return false;
+  review_ = ReviewPhase::closed;
   return true;
 }
 

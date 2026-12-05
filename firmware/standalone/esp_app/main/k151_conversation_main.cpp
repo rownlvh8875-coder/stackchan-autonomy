@@ -151,8 +151,8 @@ bool run_conversation(const K151AdmittedConversation& approval) {
   SetupEntropy entropy(saved || unlock);
   auto& owner = K151ConversationOwner::instance();
   if (!owner.start(approval.audio, approval.physical_lcd_verified, saved, unlock)) {
-    (void)owner.shutdown();
-    return false;
+    // A startup fault can be reported only after the setup hardware is released.
+    return owner.shutdown() && owner.early_setup_failure().has_value();
   }
 
   using Phase = K151ConversationOwner::Phase;
@@ -240,7 +240,7 @@ extern "C" void app_main() {
   armed = false;
   if (released) {
     const auto failure = K151ConversationOwner::instance().early_setup_failure();
-    if (failure) report_early_setup_failure(*failure);
+    if (failure && !K151DisplayStop::flag().load()) report_early_setup_failure(*failure);
   }
   if (!released) {
     ESP_LOGE(kTag, "K151 operating cleanup requires reset");

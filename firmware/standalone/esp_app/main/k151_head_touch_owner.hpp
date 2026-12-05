@@ -15,6 +15,7 @@ class K151LocalOwnerSetup;
 
 class K151HeadTouchOwner final {
  public:
+  enum class SetupInitStage { clock, bus, configuration, ready };
   static const char* compiled_link_marker();
   // physical_owner_mode is a dedicated local control latch. This is only
   // physical presence, NOT authenticated owner identity.
@@ -39,6 +40,8 @@ class K151HeadTouchOwner final {
   bool attach_for_setup(i2c_master_bus_handle_t borrowed_bus,
                         bool board_identity_verified,
                         bool exclusive_bus_control);
+  SetupInitStage setup_init_stage() const { return setup_init_stage_; }
+  TouchConsentPhase phase() const { return gesture_.phase(); }
   TouchConsentEvent poll_once(uint64_t monotonic_ms);
   bool last_read_failed() const { return last_read_failed_; }
   // Device-local owner UI and head touch evidence are both required.
@@ -84,6 +87,7 @@ class K151HeadTouchOwner final {
   std::array<uint8_t, kPadFields.size()> original_{};
   std::array<bool, kPadFields.size()> changed_{};
   i2c_master_dev_handle_t dev_ = nullptr;
+  SetupInitStage setup_init_stage_ = SetupInitStage::clock;
   bool attempted_ = false;
   bool last_read_failed_ = false;
   bool faulted_ = false;
