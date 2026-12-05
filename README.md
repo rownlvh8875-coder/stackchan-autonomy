@@ -1,10 +1,39 @@
 # StackChan Autonomy
 
-K151용 독립 자율행동 엔진의 **Phase 0–3 Mock MVP**.
-Observe → Perceive → Decide → Validate → Act → Evaluate 순환을 가상 로봇에서 실행한다.
-실제 카메라 인식·마이크·스피커·서보·펌웨어·실제 OpenAI 계정 연결은 검증하지 않았다.
-Phase 4는 MCP 계약·상태/각도/터치 파서와 메모리 내 gateway 통합 시뮬레이션을 제공한다.
-물리 실행은 계속 차단돼 있다.
+## K151 독립 음성 대화
+
+목표는 노트북이나 별도 호스트 없이 K151이 `Hi StackChan` 호출어 감지,
+질문 녹음·발화 종료, Wi-Fi를 통한 OpenAI STT·GPT·TTS, 스피커 재생과
+대기 복귀를 수행하는 것이다. USB를 분리한 상태에서 실물 GPT 한 턴과
+대기 복귀를 확인했고, 시험 뒤 순정 펌웨어와 해당 시험 전 NVS를 복구했다.
+[실물 한 턴 검증](docs/NEXT_STEPS.md#2026-11-27-usb를-분리한-독립-gpt-한-턴-실물-성공)
+
+상시 운영 전에는 전원·리셋·음소거·STOP과 재생 종료 근거, 재부팅 후
+예산 유지와 연속 대화의 실물 검증이 남아 있다. 공개 빌드는 HOLD로
+시작한다. 개인 호출어 `조수`는 PC 연구·개인 등록 도구로 보존한다.
+[현재 진행 상태와 남은 작업](docs/K151_STATUS.ko.md)
+
+## PC 자율행동 Mock
+
+Phase 0–3 Mock은 Observe → Perceive → Decide → Validate → Act →
+Evaluate 순환을 가상 로봇에서 실행한다. Phase 4는 MCP 계약,
+상태·각도·터치 파서와 메모리 내 gateway 통합 시뮬레이션을 제공한다.
+PC Mock의 검증 범위는 가상 입력과 가상 행동이다.
+
+## USB 관찰 확장 준비
+
+K151 공식 소스 기반의 사진·센서 읽기 전용 USB 확장과 선택적 GPT 이미지 도구는
+[설치 전 확인·작업설명서](docs/USB_OBSERVER.ko.md)를 참고한다. 개발 검증과 실제
+ESP32-S3 빌드를 준비했으며, 실물 펌웨어 설치는 백업·복구·호환성 확인 전 HOLD다.
+현재 동작하는 출고 펌웨어의 GPT 음성 대화는 계속 사용할 수 있다.
+
+## 제품이 도착하면
+
+[제품 도착 후 상세 작업설명서](docs/DEVICE_ARRIVAL_RUNBOOK.ko.md)를 D00부터 따른다.
+공식 매뉴얼을 바탕으로 개봉·출고 점검 → PC 준비 → 복구·호환성 확인 → 읽기 전용 연결 →
+실물 어댑터 개발 → 모터·매체·AI 시험 → 실물 24시간 순서를 정리했다.
+각 단계의 통과 기준과 [인수 기록 양식](docs/templates/DEVICE_ACCEPTANCE_RECORD.ko.md)을 제공한다.
+PC Mock 24시간은 별도 참고 시험이며 실물 연동에는 추가 개발이 필요하다.
 
 ## Windows 설치와 첫 실행
 
@@ -42,9 +71,8 @@ uv run --frozen stackchan-autonomy --cycles 1 --event voice --text "안녕"
 uv run --frozen stackchan-autonomy --forever
 ```
 
-Linux에서도 같은 uv 명령을 사용한다. 현재 클라우드 환경에서는 Python 3.12.14로
-검증했다. Windows/Linux × Python 3.11/3.12의 [GitHub Actions CI](docs/CI.md)도
-네 조합 모두 통과했다. Windows는 192개 통과, fork/libopus 미지원 2개 건너뜀이다.
+Linux에서도 같은 uv 명령을 사용한다. [GitHub Actions CI](docs/CI.md)의
+검증 조합은 Windows/Linux × Python 3.11/3.12/3.13이다.
 클라우드 sandbox에서 SDK 플랫폼 정보 조회가 정지하면 테스트 환경의 실행 권한을
 확인한다. 제품 코드의 TLS/체크섬을 끄거나 Mock을 실제 API 요청으로 대체하지 않는다.
 
@@ -74,7 +102,8 @@ Linux에서도 같은 uv 명령을 사용한다. 현재 클라우드 환경에�
 | STACKCHAN_VOICE_CAPTURE_MS | 5000ms; 명시 요청 1회당 100..30000ms |
 | STACKCHAN_DRY_RUN | true; 이 MVP는 항상 Fake에서 시뮬레이션 |
 | STACKCHAN_HARDWARE_ENABLED | false; true로 바꿔도 이 버전은 물리 실행을 허용하지 않음 |
-| STACKCHAN_MEMORY_PATH | 미설정; 선택적으로 metadata SQLite 경로 |
+| STACKCHAN_MEMORY_PATH | 미설정; 선택적 metadata/설정 SQLite, [관리 방법](docs/MEMORY.md) |
+| STACKCHAN_MEMORY_RETENTION_S | 604800초(7일); 이력·발화/관찰 시각 보관, 60..31536000 |
 
 기본 모터 envelope는 **감사한 커스텀 gateway**의 yaw −90..90 / pitch 5..85이다.
 공식 펌웨어의 영점/좌표와 동일하다고 가정하지 않는다.
@@ -82,6 +111,8 @@ Linux에서도 같은 uv 명령을 사용한다. 현재 클라우드 환경에�
 STOP은 진행 중 작업을 취소하고 새 명령을 차단한다. 통신 장애·명령 실행 중 timeout은
 자동 retry 없이 fault로 잠근다. 재개는 원인을 확인한 뒤 새로운 engine으로 수동 수행한다.
 사진은 기본적으로 저장하지 않으며, SQLite에는 이벤트·행동 종류·결과·시각만 기록한다.
+선택적 메모리를 켜면 자동 발화 설정과 마지막 관찰 상태도 저장한다.
+`uv run --frozen stackchan-memory show/set/clear`로 관리하며 로봇 위치를 복원하지 않는다.
 
 ## OpenAI Responses API 연결 (실계정 미검증)
 
@@ -127,11 +158,24 @@ namespace, 한도**를 설정해야 한다. [설정·복구·보장 범위](docs
 
 ## 실제 장치 연결
 
+출고 펌웨어와 공식 앱을 유지하는 [PC 연결 확인 도구](docs/OFFICIAL_MCP_PC.ko.md)를 제공한다.
+`stackchan-pc-mcp`는 공식 AI에 PC 연결 확인과 보관된24시간 시험 요약의 읽기 전용 도구
+두 개를 등록하는 별도 확장이다. 시험 요약은 PC Fake/Mock의 과거 실시간 시험을 설명한다.
+**GPT API가 만든 답변을 로봇으로 듣는 경로**는 [GPT 연결 설명서](docs/GPT_ROBOT.ko.md)를 따른다.
+`--gpt`와 로컬 키·모델·cloud 설정으로 활성화한다. 공식 음성 서비스가 질문 전달/재생을 맡고
+PC의 Responses API가 답변을 생성한다. 2026-11-17에 사용자가 성공 표시와 정상 로봇 답변을
+확인했다. [현장 기록](docs/validation/2026-11-17-gpt-robot-reply-live.md) 참고.
+PC OpenAI 엔진의 로봇 직접 제어 또는 음성 backend 교체와는 구분한다.
+
+제품 없이 가능한 [실제 로컬 HTTP 검증](docs/TRANSPORT_TEST_REPORT.md)과
+[장시간 Mock 안정성 도구](docs/SOAK.md)를 제공한다. `stackchan-soak`은 사용자
+설정/DB를 읽지 않고 전용 임시 환경에서 실행하며 실제 시간과 가상 시간을 구분한다.
+
 `MCPRobotAdapter.connect(url, headers=...)`는 기존 Streamable HTTP daemon 연결 API다.
 `discover()`, `status()`, `touch_state()`는 도구·상태·절대 각도·터치의 읽기 전용 점검이다.
 실제 장치의 쓰기/촬영/녹음 경로는 아직 차단돼 있다.
 기본 MCP 주소는 127.0.0.1:8767/mcp이며 추가 ESP32 gateway를 띄우지 않는다.
-네트워크 인증과 실제 HTTP transport는 테스트하지 않았다. 읽기 전용 연결도
+네트워크 인증과 HTTP transport는 로컬 fixture로 검증했다. 실제 장치 gateway의 읽기 전용 연결은
 사용자가 지정한 gateway가 준비된 후에만 수행한다. 이번 작업은 해당 연결을 실행하지 않았다.
 
 `--mode mcp-sim`은 factory가 자체 생성한 메모리 내 server/client만 사용한다.

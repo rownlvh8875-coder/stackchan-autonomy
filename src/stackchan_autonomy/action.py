@@ -5,12 +5,14 @@ import time
 
 from pydantic import ValidationError
 
+from .async_storage import AsyncStorage, finish_cleanup
 from .control import ControlLease
-from .models import ActionResult, Decision
+from .models import ActionResult, ControlLossReason, Decision
 from .ports import RobotAdapter
 from .safety import SafetyPolicy, UnsafeDecision
 from .settings import Settings
 from .state_store import StateUnavailable
+from .timing_diagnostics import control_deadline, operation_label
 
 
 class ActionExecutor:
@@ -37,40 +39,136 @@ class ActionExecutor:
             settings.state_path, settings.control_resource, ttl_s=settings.lease_ttl_s
         )
         self._lease_handle = None
+        self._lease_storage_keeper = None
         self._heartbeat: asyncio.Task | None = None
+        self._storage = AsyncStorage()
+        self._claim_lock = asyncio.Lock()
+        self._close_task: asyncio.Task | None = None
+        self._authorized_until: float | None = None
+        self._observation_sequence = 0
+        self._applied_sequence = 0
         self.lease_lost = False
+        self.control_loss_reason: ControlLossReason | None = None
         self.on_control_lost = None
 
-    def _lose_control(self):
+    def _lose_control(self, reason: ControlLossReason = "lease_invalid"):
+        if self.lease_lost:
+            return
+        self.control_loss_reason = reason
         self.lease_lost = self.faulted = True
         self.stop()
         if self.on_control_lost is not None:
             self.on_control_lost()
 
-    async def claim_control(self) -> bool:
+    def _acquire_lease(self):
         if self.stopped or self.faulted:
-            return False
-        if self._lease_handle is None:
-            self._lease_handle = self.lease.acquire()
-            if self._lease_handle is None:
+            return None
+        if isinstance(self.lease, ControlLease) and self._lease_storage_keeper is None:
+            self._lease_storage_keeper = self.lease.store.keep_wal_open()
+        if self.stopped or self.faulted:
+            return None
+        # Retain a late result inside the tracked worker, even if its caller cancels.
+        self._lease_handle = self.lease.acquire()
+        return self._lease_handle
+
+    async def _lease_io(self, operation, *args, extends=False):
+        started = time.monotonic()
+        label = (
+            "lease_acquire"
+            if operation == self._acquire_lease
+            else "lease_check"
+            if operation == self.lease.check
+            else "lease_renew"
+        )
+        # Unowned setup has no lease yet. Held ownership must never outlive the
+        # actual verified expiry, including admission, commit and result delivery.
+        timeout = (
+            max(self.settings.operation_timeout_s, self.lease.ttl_s)
+            if self._authorized_until is None
+            else self._authorized_until - started
+        )
+        if timeout <= 0:
+            control_deadline(label, "pre_submission_deadline", 0)
+            raise TimeoutError
+
+        def observe():
+            result = operation(*args)
+            self._observation_sequence += 1
+            # Capture together inside the serial worker: the next call cannot
+            # overwrite validity metadata before this caller consumes its result.
+            return result, self.lease.valid_until_monotonic, self._observation_sequence
+
+        with operation_label(label):
+            async with asyncio.timeout(timeout):
+                result, valid_until, sequence = await self._storage.call(observe)
+        # A descheduled loop may deliver a ready result before its overdue timer.
+        finished = time.monotonic()
+        if finished - started >= timeout:
+            control_deadline(label, "post_delivery_deadline", finished - started)
+            raise TimeoutError
+        if result is not None and result is not False:
+            if valid_until is None or valid_until <= finished:
+                control_deadline(label, "expired_observation", finished - started)
+                raise TimeoutError
+            if sequence > self._applied_sequence:
+                self._authorized_until = (
+                    valid_until
+                    if extends or self._authorized_until is None
+                    else min(self._authorized_until, valid_until)
+                )
+                self._applied_sequence = sequence
+        return result
+
+    async def claim_control(self) -> bool:
+        async with self._claim_lock:
+            if self.stopped or self.faulted:
                 return False
-            self._heartbeat = asyncio.create_task(
-                self._renew_control(), name="stackchan-lease-heartbeat"
-            )
-        elif not self.lease.check(self._lease_handle):
-            self._lose_control()
-            return False
-        return True
+            acquiring = self._lease_handle is None
+            try:
+                if acquiring:
+                    handle = await self._lease_io(self._acquire_lease, extends=True)
+                    if handle is None:
+                        return False
+                    if self.stopped or self.faulted:
+                        return False
+                    self._heartbeat = asyncio.create_task(
+                        self._renew_control(), name="stackchan-lease-heartbeat"
+                    )
+                elif not await self._lease_io(self.lease.check, self._lease_handle):
+                    self._lose_control()
+                    return False
+            except TimeoutError:
+                if not self.stopped:
+                    self._lose_control("acquire_timeout" if acquiring else "check_timeout")
+                raise StateUnavailable("control verification timed out") from None
+            except StateUnavailable:
+                if self._lease_handle is not None and not self.stopped:
+                    self._lose_control("verification_error")
+                raise
+            except asyncio.CancelledError:
+                if not self.stopped:
+                    self._lose_control("verification_cancelled")
+                raise
+            return not self.stopped and not self.faulted
 
     async def _renew_control(self):
         while not self.stopped:
-            await asyncio.sleep(self.lease.ttl_s / 3)
+            remaining = (self._authorized_until or 0) - time.monotonic()
+            if remaining <= 0:
+                self._lose_control("renew_timeout")
+                return
+            await asyncio.sleep(min(self.lease.ttl_s, remaining) / 3)
+            reason = "renew_rejected"
             try:
-                renewed = self.lease.renew(self._lease_handle)
+                renewed = await self._lease_io(self.lease.renew, self._lease_handle, extends=True)
+            except TimeoutError:
+                renewed = False
+                reason = "renew_timeout"
             except Exception:
                 renewed = False
+                reason = "renew_error"
             if not renewed:
-                self._lose_control()
+                self._lose_control(reason)
                 return
 
     async def execute(self, decision: Decision, *, explicit_request: bool = False) -> ActionResult:
@@ -117,13 +215,29 @@ class ActionExecutor:
             for t in (self._worker, self._heartbeat)
             if t is not None and t is not asyncio.current_task()
         ]
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(
+                self._close(tasks), name="stackchan-action-cleanup"
+            )
+        await finish_cleanup(self._close_task)
+
+    async def _close(self, tasks):
         await asyncio.gather(*tasks, return_exceptions=True)
-        if self._lease_handle is not None:
+        try:
+            await self._storage.drain()
+            if self._lease_handle is not None:
+                try:
+                    await self._storage.call(self.lease.release, self._lease_handle)
+                except StateUnavailable:
+                    pass  # Leave expiry in place; never erase another owner's lease.
+                self._lease_handle = None
+        finally:
             try:
-                self.lease.release(self._lease_handle)
-            except StateUnavailable:
-                pass  # Leave expiry in place; never erase another owner's lease.
-            self._lease_handle = None
+                if self._lease_storage_keeper is not None:
+                    await self._storage.call(self._lease_storage_keeper.close)
+                    self._lease_storage_keeper = None
+            finally:
+                await self._storage.aclose()
 
     async def _consume(self) -> None:
         while True:
@@ -200,9 +314,10 @@ class ActionExecutor:
                 for command in commands:
                     if self.stopped:
                         return ActionResult(code="stopped")
-                    if not self.lease.check(self._lease_handle):
-                        self._lose_control()
-                        return ActionResult(code="device_fault")
+                    if not await self.claim_control():
+                        return ActionResult(code="device_fault" if self.faulted else "stopped")
+                    if self.stopped or self.faulted:
+                        return ActionResult(code="device_fault" if self.faulted else "stopped")
                     await self.robot.execute(command)
                 return ActionResult(executed=True, code="executed")
         except (UnsafeDecision, ValidationError):

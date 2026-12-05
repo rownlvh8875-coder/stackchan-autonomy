@@ -1,18 +1,144 @@
 # Test Report
 
-실행일: 2026-11-06. Python 3.12.14 / Linux 클라우드 환경.
-최신 로컬 전체 pytest: **194 PASS, 0 FAIL, 0 SKIP**, 16.05초.
+최신 백업 메타데이터 확인: **2026-11-18 / 원본 SHA·파티션 표 MD5·실제 배치 PASS(사용자 출력)**.
+실제7개 파티션과 각5,177,344B 앱 슬롯2개를 확인했다.
+[배치 기록](validation/2026-11-18-k151-backup-layout.json) 참고. 활성 슬롯·빈 슬롯·설치/복구
+쓰기는 미검증이다. 진단 도구는 합성 파일의 정상/변조/범위/오류/비노출·입력 불변 검사와
+Ruff/format을 통과했다. 독립 GPT 펌웨어는 설계 단계이며 이 결과를 빌드/실물 PASS로 쓰지 않는다.
+
+최신 실물 확인: **2026-11-18(한국 시간) / 원본 백업 A/B 파일 일치·정상 부팅 복귀·공식 앱 카메라 표시 PASS**.
+A/B 각16,777,216바이트·동일 SHA256을 사용자 PowerShell 출력으로 확인했다.
+정상 부팅·앱/GPT 복귀에는 “잘된다”, 공식 Monitoring Camera 영상에는 “보여”라고
+사용자가 응답했다. [실물 USB·백업·카메라 기록](validation/2026-11-18-k151-usb-preflight.md) 참고.
+실제 복원 쓰기·별도 저장장치 사본·PC 사진 수신·GPT 이미지 전송·실물 자율동작은 미검증이다.
+
+최신 현장 확인: **2026-11-18(한국 시간) / 진단 모드 자동 재연결·GPT 모드 복귀 후 답변·음성 PASS**.
+단절 후2→4→8초 대기,3회차 재접속,INITIALIZED·새 확인 코드·TOOLS_LISTED를 사용자
+출력으로 확인했다. [현장 기록](validation/2026-11-18-mcp-reconnect-live.md) 참고.
+이후 GPT 실행 파일의 READY·공식 앱 도구 등록을 확인했고, 사용자가 기존 ANSWERED
+표시와 로봇 답변도 확인했다. GPT 처리 중 단절·실물24h·정확한 실경과 시간은 미검증이다.
+
+PC MCP 자동 재연결 추가: 로컬 전체485 PASS, Windows 전용2 SKIP /69.59초.
+검토 수정 후 대상146 PASS+2 SKIP, 린트·배포·독립 설치의 로컬 실제 WebSocket 재연결과 SDK 검증 PASS.
+처리 중 연결을 끊은 요청의 자동 재전송 없음과 사용량 보존을 확인했다.
+고정 소스8f0ad66의 [CI44186371845](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/44186371845)는
+Linux·Windows × Python3.11/3.12 네 조합 모두 **485 PASS,2 SKIP,실패0**이다.
+각 조합의 복구22개, Windows의 실행 파일2개, 배포·독립 설치·가상24h도 PASS다.
+첫 Windows 시험 환경의 pywin32 경로 누락과 진단·수정 내역은 검증 기록에 남겼다.
+[검토·플랫폼별 기록](validation/2026-11-17-mcp-reconnect.md),
+[Windows 간편 실행과 현장 확인](MCP_RECONNECT.ko.md)을 참고한다.
+자동 검증의 범위는 위 별도 진단 연결 현장 확인 및 GPT·로봇 음성 복구 확인과 구분한다.
+
+추가 호환성 검토: [원본 백업·복구 준비와 근거](validation/2026-11-17-k151-recovery-compatibility.md).
+공식 저장소 기여자가 공개 빌드의 제품 인증 구현/설정 경로 미공개를 확인했다.
+LCD C/E 분기와 native USB 회로 경로는 소스로 확인했으나 실제 기기 판정은 미실행이다.
+후속2026-11-18에 COM3/Espressif USB·도구5.6.0·ROM 연결·ESP32-S3·보호 상태·16MB를
+사용자 출력으로 확인했다. 원본 A/B가 각각16,777,216바이트로 읽혔고, PowerShell의
+실제 길이·SHA256도 일치하여 **백업 파일 일치 PASS**다. 정상 부팅·앱/GPT 복귀도
+사용자가 확인했으며, 별도 사본과 실제 복구 쓰기 판정은
+[실물 USB 기록](validation/2026-11-18-k151-usb-preflight.md)에 별도로 남긴다.
+
+최신 추가 개발 검증: **USB 관찰 확장 / 전체459 PASS /71.01초**, 대상155 PASS,
+독립 wheel 설치의 합성 USB→이미지 SDK 및 기존 MCP/GPT 경로 PASS.
+관찰 모듈을 포함한 **실제 ESP32-S3 빌드 PASS**이며 소스·SDK·설정·결과 해시는
+[빌드 manifest](validation/2026-11-17-usb-observer-build.json)에 기록했다.
+[검증 경계·후속 결과](validation/2026-11-17-usb-observer.md) 참고.
+실물 설치·카메라/센서·실제 이미지 API·공식 음성 동시 사용은 미검증이며 설치 HOLD다.
+고정 소스391299e의 [CI44169302639](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/44169302639)는
+네 조합 모두 최종 PASS다. Linux 각각459 PASS, Windows 각각457 PASS와 기존2 SKIP이며
+관찰/GPT/MCP/CLI 대상155개는 모두 PASS다. Windows3.12의 첫 기존 heartbeat 실패와
+동일 코드 재실행 PASS도 [검증 기록](validation/2026-11-17-usb-observer.md#hosted-verification)에 남겼다.
+
+최신 현장 확인: **2026-11-17 / 사용자 Windows 노트북 + K151 / GPT API 답변·로봇 음성 PASS**.
+사용자는 로컬 설정 저장 후 로봇 답변이 정상이라고 보고했고, 현재 cmd에
+`PC_GPT_ANSWERED=N` 표시도 있음을 확인했다. [GPT 현장 기록](validation/2026-11-17-gpt-robot-reply-live.md) 참고.
+정확한 호출 번호·실제 모델 ID·발화 원문·토큰/비용은 미수집이다. 공식 음성 서비스를
+통해 PC GPT 답변을 재생하는 범위이며 독립 backend나 모터/장시간 운용 판정은 별도다.
+
+이전 개발 검증: **2026-11-17 / GPT API 답변 → 공식 MCP → 로봇 음성 경로**.
+실제 OpenAI SDK의 로컬 HTTP 응답과 실제 SQLite/WebSocket/MCP로 검증했다.
+전체 **415 PASS /61.74초**, GPT·연결·CLI·보고서 대상125개 모두 PASS다.
+독립 검토에서 발견한 응답 완료·블록 검증 문제를 재현하고 수정했다. 불완전/오류/null/
+예상 밖 도구 응답은 고정 오류이며 성공 표시를 내지 않는다. 정상 추론 블록은 지원한다.
+이 자동 테스트 수치는 유료 API나 실제 GPT 음성 시험이 아니다. 노트북의 키·모델 설정 후
+[GPT 실행 설명서](GPT_ROBOT.ko.md)에 따라 CALLED/ANSWERED와 실제 로봇 답변을 확인한다.
+상세 오프라인/설치/hosted/live 상태는 [GPT 검증 기록](validation/2026-11-17-gpt-robot-reply.json)에 구분한다.
+고정 소스a15cb95의 [hosted CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/44085236332)는
+Windows/Linux × Python3.11/3.12 모두 통과했다. Linux는 각각415 PASS, Windows는 각각413 PASS와
+기존 플랫폼 제한2 SKIP이며, GPT 대상125개는 네 조합 모두 PASS다. 가속 안정성과
+독립 설치의 기본/GPT 응답 경로도 모두 통과했다. 실제 API·음성의 사용자 확인은 위 현장 기록과 구분한다.
+
+최신 현장 확인: **2026-11-17 / 사용자 Windows 노트북 + K151 / 시험 요약 음성 조회 PASS**.
+사용자 CLI의 `PC_SOAK_REPORT_CALLED=1`과 로봇의 PC 가상 로봇 시험 PASS·약24시간·83,157회·
+재시작/복원332회 설명을 확인했다. [요약 조회 현장 기록](validation/2026-11-17-official-mcp-soak-summary-live.md) 참고.
+보관된 과거 보고서 조회를 확인했으며 새 실물24시간 운용 결과가 아니다.
+
+앞선 공식 MCP PC 연결 현장 확인도 PASS다.
+CLI 연결·초기화·도구 목록 응답 이후 실제 도구 호출과 로봇이 읽은 진단 코드293386의
+일치를 사용자가 확인했다. [현장 확인 기록](validation/2026-11-17-official-mcp-pc-live.md) 참고.
+출고 펌웨어/공식 앱의 AI가 PC 도구를 호출하는 범위이며 PC 엔진의 직접 로봇 제어는 아니다.
+
+최신 PC MCP 시험 요약 자동 검증: **2026-11-17 / Python3.12 / Linux**.
+연결·CLI·보고서 대상 **70 PASS /1.41초**, 전체 **360 PASS /62.00초**, 실패·skip0.
+원본과 바이트가 같은 보고서, 손상·누락 시 고정 오류, 두 도구의 독립 호출 횟수,
+경로 인자 차단을 검증했다. 독립 wheel 설치에서도 실제 로컬 WebSocket/SDK를 통해
+시험 요약을 조회했고, wheel/sdist의 원본 보고서 무결성과 기존 CLI 동작도 통과했다.
+최신 [hosted CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/43961041890)는
+925443e에서 Windows/Linux × Python3.11/3.12 모두 통과했다. Linux는 각각360 PASS,
+Windows는 각각358 PASS와 기존 fork/libopus2 SKIP이며, 대상70개는 네 조합 모두 PASS다.
+가속2880회 가상24시간·독립 설치 검증도 모두 통과했다. 네 결과 파일의 수치는
+[검증 기록](validation/2026-11-17-official-mcp-soak-summary.json)에 보관한다.
+추가 요약 도구의 현장 음성 확인도 위 사용자 기록으로 PASS다.
+원래24시간 시험을 다시 실행한 결과가 아니라, 보관된 PC Fake/Mock 결과를 조회하는 기능 검증이다.
+
+초기 PC MCP 연결 자동 검증 이력: **2026-11-16 / Python3.12 / Linux**.
+새 연결·CLI 대상 **50 PASS /1.33초**, 전체 **340 PASS /61.31초**, 실패·skip0.
+실제 로컬 WebSocket과 고정 MCP SDK로 초기화·도구 목록·호출·진단 코드·취소·제한을 검증했다.
+토큰/URL/원시 오류의 로그 노출과 숨김 입력 실패 시 echo fallback도 차단했다.
+독립 검토의 SDK root 로그·정상 취소 문제를 재현해 수정했으며, 허용되지 않은
+리다이렉트와 초기화 응답 직후의 정상 도구 요청도 추가 검증했다.
+독립 wheel 설치에서 기존 Mock/MCP/음성/Opus/메모리/soak와 새 PC 도구 대화가 통과했다.
+첫 hosted 실행의 Windows3.12에서 기존 짧은 제어권 조율 테스트1개가 실패했다.
+해당 테스트의 실제 디스크 속도 가정을 제어된 시계·lease로 대체했고, 이전 잘못된 스케줄링을
+여전히 검출하는 것을 확인했다. 실제 SQLite 갱신·만료 검사는 유지하며 제품 코드는 바꾸지 않았다.
+[실행 설명서](OFFICIAL_MCP_PC.ko.md)를 참고한다. 클라우드/CI의 위 숫자는 로컬 가상 접속점
+검증이며, 사용자가 수행한 실제 연결 결과는 위 현장 기록과 구분한다. 로봇 직접 제어는 미검증이다.
+
+최신 저장/제어권 회귀 실행일: 2026-11-13 / Python 3.12 / Linux 클라우드 환경.
+해당 단계 로컬 전체 pytest: **290 PASS, 0 FAIL, 0 SKIP**, 59.81초.
+저장 지연·제어권·취소·종료 회귀 18개를 추가했다. 기본10초 제어권에서 단일12초 저장 지연
+중 실제 갱신3회와 동작 성공을 확인했고, 전체2분 실행·독립 wheel 설치도 통과했다.
+[Windows 실제 시험 실패와 새 진단 항목](SOAK.md)은
+기존 실시간10분/가상24시간 PASS와 구분한다. Windows 집 노트북 보고서는 9시간46분에
+`engine_failure`로 종료됐다. 두 번째 보고서는9시간24분에 제어권 상실이 확인됐고,
+최대 순환11.796초를 기록했다. 동기 파일 저장이 갱신을 막는 경로를 재현·수정했으며
+정확한 과거 Windows 지연 원인은 미확정이다. 후속 집 노트북 시험은 실제24시간을 통과했다.
+최신 사용자 soak 보고서 접수일: **2026-11-15 (한국 시간)**.
+[원본 JSON](validation/2026-11-15-windows-home-soak-24h-passed.json)은86400.047초,
+83157회, 엔진 재시작·복원332회, Python 추적 메모리 증가20697B, 태스크 증가/잔류0,
+클라우드 요청0, `passed=true`, `violations=[]`, `failure=null`이다.
+PC Fake/Mock의 실시간24시간 PASS이며 실물 장치·매체·유료 API 검증은 포함하지 않는다.
+보고서 자체에 실행 SHA/시작·종료 시각은 없다. 직전 사용자 로그의 업데이트는 `f659b39`이다.
+[해당 코드의 원격 CI](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions/runs/43367322867)는
+Windows/Linux × Python3.11/3.12 모두 통과했다. 상세 범위는 [SOAK](SOAK.md)를 참고한다.
+아래 2026-11-06 수치는 이전 단계 이력이다.
+후속 HTTP23개·안정성14개를 추가했다. [HTTP 검증](TRANSPORT_TEST_REPORT.md),
+[실시간10분/가상24시간 결과](SOAK.md)를 참고한다.
+선택적 영속 메모리에 36개 회귀 테스트를 추가했다. [메모리 계약](MEMORY.md) 참고.
 CI 추가 후 독립 임시 venv에 wheel을 설치해 Mock/MCP/음성/Opus 실행도 통과했다.
+메모리 CLI의 설치 entry point와 프로세스 재시작/발화 정책 smoke도 통과했다.
 [CI 검증 범위와 원격 실행 결과](CI.md)를 참고한다.
 오프라인 음성 단계에서 46개를 추가했다. native Opus 테스트도 실행했다.
 [최신 음성 테스트 결과](VOICE_TEST_REPORT.md)를 참고한다. 아래 수치는 이전 단계 이력이다.
 지속형 제어권/예산 작업에서 31개를 추가했다. 아래 117개 결과는 MCP 단계의 이력이다.
 게시 후 새 환경에서 기존 60개 테스트가 통과했고, MCP 관련 57개를 추가했다.
 최초 MVP의 60 PASS / 7.73초와 JUnit 10.16초 기록은 아래 이력에 해당한다.
-현재 범위의 최종 판정: **MOCK_MVP_PASS**.
-실제 K151/OpenAI 계정/펌웨어 검증 결과를 뜻하지 않는다.
-후속 GitHub Actions는 Windows/Linux × Python3.11/3.12 네 조합 모두 PASS다.
+자율 엔진 Mock 범위의 판정: **MOCK_MVP_PASS**.
+위 공식 MCP 확장의 현장 확인과 별도이며, 실물 자율 동작/OpenAI 계정/펌웨어 교체 검증을 뜻하지 않는다.
+이전 음성/CI 커밋의 GitHub Actions는 Windows/Linux × Python3.11/3.12 네 조합 모두 PASS다.
 Linux는 각각194 PASS, Windows는 각각192 PASS와 fork/libopus 2 SKIP이다.
+영속 메모리 브랜치의 원격 결과는 [해당 Actions 실행](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions?query=branch%3Afeat%2Fpersistent-memory)에서 구분한다.
+HTTP·안정성 후속 브랜치의 원격 결과는 [별도 Actions 실행](https://github.com/rownlvh8875-coder/stackchan-autonomy/actions?query=branch%3Afeat%2Ftransport-soak)에서 구분한다.
 
 ## 최초 MVP 검증 명령과 결과 (이력)
 
@@ -159,5 +285,27 @@ gateway fencing, 이미 보낸 명령의 취소, 물리적 정지는 보장하�
 | 실제 MCP HTTP/auth/ESP32 세션/장치 도구 | BLOCKED: 장치/gateway 없음; 메모리 내 SDK 경로만 PASS |
 | 실물 서보/센서/사진/음성/긴급 정지 | BLOCKED: 장치 없음 및 물리 테스트 승인 없음 |
 | Windows 및 Python 3.11 실행 | 후속 CI PASS: 네 조합 설치/테스트/빌드/wheel; Windows fork/libopus는 SKIP |
-| Phase 5 | 오프라인 음성/API 어댑터·변환은 Mock 검증; 실제 음성/face tracking/dashboard/24h 운영은 미검증 |
+| Phase 5 | 오프라인 음성/API 어댑터·변환은 Mock 검증, Windows PC Mock 실제24h PASS; 실제 음성/face tracking/dashboard/실물24h 운영은 미검증 |
 | 게시된 이전 snapshot 복원 | PASS: 새 환경에서 파일·의존성과 기존 60개 테스트 확인; 이번 후속 변경은 미게시 |
+
+## 2026-11-20 “조수” PC 실제 목소리 진단·등록 경로
+
+[이번 검증 상세](validation/2026-11-20-josu-human-mic-diagnostics.md): 기존 Python487PASS2SKIP, standalone271PASS7SKIP, PC진단/등록65PASS3Windows-onlySKIP, Ruff 및 독립 wheel 설치 검증 PASS. 새 Windows/Linux/ESP32 CI는 정확한 head로 후속 기록한다. 실제 사용자 발화와 K151 마이크는 미검증이고, synth재생 시험을 독립 사람 인식률로 계산하지 않았다. raw음성 저장/실제API/기기쓰기/환경게시는 수행하지 않았다.
+
+## 2026-11-20 무발화 배경 활동 경계 거부 후속 수정
+
+[이번 검증 상세](validation/2026-11-20-josu-background-activity.md): Python **487PASS2SKIP**, standalone **284PASS7SKIP**, PC 진단·등록 **78PASS3Windows-onlySKIP**, Ruff check/format315files PASS. 분리된 약한 활동을 진단하고 연속된 약한 끝음은 보존한다. quiet의 실제 오탐을 평가하고 helper의 일관성 오류를 실패시킨다. 단일 독립 검토 Important3건은 회귀 RED→GREEN으로 수정했다. 새 정확한 head의 Windows/Linux/ESP compile-only CI 결과는 [PR#3](https://github.com/rownlvh8875-coder/stackchan-autonomy/pull/3)에 기록한다. 실제 사용자 인식/마이크의 물리적 원인/K151 적용은 미검증이며 장치용 core/esp_app 변경과 기기 설치·유료 API·환경 게시는 없다.
+
+## 2026-11-20 조수 보정 거부 진단
+
+[검증 상세](validation/2026-11-20-josu-calibration-diagnostics.md): root487PASS2SKIP / standalone306PASS7SKIP / PC100PASS3Windows-onlySKIP / Ruff318files PASS. 실제 C++의 호출·비호출 분리 거부와 문턱 표현 범위 거부를 구분하고 검증한 항목 번호/거리만 CLI로 전달한다. 원본/특징/과거 실행 원인은 복구하지 못하며 이 결과가 실제 목소리 인식 성공을 뜻하지 않는다. 정확한 새 head의 nativeWindows/Linux/ESP compile-only CI는 [PR#3](https://github.com/rownlvh8875-coder/stackchan-autonomy/pull/3)에 기록한다.
+
+단일 독립 검토 뒤 중복 JSON key 거부5개 RED→GREEN 및 실패 연산/향후 확정 진단 문구를 수정했다. 최종 로컬 root487PASS2SKIP / standalone311PASS7SKIP / PC105PASS3Windows-onlySKIP / Ruff318files PASS. 검토 Minor2건과 판단/비용은 해당 검증 기록에 보존했다.
+
+## 2026-11-20 K151 기본 호출어 지원 검증
+
+[기술 기록](validation/2026-11-20-k151-builtin-wakenet-preflight.md) 및 [JSON 증거](validation/2026-11-20-k151-builtin-wakenet-preflight.json): 고정 IDF6.1/ESP-SR2.4.7/Hi StackChan의 실제 ESP32-S3 빌드·링크·모델 패킹 PASS. 임시 HOLD app334688bytes, model292607bytes, 실제pack 모델1/파일3 및 SHA 검증. 정적 DIRAM65482bytes이며 runtime heap/PSRAM/인식/독립 GPT 대화는 미검증이다. 제품 코드·기기·API는 변경/실행하지 않았다. 이 작업은 문서/증거 변경이며 기존 code base330946a의 CI9/9와 새 문서 head 검증을 구분한다.
+
+## 2026-11-20 기본 호출어 → 공통 음성 대화 연결
+
+[검증 기록](validation/2026-11-20-native-wake-voice-bridge.md): 검토 수정 후 신규 focused70PASS, root487PASS2SKIP / 선택 의존성을 포함한 standalone381PASS7Windows-onlySKIP / PC선택 NumPy105PASS3SKIP. 실제 pinned IDF6.1/ESP-SR2.4.7 ESP32-S3 compile/link PASS, HOLDapp325792bytes/staticDIRAM59030bytes. Stream DSP·bounded chunk·local hit epoch admission·질문/Mock STT/GPT/TTS·cooldown을 검증하며 기존 개인 SWK1 경로를 보존한다. app_main은 marker만 추가했고 실제 모델/기기/API/설치를 실행하지 않았다. 실제 추론/동적 자원/복구/독립 대화는 미검증이다. 이전1412660 Windows3.12 soak의 check_timeout 및 재실행 renew_timeout 실패를 보존하며 새 head CI와 구분한다.

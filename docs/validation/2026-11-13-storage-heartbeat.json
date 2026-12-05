@@ -1,0 +1,53 @@
+{
+  "recorded_on": "2026-11-13",
+  "source_base_commit": "7d0a156f30033b201a4adc8491554a6e7c18079b",
+  "source_blobs": {
+    "async_storage.py": "58adf8f90928064b833492074535ce4471bea3b3",
+    "action.py": "0e48b3c80e9c298855b218f059105b43c9c8315f",
+    "control.py": "da41f0c9afe9fd54a4328c8fc055f3df4341f74c",
+    "engine.py": "cbb62a04b4b1d5cf7c119ee4a7039d0e16f72142",
+    "models.py": "a22c6632df9e188806254a162111959b939ae9cd",
+    "soak.py": "cfe812085e659bbe3e2dd07b0cab967bcaaf50fa"
+  },
+  "default_ttl_slow_memory": {
+    "lease_ttl_s": 10,
+    "injected_memory_delay_s": 12,
+    "elapsed_s": 12.019489109996357,
+    "successful_renewals": 3,
+    "result_code": "executed",
+    "lease_lost": false,
+    "cloud_requests": 0,
+    "remaining_tasks": 0
+  },
+  "paced_120s": {
+    "passed": true,
+    "cycles": 1026,
+    "measured_cycles": 926,
+    "wall_elapsed_s": 120.0306989709934,
+    "virtual_elapsed_s": null,
+    "requested_duration_s": 120.0,
+    "python_traced_growth_bytes": 17026,
+    "python_traced_peak_bytes": 1166009,
+    "max_live_tasks": 2,
+    "task_growth": 0,
+    "remaining_tasks": 0,
+    "history_peak": 100,
+    "transition_peak": 100,
+    "robot_history_peak": 64,
+    "restarts": 4,
+    "restoration_checks": 4,
+    "cloud_requests": 0,
+    "results": {
+      "executed": 258,
+      "idle": 206,
+      "unchanged": 103,
+      "speech_cooldown": 459
+    },
+    "violations": [],
+    "failure": null,
+    "max_cycle_duration_s": 0.06408329099940602,
+    "max_cycle_gap_s": 0.14437808199727442,
+    "max_wall_clock_drift_s": 0.00011199090658919886
+  },
+  "scope": "Offline controlled validation after hosted deadline refinement. Exact Windows OS/storage trigger unproven; no user real24h PASS."
+}
