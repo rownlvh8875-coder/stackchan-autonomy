@@ -616,3 +616,55 @@ def test_reboot_trial_records_stop_trigger_and_optional_screen(key, reconnect, r
     )
     assert receipt == [{"phase": "before_reboot", "reason": reason, "observed_screen": screen}]
     assert operator.prompt("다시 연결")[2] <= reconnect
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [(OSError, "pc_observation_error"), (KeyboardInterrupt, "operator_interrupt")],
+)
+def test_reboot_trial_records_early_pc_interruption_before_recovery(fault, reason):
+    operator = SimulatedOperator(reconnect_at=30)
+    receipt = []
+
+    def read_key():
+        if operator.seconds >= 28:
+            raise fault("synthetic private detail")
+        return None
+
+    assert not operator_tool.exercise_reboot_trial(
+        operator.pair,
+        operator.present,
+        read_key,
+        operator.say,
+        lambda: operator.seconds,
+        operator.advance,
+        on_incomplete=receipt.append,
+    )
+    assert receipt == [{"phase": "before_reboot", "reason": reason, "observed_screen": None}]
+    assert operator.prompt("다시 연결")[2] - operator.prompt("TRIAL: ONE PAID TURN")[2] == 27
+    assert operator.seconds >= operator.reconnect_at
+
+
+def test_reboot_trial_records_a_single_early_usb_detection():
+    operator = SimulatedOperator(reconnect_at=30)
+    receipt = []
+    early_detection = iter((True, False))
+
+    def present():
+        if operator.seconds == 28:
+            return next(early_detection, False)
+        return operator.present()
+
+    assert not operator_tool.exercise_reboot_trial(
+        operator.pair,
+        present,
+        lambda: None,
+        operator.say,
+        lambda: operator.seconds,
+        operator.advance,
+        on_incomplete=receipt.append,
+    )
+    assert receipt == [
+        {"phase": "before_reboot", "reason": "usb_reconnected", "observed_screen": None}
+    ]
+    assert operator.prompt("다시 연결")[2] - operator.prompt("TRIAL: ONE PAID TURN")[2] == 27
