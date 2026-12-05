@@ -100,8 +100,10 @@ def _encode_credentials(
         if speech_model not in SPEECH_MODELS:
             raise ValueError("unsupported speech model")
         header = (
-            MODEL_PAYLOAD_MAGIC + bytes([MODEL_PAYLOAD_VERSION])
-            + lengths + bytes([SPEECH_MODELS[speech_model]])
+            MODEL_PAYLOAD_MAGIC
+            + bytes([MODEL_PAYLOAD_VERSION])
+            + lengths
+            + bytes([SPEECH_MODELS[speech_model]])
         )
     return header + ssid + pass_bytes + key_bytes
 
@@ -214,7 +216,9 @@ class OfflineDeviceEmulator:
         except InvalidTag as exc:
             raise ValueError("AEAD authentication failed") from exc
         speech_model = None
-        if len(plaintext) >= 9 and plaintext[:5] == MODEL_PAYLOAD_MAGIC + bytes([MODEL_PAYLOAD_VERSION]):
+        if len(plaintext) >= 9 and plaintext[:5] == MODEL_PAYLOAD_MAGIC + bytes(
+            [MODEL_PAYLOAD_VERSION]
+        ):
             speech_model = next(
                 (name for name, code in SPEECH_MODELS.items() if code == plaintext[8]), None
             )

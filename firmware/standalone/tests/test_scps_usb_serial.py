@@ -24,6 +24,7 @@ from scps_usb_wire import Frame, Op, ScpsWireError, decode, encode, read_one, wr
 
 MODEL = "gpt-realtime-2.1-mini"
 
+
 class FakePort:
     """Emulates serial byte fragments and two local physical decisions."""
 

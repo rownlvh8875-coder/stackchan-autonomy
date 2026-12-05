@@ -45,8 +45,14 @@ def test_explicit_speech_model_survives_encrypted_setup():
 def test_non_allowlisted_speech_model_rejected_before_sealing():
     _, pc, code = _make_pair()
     with pytest.raises(ValueError, match="speech model"):
-        pc.seal(b"HomeNetwork", FAKE_PASS, FAKE_KEY, code, True,
-                speech_model="gpt-realtime-2.1-mini&ignored=1")
+        pc.seal(
+            b"HomeNetwork",
+            FAKE_PASS,
+            FAKE_KEY,
+            code,
+            True,
+            speech_model="gpt-realtime-2.1-mini&ignored=1",
+        )
 
 
 def test_wrong_sas_and_no_trusted_display_refuse():

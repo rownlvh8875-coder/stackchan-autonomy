@@ -79,8 +79,9 @@ def run_pairing(
             except getpass.GetPassWarning:
                 raise ScpsWireError("secure console input unavailable") from None
         # The device requires its own on-screen comparison and final head hold.
-        sealed = pc.seal(ssid, password, api_key, observed, reviewed_locally=True,
-                         speech_model=speech_model)
+        sealed = pc.seal(
+            ssid, password, api_key, observed, reviewed_locally=True, speech_model=speech_model
+        )
         write_one(port, Frame(Op.SEALED, sealed))
         on_phase("pending_touch")
         expect(port, Op.PENDING_TOUCH, 20)
@@ -105,8 +106,11 @@ def main(argv: list[str] | None = None) -> int:
         description="K151 SCPS encrypted USB setup (requires approved device UI)"
     )
     parser.add_argument("--port", required=True, help="Exact COM/tty port; never auto-discovered")
-    parser.add_argument("--speech-model", choices=SPEECH_MODELS,
-                        help="Choose the speech model locally for this setup")
+    parser.add_argument(
+        "--speech-model",
+        choices=SPEECH_MODELS,
+        help="Choose the speech model locally for this setup",
+    )
     parser.add_argument(
         "--interactive",
         action="store_true",
