@@ -37,9 +37,10 @@ STT·GPT·TTS, 답변 재생, 호출 대기 복귀를 수행하는 것이다.
 최근 보정 결과는 `calibration_not_separable`였고 운영 경로에
 채택되지 않았다. [내장 호출어 검증](K151_BUILTIN_WAKE.ko.md)
 
-현재 작업 브랜치는 `feat/wakeword-josu`다. PR #3의 대상은
-`feat/standalone-gpt-chat-reconstruction`이며, 브랜치의 변경은
-아직 `main`에 합쳐지지 않았다.
-[PR #3](https://github.com/rownlvh8875-coder/stackchan-autonomy/pull/3)
+현재 작업 브랜치는 `feat/wakeword-josu`다. PR #3은 `main`을
+대상으로 검토 중이다. 기존 standalone 펌웨어 변경이 포함되어
+PR #2의 검토는 PR #3으로 이어진다.
+[PR #3](https://github.com/rownlvh8875-coder/stackchan-autonomy/pull/3) ·
+[이전 PR #2](https://github.com/rownlvh8875-coder/stackchan-autonomy/pull/2)
 
 [검증·의사결정 이력](NEXT_STEPS.md) · [작업 로그](WORK_LOG.md)
