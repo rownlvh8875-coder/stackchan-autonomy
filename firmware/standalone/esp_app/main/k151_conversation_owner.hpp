@@ -50,6 +50,7 @@ class K151ConversationOwner final {
   ~K151ConversationOwner() = default;
   bool on_owner_task() const;
   Progress finish(Phase phase, NativeVoiceStep result = NativeVoiceStep::stopped);
+  Progress show_trial_result(NativeVoiceStep result);
   Progress finish_trial_result(NativeVoiceStep result);
 
   K151OwnerSession setup_;

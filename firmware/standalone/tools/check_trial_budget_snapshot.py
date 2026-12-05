@@ -1,4 +1,4 @@
-"""Prepare only the sc_gpt/budget baseline from a local pretrial NVS snapshot."""
+"""Inspect the allowlisted trial budget records in an in-memory NVS snapshot."""
 
 import argparse
 import hashlib
@@ -53,12 +53,12 @@ def _written_entries(snapshot: bytes, partition: Any) -> list:
     return entries
 
 
-def _chunk_payload(chunk: Any) -> bytes:
+def _chunk_payload(chunk: Any, limit: int) -> bytes:
     size = chunk.data["size"]
     crc = chunk.metadata["crc"]
     payload = b"".join(child.raw for child in chunk.children)[:size]
     if (
-        not 0 < size <= 818
+        not 0 < size <= limit
         or len(payload) != size
         or crc["data_original"] != crc["data_computed"]
         or crc32(payload, 0xFFFFFFFF) != crc["data_original"]
@@ -67,9 +67,9 @@ def _chunk_payload(chunk: Any) -> bytes:
     return payload
 
 
-def _budget_blob(items: list) -> bytes:
+def _budget_blob(items: list, limit: int = 818) -> bytes:
     if len(items) == 1 and items[0].metadata["type"] == "blob":
-        return _chunk_payload(items[0])
+        return _chunk_payload(items[0], limit)
     by_type = {kind: [] for kind in ("blob_index", "blob_data")}
     for item in items:
         kind = item.metadata["type"]
@@ -84,7 +84,9 @@ def _budget_blob(items: list) -> bytes:
     expected = list(range(start, start + index["chunk_count"]))
     if start not in (0, 128) or [c.metadata["chunk_index"] for c in chunks] != expected:
         raise ValueError("missing, duplicate or unexpected budget chunk")
-    payload = b"".join(_chunk_payload(chunk) for chunk in chunks)
+    if not 0 < index["size"] <= limit:
+        raise ValueError("budget blob size out of bounds")
+    payload = b"".join(_chunk_payload(chunk, limit) for chunk in chunks)
     if len(payload) != index["size"]:
         raise ValueError("budget blob size mismatch")
     return payload
@@ -107,15 +109,10 @@ def _ledger_sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def inspect_snapshot(
-    snapshot: bytes,
-    parse: Callable[[str, bytearray], Any],
-    *,
-    require_fresh_reboot_trial: bool = False,
-) -> dict:
+def _namespace_entries(snapshot: bytes, parse: Callable[[str, bytearray], Any]) -> tuple:
     if len(snapshot) != NVS_BYTES:
-        raise ValueError("pretrial NVS snapshot size rejected")
-    entries = _written_entries(snapshot, parse("pretrial", bytearray(snapshot)))
+        raise ValueError("NVS snapshot size rejected")
+    entries = _written_entries(snapshot, parse("trial", bytearray(snapshot)))
     namespaces = {}
     names = set()
     for item in entries:
@@ -131,6 +128,16 @@ def inspect_snapshot(
             raise ValueError("unresolved NVS namespace")
         names.add(item.key)
         namespaces[namespace] = item.key
+    return entries, namespaces
+
+
+def inspect_snapshot(
+    snapshot: bytes,
+    parse: Callable[[str, bytearray], Any],
+    *,
+    require_fresh_reboot_trial: bool = False,
+) -> dict:
+    entries, namespaces = _namespace_entries(snapshot, parse)
     if require_fresh_reboot_trial and any(
         (namespaces.get(item.metadata["namespace"]), item.key)
         in (("sc_gpt", "trial_ckpt"), ("sc_owner", "owner_cfg_v2"))
@@ -150,6 +157,55 @@ def inspect_snapshot(
         "current_device_verified": False,
         "provisioning_authorized": False,
     }
+
+
+def inspect_trial_evidence(
+    snapshot: bytes, parse: Callable[[str, bytearray], Any], reviewed_app: bytes
+) -> dict:
+    entries, namespaces = _namespace_entries(snapshot, parse)
+    fields = {"budget": [], "trial_ckpt": []}
+    for item in entries:
+        if namespaces.get(item.metadata["namespace"]) == "sc_gpt" and item.key in fields:
+            fields[item.key].append(item)
+    if not fields["budget"]:
+        if fields["trial_ckpt"]:
+            raise ValueError("trial checkpoint without a budget")
+        return {"budget_phase": "missing", "reserved_turns": None, "checkpoint": "missing"}
+
+    # Match PersistentGuard's BTR1 wrapper and the already-bound trial image.
+    wire = _budget_blob(fields["budget"], limit=860)
+    if not wire.startswith(b"BTR1"):
+        _ledger_sha256(wire)
+        if fields["trial_ckpt"]:
+            raise ValueError("trial checkpoint without a trial budget")
+        return {"budget_phase": "plain_budget", "reserved_turns": None, "checkpoint": "missing"}
+    if len(wire) < 60 or crc32(wire[:-4]) != int.from_bytes(wire[-4:], "little"):
+        raise ValueError("invalid reboot trial budget")
+    phase, used = wire[4:6]
+    trial_id = wire[6:38]
+    if not any(trial_id) or trial_id not in reviewed_app:
+        raise ValueError("trial budget does not match the reviewed image")
+    allowed = {
+        1: ("before_reboot", (0, 1)),
+        2: ("reboot_ready", (1,)),
+        3: ("after_reboot", (1, 2, 3)),
+    }
+    if phase not in allowed or used not in allowed[phase][1]:
+        raise ValueError("invalid trial budget phase or reservation count")
+    budget = wire[38:-4]
+    _ledger_sha256(budget)
+    checkpoint = "missing"
+    if fields["trial_ckpt"]:
+        checkpoint_wire = _budget_blob(fields["trial_ckpt"], limit=850)
+        if checkpoint_wire[:32] != trial_id:
+            raise ValueError("trial checkpoint identity differs")
+        _ledger_sha256(checkpoint_wire[32:])
+        checkpoint = "matches_budget" if checkpoint_wire[32:] == budget else "previous_budget"
+    return {"budget_phase": allowed[phase][0], "reserved_turns": used, "checkpoint": checkpoint}
+
+
+def inspect_pinned_trial_evidence(snapshot: bytes, idf_dir: Path, reviewed_app: bytes) -> dict:
+    return inspect_trial_evidence(snapshot, _pinned_parser(idf_dir), reviewed_app)
 
 
 def _pinned_parser(idf_dir: Path) -> Callable[[str, bytearray], Any]:

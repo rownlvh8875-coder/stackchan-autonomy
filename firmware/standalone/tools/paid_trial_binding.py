@@ -310,6 +310,7 @@ def run_bound_paid_trial(
                 step_for_review,
                 trial_boot_possible=TrialStep.RECORD_TRIAL_BOOT_INTENT in phases,
                 factory_boot_possible=TrialStep.RECORD_FACTORY_BOOT_INTENT in phases,
+                reboot_trial=reboot_trial,
             )
         if pc_preflight is not None:
             try:

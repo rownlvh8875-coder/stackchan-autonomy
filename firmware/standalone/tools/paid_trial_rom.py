@@ -6,11 +6,15 @@ check and the bounded owner-led conversation after the USB port is closed.
 
 import hashlib
 import io
+import json
 import re
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout, suppress
+from pathlib import Path
 
+from check_trial_budget_snapshot import inspect_pinned_trial_evidence
 from esp_app_image import (
+    NVS_BYTES,
     NVS_OFFSET,
     OTADATA_BYTES,
     OTADATA_OFFSET,
@@ -38,8 +42,9 @@ def _load_esptool():
 
 
 class _RomPaidTrial:
-    def __init__(self, port, port_available, exercise_trial):
+    def __init__(self, port, port_available, exercise_trial, review_dir):
         self.port = port
+        self.review_dir = review_dir
         self.port_available = port_available
         self.exercise_trial = exercise_trial
         self.esptool = None
@@ -110,6 +115,29 @@ class _RomPaidTrial:
             force=False,
         )
 
+    def _observe_trial_before_restore(self, files):
+        receipt = self.review_dir / "trial-device-evidence.json"
+        if receipt.exists():
+            return
+        try:
+            snapshot = self.cmds.read_flash(self.chip, NVS_OFFSET, NVS_BYTES, no_progress=True)
+            if not isinstance(snapshot, bytes) or len(snapshot) != NVS_BYTES:
+                raise ValueError("unexpected trial NVS read length")
+            if snapshot == files.nvs:
+                # A resumed recovery may already have restored NVS.
+                record = {"status": "matches_pretrial"}
+            else:
+                idf = Path(__file__).resolve().parents[3] / ".local/idf61"
+                record = {
+                    "status": "observed",
+                    **inspect_pinned_trial_evidence(snapshot, idf, files.app),
+                }
+        except (Exception, KeyboardInterrupt, SystemExit):
+            record = {"status": "unavailable"}
+        with receipt.open("x", encoding="utf-8") as output:
+            json.dump(record, output)
+            output.write("\n")
+
     def _reset_and_release(self):
         try:
             self.cmds.reset_chip(self.chip, "hard-reset")
@@ -149,6 +177,8 @@ class _RomPaidTrial:
                     self._reset_and_release()
                 case TrialStep.REBIND_FOR_RESTORE:
                     self._open_bound(files)
+                case TrialStep.OBSERVE_TRIAL_BEFORE_RESTORE:
+                    self._observe_trial_before_restore(files)
                 case TrialStep.WRITE_ORIGINAL_OTA1:
                     self._write(SLOT_OFFSET, files.ota1)
                 case TrialStep.VERIFY_ORIGINAL_OTA1:
@@ -180,7 +210,7 @@ def run_rom_paid_trial(
     reboot_trial: bool = False,
     pc_preflight: Callable[[], PcPreflightFailure | None] | None = None,
 ) -> TrialResult:
-    adapter = _RomPaidTrial(port, port_available, exercise_trial)
+    adapter = _RomPaidTrial(port, port_available, exercise_trial, paths.review_dir)
     try:
         return run_bound_paid_trial(
             paths,

@@ -58,6 +58,7 @@ class K151VoiceBootstrap final {
   bool save_checkpoint(std::span<const uint8_t> budget);
   std::vector<uint8_t> checkpoint_record(std::span<const uint8_t> budget) const;
   bool save_reboot_checkpoint_and_present();
+  void stop_after_failure();
 
   K151LocalOwnerSetup& setup_;
   K151LcdPanel& panel_;

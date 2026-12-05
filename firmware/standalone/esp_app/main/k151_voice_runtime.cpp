@@ -79,7 +79,9 @@ bool K151VoiceRuntime::live_ready() const {
 }
 
 bool K151VoiceRuntime::publish_status(K151VoiceStatus status) const {
-  return authorized() && (!show_status_ || show_status_(status)) && authorized();
+  if (!authorized() || (show_status_ && !show_status_(status)) || !authorized()) return false;
+  last_status_ = status;
+  return true;
 }
 
 bool K151VoiceRuntime::start(VoiceModelConfig models, std::span<const uint8_t> model_pack) {
@@ -113,8 +115,13 @@ NativeVoiceStep K151VoiceRuntime::poll() {
   if (phase_ == Phase::cold || phase_ == Phase::stopped) return NativeVoiceStep::stopped;
   if (authorized() && network_.poll(stop_) && authorized()) {
     if (phase_ == Phase::waiting_network) {
-      if (!network_.live_network_ready()) return NativeVoiceStep::waiting_network;
-      if (!start_voice()) {
+      if (!network_.live_network_ready()) {
+        if (network_.phase() != ConnectivityPhase::waiting_time ||
+            publish_status(K151VoiceStatus::synchronizing_time)) return NativeVoiceStep::waiting_network;
+        stop();
+        return NativeVoiceStep::stopped;
+      }
+      if (!publish_status(K151VoiceStatus::starting_audio) || !start_voice()) {
         stop();
         return NativeVoiceStep::stopped;
       }
@@ -132,9 +139,16 @@ NativeVoiceStep K151VoiceRuntime::poll() {
       bool shown = false;
       switch (step) {
         case NativeVoiceStep::listening: shown = publish_status(K151VoiceStatus::listening); break;
-        case NativeVoiceStep::questioning: shown = publish_status(K151VoiceStatus::question); break;
-        case NativeVoiceStep::answered:
-        case NativeVoiceStep::cooldown: shown = publish_status(K151VoiceStatus::returning); break;
+        case NativeVoiceStep::questioning:
+          shown = publish_status(session_.state() == State::record ? K151VoiceStatus::recording
+                                                                  : K151VoiceStatus::question);
+          break;
+        case NativeVoiceStep::answered: shown = publish_status(K151VoiceStatus::returning); break;
+        case NativeVoiceStep::cooldown:
+          shown = publish_status(
+              last_status_ == K151VoiceStatus::question || last_status_ == K151VoiceStatus::no_question
+                  ? K151VoiceStatus::no_question : K151VoiceStatus::returning);
+          break;
         case NativeVoiceStep::trial_standby: return step;
         default: break;
       }

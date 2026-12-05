@@ -114,7 +114,7 @@ bool K151VoiceBootstrap::start(VoiceModelConfig models, std::span<const uint8_t>
              first_trial_budget_(previous);
     };
   }
-  const auto getting_ready = after_reboot ? K151VoiceStatus::checking_budget
+  const auto getting_ready = reboot_trial_ ? K151VoiceStatus::checking_budget
                                           : K151VoiceStatus::connecting;
   if ((view_ && !view_->present_voice_status(getting_ready)) ||
       !confirmed_setup() || !authorized() || !storage_.init_without_erase() || !authorized() ||
@@ -122,23 +122,25 @@ bool K151VoiceBootstrap::start(VoiceModelConfig models, std::span<const uint8_t>
       !ledger_.restore_budget_for_setup(allow_first_budget, baseline) || !authorized() ||
       (after_reboot && !view_->present_voice_status(K151VoiceStatus::budget_verified)) ||
       !K151CodecPort::is_registered_board_bus(board_bus_) || !confirmed_setup()) {
-    stop();
+    stop_after_failure();
     return false;
   }
   // Publish the saved setup only after the paid review and durable budget.
   // A reboot after the save always expects an existing budget.
   if (save_after_setup_ && (!setup_.save_first(*save_after_setup_, authorized()) || !authorized() ||
                             !K151CodecPort::is_registered_board_bus(board_bus_))) {
-    stop();
+    stop_after_failure();
     return false;
   }
-  if (!setup_.start_wifi_once(network_)) {
-    stop();
+  if ((reboot_trial_ && !view_->present_voice_status(K151VoiceStatus::connecting)) ||
+      !setup_.start_wifi_once(network_)) {
+    stop_after_failure();
     return false;
   }
   if (authorized() && voice_.start(std::move(models), pack)) return true;
-  (void)network_.shutdown(); // Voice has not adopted the Wi-Fi port.
-  stop();
+  // Voice has not adopted the Wi-Fi port. Keep a status frame only after cleanup.
+  if (network_.shutdown()) stop_after_failure();
+  else stop();
   return false;
 }
 
@@ -169,12 +171,19 @@ NativeVoiceStep K151VoiceBootstrap::poll() {
       return completed && board_release_verified() ? result : NativeVoiceStep::stopped;
     }
     if (result != NativeVoiceStep::stopped) return result;
-    // Only an internal trial failure can keep the last rendered frame. A
-    // physical STOP or revoked consent takes the immediate shutdown path.
-    show_failed_trial_ = one_paid_turn_ && view_ && authorized();
+    stop_after_failure();
+    return NativeVoiceStep::stopped;
   }
   stop();
   return NativeVoiceStep::stopped;
+}
+
+void K151VoiceBootstrap::stop_after_failure() {
+  // Preserve this privacy-only frame only after voice releases audio/network.
+  // Physical STOP and revoked consent still take the immediate shutdown path.
+  show_failed_trial_ = (one_paid_turn_ || reboot_trial_) && view_ && authorized() &&
+      voice_.board_release_verified() && view_->present_voice_failure();
+  stop();
 }
 
 void K151VoiceBootstrap::stop() {

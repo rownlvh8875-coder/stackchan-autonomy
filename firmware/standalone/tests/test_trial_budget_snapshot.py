@@ -10,6 +10,7 @@ from zlib import crc32
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import check_trial_budget_snapshot as snapshot_tool  # noqa: E402
 from check_trial_budget_snapshot import inspect_snapshot  # noqa: E402
 
 SNAPSHOT = b"\xff" * 0x4000
@@ -154,3 +155,38 @@ def test_combined_review_refuses_preexisting_trial_state(namespace, key):
     assert inspect(rows)["trial_budget_must_be_missing"] is False
     with pytest.raises(ValueError, match="preexisting trial state"):
         inspect(rows, require_fresh_reboot_trial=True)
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_post_trial_receipt_reports_bound_reservations_without_identifiers(corrupt):
+    trial_id = b"synthetic-trial-identifier-value"
+    assert len(trial_id) == 32
+    wire = b"BTR1" + bytes((1, 1)) + trial_id + ledger()
+    wire += struct.pack("<I", crc32(wire) ^ int(corrupt))
+    rows = fixture(wire)
+    rows.append(entry(8, "uint8_t", "synthetic_private_setting", {"value": 19}))
+    page = SimpleNamespace(
+        header={
+            "status": "Active",
+            "version": 2,
+            "page_index": 0,
+            "crc": {"original": 1, "computed": 1},
+        },
+        entries=rows,
+        start_address=0,
+    )
+
+    def parse(*_):
+        return SimpleNamespace(pages=[page])
+
+    if corrupt:
+        with pytest.raises(ValueError):
+            snapshot_tool.inspect_trial_evidence(SNAPSHOT, parse, b"firmware" + trial_id)
+    else:
+        assert snapshot_tool.inspect_trial_evidence(SNAPSHOT, parse, b"firmware" + trial_id) == {
+            "budget_phase": "before_reboot",
+            "reserved_turns": 1,
+            "checkpoint": "missing",
+        }
+        with pytest.raises(ValueError):
+            snapshot_tool.inspect_trial_evidence(SNAPSHOT, parse, b"different reviewed firmware")

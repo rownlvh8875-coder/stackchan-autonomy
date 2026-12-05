@@ -590,3 +590,29 @@ def test_combined_exercise_requires_each_observation_and_returns_to_usb(failed_s
         final_prompt = operator.prompt("Standby verified. Trial ended.")[1]
         assert "답변을 끝까지 듣고" in final_prompt
         assert "터치" not in final_prompt
+
+
+@pytest.mark.parametrize(
+    ("key", "reconnect", "reason", "screen"),
+    [
+        ("q", 6, "operator_stopped", "question"),
+        ("n", 6, "operator_stopped", None),
+        (None, 6, "usb_reconnected", None),
+        (None, 124, "deadline", None),
+    ],
+)
+def test_reboot_trial_records_stop_trigger_and_optional_screen(key, reconnect, reason, screen):
+    operator = SimulatedOperator(reconnect_at=reconnect)
+    receipt = []
+    keys = {2: key} if key else {}
+    assert not operator_tool.exercise_reboot_trial(
+        operator.pair,
+        operator.present,
+        lambda: keys.pop(operator.seconds, None),
+        operator.say,
+        lambda: operator.seconds,
+        operator.advance,
+        on_incomplete=receipt.append,
+    )
+    assert receipt == [{"phase": "before_reboot", "reason": reason, "observed_screen": screen}]
+    assert operator.prompt("다시 연결")[2] <= reconnect

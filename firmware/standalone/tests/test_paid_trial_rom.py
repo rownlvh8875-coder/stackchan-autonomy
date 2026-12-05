@@ -10,9 +10,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import paid_trial_rom as rom  # noqa: E402
 from paid_trial_sequence import TrialStep  # noqa: E402
+from test_paid_trial_binding import reboot_review as reboot_review_fixture  # noqa: E402
 from test_paid_trial_binding import review as review_fixture  # noqa: E402
 
 review = review_fixture
+reboot_review = reboot_review_fixture
 
 
 class Chip:
@@ -262,3 +264,48 @@ def test_missing_record_never_loads_esptool_or_checks_port(review, monkeypatch):
 
     monkeypatch.setattr(rom, "_load_esptool", never)
     assert rom.run_rom_paid_trial(paths, "mock-port", never, never).approval_rejected
+
+
+@pytest.mark.parametrize("capture_fails", [False, True])
+def test_reboot_rollback_reads_trial_nvs_first_and_keeps_only_receipt(
+    reboot_review, monkeypatch, capture_fails
+):
+    paths, _, _ = reboot_review
+    tool = Tool(paths)
+    raw = b"synthetic private bytes".ljust(16384, b"!")
+
+    def read(chip, address, size, **kwargs):
+        if address != 0x9000:
+            return Tool.read_flash(tool, chip, address, size, **kwargs)
+        assert chip.index == 2 and size == len(raw) and kwargs == {"no_progress": True}
+        assert ("write", 2, 0x510000) not in tool.events
+        tool.events.append(("read", 2, address))
+        return raw
+
+    def extract(snapshot, _idf, app):
+        assert snapshot == raw and app == paths.app.read_bytes()
+        if capture_fails:
+            raise ValueError(snapshot)
+        return {"budget_phase": "before_reboot", "reserved_turns": 1, "checkpoint": "missing"}
+
+    monkeypatch.setattr(tool, "read_flash", read)
+    monkeypatch.setattr(rom, "_load_esptool", lambda: (tool.detect, Chip, tool))
+    monkeypatch.setattr(rom, "inspect_pinned_trial_evidence", extract)
+    result = rom.run_rom_paid_trial(
+        paths, "mock-port", lambda _: True, lambda _: False, reboot_trial=True
+    )
+    assert result.trial_failure is TrialStep.BOOT_AND_RUN_REBOOT_TRIAL
+    assert result.factory_boot_requested
+    receipt = (paths.review_dir / "trial-device-evidence.json").read_text(encoding="utf-8")
+    assert json.loads(receipt) == (
+        {"status": "unavailable"}
+        if capture_fails
+        else {
+            "status": "observed",
+            "budget_phase": "before_reboot",
+            "reserved_turns": 1,
+            "checkpoint": "missing",
+        }
+    )
+    assert "synthetic private bytes" not in receipt
+    assert tool.flash[0x9000] == paths.nvs.read_bytes()

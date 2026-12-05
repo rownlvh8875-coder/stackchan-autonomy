@@ -154,27 +154,50 @@ def exercise_reboot_trial(
     sleep: Callable[[float], None],
     *,
     restore_present: Callable[[], bool] | None = None,
+    on_incomplete: Callable[[dict[str, str | None]], None] | None = None,
 ) -> bool:
-    def confirm(message: str, seconds: int, key_to_confirm: str) -> bool:
+    screens = {
+        "v": "voice_review",
+        "w": "wifi",
+        "h": "wake",
+        "q": "question",
+        "a": "api",
+        "p": "playback",
+    }
+
+    def incomplete(phase: str, reason: str, screen: str | None = None) -> bool:
+        if on_incomplete is not None:
+            on_incomplete({"phase": phase, "reason": reason, "observed_screen": screen})
+        return False
+
+    def confirm(phase: str, message: str, seconds: int, key_to_confirm: str) -> bool:
         deadline = now() + seconds
         # Discard buffered input and use a distinct key for each observation.
         while now() < deadline and not present():
             if read_key() is None:
                 break
         else:
-            return False
+            return incomplete(phase, "usb_reconnected" if present() else "deadline")
         say(f"{message} 확인했으면 {key_to_confirm}, 실패하면 N을 누르세요.")
+        if on_incomplete is not None:
+            say(
+                "실패한 화면을 기록하려면 V 동의, W 연결, H 호출어, Q 질문, A API, P 재생 중 하나를 누르세요."
+            )
         while now() < deadline and not present():
             key = read_key()
             if key == key_to_confirm:
-                return not present()
+                return not present() or incomplete(phase, "usb_reconnected")
             if key in ("n", "N", "\x1b"):
-                return False
+                return incomplete(phase, "operator_stopped")
+            observed = screens.get(key.lower()) if key else None
+            if on_incomplete is not None and observed is not None:
+                return incomplete(phase, "operator_stopped", observed)
             sleep(0.25)
-        return False
+        return incomplete(phase, "usb_reconnected" if present() else "deadline")
 
     def observe_reboot():
         if not confirm(
+            "before_reboot",
             "TRIAL: ONE PAID TURN에서 앞면을 1초 눌렀다 떼세요. "
             "화면 안내에 맞춰 Hi StackChan과 짧은 질문을 한 번씩 말하세요. "
             "답변을 들은 뒤 Reboot ready. Power off and on. 표시를 확인하세요.",
@@ -188,10 +211,13 @@ def exercise_reboot_trial(
             "기존 분당 제한에 맞춰 60초 뒤 잠금 해제를 안내합니다. 중단하려면 N을 누르세요."
         )
         while now() < next_allowed:
-            if present() or read_key() in ("n", "N", "\x1b"):
-                return False
+            if present():
+                return incomplete("reboot_wait", "usb_reconnected")
+            if read_key() in ("n", "N", "\x1b"):
+                return incomplete("reboot_wait", "operator_stopped")
             sleep(0.25)
         if not confirm(
+            "resume_budget",
             "Enter your unlock code가 보이면 로봇 화면에서 저장한 코드를 입력하세요. "
             "TRIAL: TWO PAID TURNS가 나오면 앞면을 1초 눌렀다 떼고 "
             "Previous budget verified(이전 예산 확인)와 "
@@ -201,6 +227,7 @@ def exercise_reboot_trial(
         ):
             return False
         if not confirm(
+            "after_reboot_first",
             "재부팅 뒤 첫 Hi StackChan과 질문을 한 번씩 말하세요. "
             "답변을 끝까지 듣고 Say Hi StackChan 대기로 돌아오는지 확인하세요.",
             120,
@@ -208,6 +235,7 @@ def exercise_reboot_trial(
         ):
             return False
         return confirm(
+            "after_reboot_second",
             "다시 Hi StackChan과 질문을 한 번씩 말하세요. "
             "답변을 끝까지 듣고 Standby verified. Trial ended. 표시를 확인하세요.",
             120,
@@ -303,6 +331,16 @@ def run_operator_paid_trial(
 
         return msvcrt.getwch() if msvcrt.kbhit() else None
 
+    def record_incomplete(record: dict[str, str | None]) -> None:
+        try:
+            with (paths.review_dir / "trial-screen-observation.json").open(
+                "x", encoding="utf-8"
+            ) as output:
+                json.dump(record, output)
+                output.write("\n")
+        except OSError:
+            pass  # Recording a screen must not delay the approved restoration.
+
     exercise = exercise_reboot_trial if reboot_trial else exercise_one_turn
     return run_rom_paid_trial(
         paths,
@@ -318,6 +356,7 @@ def run_operator_paid_trial(
             time.monotonic,
             time.sleep,
             restore_present=lambda: present(port),
+            **({"on_incomplete": record_incomplete} if reboot_trial else {}),
         ),
         recover_only=recover_only,
         reboot_trial=reboot_trial,

@@ -37,6 +37,7 @@ class K151SetupLvgl final {
   bool attached() const;
   // Pinned LVGL owner only, following voice approval and STOP input handoff.
   bool present_voice_status(K151VoiceStatus status);
+  bool present_voice_failure();
 
  private:
   friend class K151ScpsUsbPort;

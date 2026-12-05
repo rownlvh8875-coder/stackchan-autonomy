@@ -546,10 +546,11 @@ extern "C" void lv_label_set_text_static(lv_obj_t* label, const char* value) {
       if (label == &unlock_labels[i]) { unlock_captions[i] = value; return; }
     return;
   }
-  assert(label == &labels[1] && (scenario.starts_with("review_voice_status") ||
-                                 scenario.starts_with("review_voice_trial_") ||
-                                 scenario == "model_check_screen"));
-  captions[1] = value;
+  assert(scenario.starts_with("review_voice_status") ||
+         scenario.starts_with("review_voice_trial_") || scenario == "model_check_screen");
+  const auto index = label - labels.data();
+  assert(index == 1 || (scenario == "review_voice_status" && (index == 0 || index == 2)));
+  captions[index] = value;
 }
 
 int main(int argc, char** argv) {
@@ -732,6 +733,19 @@ int main(int argc, char** argv) {
             assert(setup.present_voice_status(Status::synthesizing));
             assert(captions[1] == "Synthesizing speech");
             assert(acknowledged_stripes == stripes + 30 && ft_contact_reads == reads);
+            assert(setup.present_voice_status(Status::synchronizing_time));
+            assert(captions[1] == "Wi-Fi ready. Syncing clock");
+            assert(setup.present_voice_status(Status::starting_audio));
+            assert(captions[1] == "Starting mic and wake model");
+            assert(setup.present_voice_status(Status::recording));
+            assert(captions[1] == "Recording question");
+            assert(setup.present_voice_status(Status::no_question));
+            assert(captions[1] == "No question captured");
+            assert(setup.present_voice_status(Status::playing));
+            assert(setup.present_voice_failure() && transmitted_rows == 240);
+            assert(captions[0] == "VOICE TRIAL STOPPED" && captions[1] == "Playing AI voice" &&
+                   captions[2] == "Note the last stage");
+            assert(ft_contact_reads == reads);
           } else {
             assert(transmitted_rows == (stop ? 100 : 150));
             assert(!setup.present_voice_status(Status::question));

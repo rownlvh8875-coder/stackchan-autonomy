@@ -281,6 +281,10 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
     case K151VoiceStatus::reboot_ready: text = "Reboot ready. Power off and on."; break;
     case K151VoiceStatus::checking_budget: text = "Checking saved budget"; break;
     case K151VoiceStatus::budget_verified: text = "Previous budget verified"; break;
+    case K151VoiceStatus::synchronizing_time: text = "Wi-Fi ready. Syncing clock"; break;
+    case K151VoiceStatus::starting_audio: text = "Starting mic and wake model"; break;
+    case K151VoiceStatus::recording: text = "Recording question"; break;
+    case K151VoiceStatus::no_question: text = "No question captured"; break;
   }
   if (!text) return false;
   const bool first = !voice_status_;
@@ -295,6 +299,15 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
     return false;
   voice_status_ = status;
   return true;
+}
+
+bool K151SetupLvgl::present_voice_failure() {
+  if (!voice_status_ || !voice_approved_ || !attached() || !panel_->stop_input_handed_off_)
+    return false;
+  // The audio/network owners are closed. Keep the last acknowledged status line.
+  lv_label_set_text_static(title_, "VOICE TRIAL STOPPED");
+  lv_label_set_text_static(second_, "Note the last stage");
+  return panel_->present_now() && !stop_.load();
 }
 
 void K151SetupLvgl::wait_for_fresh_contact(uint64_t now) {
