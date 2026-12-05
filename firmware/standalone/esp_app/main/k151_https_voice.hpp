@@ -20,6 +20,7 @@ class K151HttpsVoicePort final {
   struct Reply {
     std::vector<uint8_t> body;
     uint64_t received_ms=0;
+    int status=0;
   };
   // The caller MUST supply a durable one-shot stage-permit callback.
   // No call exists in app_main. Wi-Fi/SNTP/owner consent are prerequisites.

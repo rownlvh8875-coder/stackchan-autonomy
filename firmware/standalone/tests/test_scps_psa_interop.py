@@ -44,7 +44,8 @@ async def test_real_cpp_device_and_python_pc_agree_on_pairing(case, tmp_path):
                 "scps-test-passphrase",
                 "scps-test-token-only",
             )
-        sealed = pc.seal(ssid, password, key, sas.strip().decode("ascii"), True)
+        model = None if case == "normal" else "gpt-realtime-2.1-mini"
+        sealed = pc.seal(ssid, password, key, sas.strip().decode("ascii"), True, speech_model=model)
         if case == "tampered":
             sealed = sealed[:-1] + bytes([sealed[-1] ^ 1])
         output, errors = await asyncio.wait_for(

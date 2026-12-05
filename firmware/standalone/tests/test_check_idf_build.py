@@ -69,6 +69,9 @@ def test_hold_build_checks_observed_app_slots(validator):
 def test_realtime_route_and_bearer_log_check(validator):
     route = b"/v1/realtime?model=gpt-realtime-2.1-mini"
     validator.verify_realtime_transport(b"app\0" + route + b"\0")
+    validator.verify_realtime_transport(b"app\0/v1/realtime?model=\0", require_owner_model=True)
+    with pytest.raises(ValueError, match="owner-selected"):
+        validator.verify_realtime_transport(route + b"\0", require_owner_model=True)
     with pytest.raises(ValueError, match="missing"):
         validator.verify_realtime_transport(b"app\0")
     for message in (b"Error write Upgrade header", b"Write upgrade request"):

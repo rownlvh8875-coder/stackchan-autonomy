@@ -15,6 +15,7 @@ constexpr std::array<uint8_t,4> kDeviceMagic{'K','S','D','1'};
 constexpr std::array<uint8_t,4> kPcMagic{'K','S','P','1'};
 constexpr std::array<uint8_t,4> kSealedMagic{'K','S','E','1'};
 constexpr std::array<uint8_t,4> kPayloadMagic{'K','S','C','1'};
+constexpr std::array<uint8_t,4> kModelPayloadMagic{'K','S','C','2'};
 constexpr uint8_t kProtocolVersion=1;
 constexpr size_t kEncryptedHeader=19;
 constexpr char kKeyLabel[]="K151-SCPS-v1/aes256gcm/";
@@ -42,6 +43,7 @@ void PairingCredentials::clear() noexcept {
   wipe(password_.data(),password_.size());
   wipe(key_.data(),key_.size());
   ssid_len_=password_len_=key_len_=0;
+  speech_model_=SpeechModel::none;
 }
 
 const char* K151SecurePcSetup::compiled_link_marker() {
@@ -198,17 +200,25 @@ bool K151SecurePcSetup::open_sealed(uint64_t now,bool owner_window,
   (void)psa_destroy_key(temp_key);
   wipe(aad.data(),aad.size());
   wipe(aes_key_.data(),aes_key_.size());
-  if(decrypted!=PSA_SUCCESS || clear_length<8 || clear_length>kMaxPayload ||
-     !std::equal(kPayloadMagic.begin(),kPayloadMagic.end(),clear.begin()) ||
-     clear[4]!=kProtocolVersion) {wipe(clear.data(),clear.size());return fail();}
-  const size_t ssidlen=clear[5],passlen=clear[6],keylen=clear[7];
-  if(ssidlen==0 || ssidlen>32 || passlen<8 || passlen>64 ||
-     keylen<16 || keylen>220 || clear_length!=8+ssidlen+passlen+keylen){
+  if(decrypted!=PSA_SUCCESS || clear_length<8 || clear_length>kMaxPayload) {
     wipe(clear.data(),clear.size());return fail();
   }
-  const auto ssid=std::span<const uint8_t>(clear.data()+8,ssidlen);
-  const auto pass=std::span<const char>(reinterpret_cast<const char*>(clear.data()+8+ssidlen),passlen);
-  const auto api=std::span<const char>(reinterpret_cast<const char*>(clear.data()+8+ssidlen+passlen),keylen);
+  const bool legacy=clear[4]==1 &&
+      std::equal(kPayloadMagic.begin(),kPayloadMagic.end(),clear.begin());
+  const bool model_payload=clear_length>=9 && clear[4]==2 &&
+      std::equal(kModelPayloadMagic.begin(),kModelPayloadMagic.end(),clear.begin());
+  const auto model=model_payload ? static_cast<SpeechModel>(clear[8]) : SpeechModel::none;
+  const size_t header_length=model_payload ? 9 : 8;
+  const size_t ssidlen=clear[5],passlen=clear[6],keylen=clear[7];
+  if((!legacy && (!model_payload || speech_model_name(model).empty())) ||
+     ssidlen==0 || ssidlen>32 || passlen<8 || passlen>64 ||
+     keylen<16 || keylen>220 || clear_length!=header_length+ssidlen+passlen+keylen){
+    wipe(clear.data(),clear.size());return fail();
+  }
+  const auto* data=clear.data()+header_length;
+  const auto ssid=std::span<const uint8_t>(data,ssidlen);
+  const auto pass=std::span<const char>(reinterpret_cast<const char*>(data+ssidlen),passlen);
+  const auto api=std::span<const char>(reinterpret_cast<const char*>(data+ssidlen+passlen),keylen);
   bool safe=std::all_of(ssid.begin(),ssid.end(),[](uint8_t b){return b>=0x20 && b!=0x7f;}) &&
             valid_text(pass,true) && valid_text(api,false);
   if(passlen==64) safe=safe && std::all_of(pass.begin(),pass.end(),[](char c){
@@ -219,6 +229,7 @@ bool K151SecurePcSetup::open_sealed(uint64_t now,bool owner_window,
   std::copy(pass.begin(),pass.end(),output.password_.begin());
   std::copy(api.begin(),api.end(),output.key_.begin());
   output.ssid_len_=ssidlen;output.password_len_=passlen;output.key_len_=keylen;
+  output.speech_model_=model;
   wipe(clear.data(),clear.size());
   stop(); // Make both transcript and key material non-reusable.
   if (stop_.load()) {output.clear();return false;}

@@ -10,7 +10,8 @@
 
 namespace stackchan::standalone {
 enum class NativeVoiceStep {
-  listening, questioning, answered, cooldown, stopped, waiting_network, trial_standby, reboot_ready
+  listening, questioning, answered, cooldown, stopped, waiting_network, trial_standby, reboot_ready,
+  model_check
 };
 
 class NativeVoiceLoop final {

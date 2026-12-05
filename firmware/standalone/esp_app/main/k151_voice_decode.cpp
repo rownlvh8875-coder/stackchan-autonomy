@@ -239,6 +239,20 @@ bool K151RealtimeSpeechExchange::accept(std::span<const uint8_t> message) {
      !bounded_structure(message)) return fail();
  auto root = parse(message);
  const auto type = string_value(get(root.get(), "type"));
+ const cJSON* error = nullptr;
+ if (type == "error") error = get(root.get(), "error");
+ if (type == "response.done") {
+  const auto* response = get(root.get(), "response");
+  if (has_string(response, "status", "failed"))
+   error = get(get(response, "status_details"), "error");
+ }
+ if (error) {
+  const auto code = string_value(get(error, "code"));
+  model_check_ = code == "model_not_found" || code == "model_access_denied" ||
+                 code == "permission_denied" || code == "access_denied" ||
+                 code == "insufficient_permissions";
+  return fail();
+ }
  if (type == "rate_limits.updated") return true;
  if (state_ == State::connecting) {
   const auto* session = get(root.get(), "session");

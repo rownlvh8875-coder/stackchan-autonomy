@@ -181,7 +181,7 @@ bool K151ScpsUsbPort::finalize_after_touch(uint64_t now) {
                        credentials.password().size()),now);
   const bool key=wifi && setup_.submit_api_key(
       std::string_view(credentials.api_key().data(),
-                       credentials.api_key().size()),now);
+                       credentials.api_key().size()),now,credentials.speech_model());
   const bool confirmed=key && setup_.confirm(now,true);
   credentials.clear();
   if(!confirmed || !setup_.ready())return fault();

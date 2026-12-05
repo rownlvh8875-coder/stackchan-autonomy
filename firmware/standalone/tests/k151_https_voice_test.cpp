@@ -71,7 +71,8 @@ extern "C" int64_t esp_http_client_fetch_headers(esp_http_client_handle_t h) {
   }
   return kReply.size();
 }
-extern "C" int esp_http_client_get_status_code(esp_http_client_handle_t) { return 200; }
+int response_status = 200;
+extern "C" int esp_http_client_get_status_code(esp_http_client_handle_t) { return response_status; }
 extern "C" esp_http_client_transport_t esp_http_client_get_transport_type(esp_http_client_handle_t) {
   return HTTP_TRANSPORT_OVER_SSL;
 }
@@ -135,5 +136,19 @@ int main() {
         assert(phase_calls == (outcome == Outcome::deadline ? 20 : 1));
       }
     }
+  }
+  phase = Phase::body;
+  for (const int status : {401, 403, 404}) {
+    response_status = status;
+    stopped = false;
+    elapsed_ms = 0;
+    permits = opens = writes = headers = reads = closes = cleanups = 0;
+    delivered = 0;
+    K151HttpsVoicePort::Reply reply;
+    assert(!port.post_once(request, "mock-token", [] { return true; }, owner, stopped,
+                           [] { return ++permits == 1; }, reply));
+    assert(reply.status == status && reply.body.empty() && reply.received_ms == 0);
+    assert(permits == 1 && opens == 1 && writes == 1 && headers == 1 && reads == 0 &&
+           closes == 1 && cleanups == 1);
   }
 }

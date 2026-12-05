@@ -28,7 +28,7 @@ constexpr std::string_view kDone =
 
 enum class Case {
   success, stop, deadline, deny_permit, oversized, redirect, short_write, binary,
-  poll_stop, poll_error, poll_deadline
+  poll_stop, poll_error, poll_deadline, missing_model, denied_model, missing_model_event
 };
 
 struct Frame {
@@ -90,10 +90,12 @@ extern "C" esp_err_t esp_transport_ws_set_auth(esp_transport_handle_t t, const c
 extern "C" int esp_transport_connect(esp_transport_handle_t t, const char* host, int port, int timeout) {
   assert(t == &ws && port == 443 && timeout == 1500 && spends == 1 && authorized);
   assert(std::string_view(host) == "api.openai.com" && !connects++);
-  return 0;
+  return scenario == Case::missing_model || scenario == Case::denied_model ? -1 : 0;
 }
 extern "C" int esp_transport_ws_get_upgrade_request_status(esp_transport_handle_t t) {
   assert(t == &ws);
+  if (scenario == Case::missing_model) return 404;
+  if (scenario == Case::denied_model) return 403;
   return scenario == Case::redirect ? 307 : 101;
 }
 extern "C" int esp_transport_poll_read(esp_transport_handle_t t, int timeout) {
@@ -117,6 +119,9 @@ extern "C" int esp_transport_read(esp_transport_handle_t t, char* data, int size
       frames[read_count].opcode == WS_TRANSPORT_OPCODES_NONE) return -1;
   current = frames[read_count++];
   usec += 10'000;
+  if (scenario == Case::missing_model_event) {
+    current = {R"({"type":"error","error":{"code":"model_not_found"}})"};
+  }
   if (current.data == kDelta) {
     if (scenario == Case::stop) stopped = true;
     if (scenario == Case::deadline) usec = kDeadlineMs * 1000;
@@ -164,12 +169,13 @@ extern "C" esp_err_t esp_transport_destroy(esp_transport_handle_t t) {
 
 void test_realtime_transport() {
   const std::atomic_bool allowed{true};
-  const VoiceApiRequest req{VoiceApiStage::synthesize, kRealtimeSpeechPath, kRealtimeSpeechModel,
+  const VoiceApiRequest req{VoiceApiStage::synthesize, kRealtimeSpeechPath, "gpt-realtime-2.1-mini",
                             "test reply", "marin", {}, {}, 1, 1000, kDeadlineMs, 0, false, true};
   K151RealtimeSpeechPort port;
   for (const auto next : {Case::success, Case::stop, Case::deadline, Case::deny_permit,
                           Case::oversized, Case::redirect, Case::short_write, Case::binary,
-                          Case::poll_stop, Case::poll_error, Case::poll_deadline}) {
+                          Case::poll_stop, Case::poll_error, Case::poll_deadline,
+                          Case::missing_model, Case::denied_model, Case::missing_model_event}) {
     scenario = next;
     stopped = false;
     usec = 1'000'000;
@@ -178,9 +184,13 @@ void test_realtime_transport() {
     crt_bundle = authorized = false;
     std::vector<uint8_t> pcm{10, 11};
     uint64_t finished = 0;
+    bool model_check = false;
     const bool ok = port.synthesize_once(req, "synthetic-test-token", [] { return true; },
         allowed, stopped, [&] { return ++spends == 1 && scenario != Case::deny_permit; },
-        pcm, finished);
+        pcm, finished, model_check);
+    const bool model_failure = scenario == Case::missing_model ||
+        scenario == Case::denied_model || scenario == Case::missing_model_event;
+    assert(model_check == model_failure);
     assert(ok == (scenario == Case::success));
     assert(connects == unsigned(scenario != Case::deny_permit) && spends == 1);
     assert(closes == 1 && destroys == 2);
@@ -189,7 +199,8 @@ void test_realtime_transport() {
       assert(pcm == expected && finished == 1350 && sends == 1 && pongs == 1 && polls == 2);
     } else {
       assert(pcm.empty() && !finished);
-      assert(sends == unsigned(scenario != Case::deny_permit && scenario != Case::redirect));
+      assert(sends == unsigned(scenario != Case::deny_permit && scenario != Case::redirect &&
+                               !model_failure));
       if (scenario == Case::poll_stop || scenario == Case::poll_error ||
           scenario == Case::poll_deadline) {
         assert(pongs == 1 && current.opcode == WS_TRANSPORT_OPCODES_PING);

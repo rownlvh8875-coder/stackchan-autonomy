@@ -387,6 +387,9 @@ def reboot_review(review):
         "wrong_app",
         "checkpoints",
         "owner_setup",
+        "offline_snapshot",
+        "unbound_policy_b",
+        "unreported_policy_b",
     ],
 )
 def test_reboot_review_rejects_changed_scope_before_device_contact(reboot_review, scope):
@@ -406,6 +409,16 @@ def test_reboot_review_rejects_changed_scope_before_device_contact(reboot_review
         reviewed["runtime_budget_write_scope"] = ["sc_gpt/budget"]
     elif scope == "owner_setup":
         reviewed["runtime_owner_setup_write_scope"] = "other/owner_cfg_v2"
+    elif scope == "offline_snapshot":
+        reviewed["offline_rehearsal_only"] = True
+    elif scope == "unbound_policy_b":
+        reviewed.update(
+            output_basis="functional_evidence_accepted_by_owner", electrical_safety_proven=False
+        )
+    elif scope == "unreported_policy_b":
+        app = paths.app.read_bytes() + b"functional_evidence_accepted_by_owner\0"
+        paths.app.write_bytes(app)
+        reviewed.update(image_sha256=digest(app), write_bytes=len(app))
     elif scope == "initial_missing":
         del record["create_initial_budget"]
     elif scope == "other_nvs":
@@ -422,6 +435,36 @@ def test_reboot_review_rejects_changed_scope_before_device_contact(reboot_review
     )
     assert denied.approval_rejected
     assert not (paths.review_dir / "install-started.json").exists()
+
+
+@pytest.mark.parametrize("electrical_safety_proven", [False, True])
+def test_reboot_binds_policy_b_output_basis(reboot_review, electrical_safety_proven):
+    paths, manifest, approval = reboot_review
+    app = paths.app.read_bytes() + b"functional_evidence_accepted_by_owner\0/v1/realtime?model=\0"
+    paths.app.write_bytes(app)
+    reviewed = json.loads(manifest.read_bytes())
+    reviewed.update(
+        image_sha256=digest(app),
+        write_bytes=len(app),
+        output_basis="functional_evidence_accepted_by_owner",
+        electrical_safety_proven=electrical_safety_proven,
+    )
+    manifest.write_text(json.dumps(reviewed), encoding="utf-8")
+    record = json.loads(approval.read_bytes())
+    record["review_sha256"] = digest(manifest.read_bytes())
+    approval.write_text(json.dumps(record), encoding="utf-8")
+    steps = []
+    result = run_bound(
+        paths, lambda step, _: steps.append(step) or True, port="COM3", reboot_trial=True
+    )
+    if electrical_safety_proven:
+        assert result.approval_rejected and not steps
+    else:
+        assert result.trial_failure is None
+        assert TrialStep.BOOT_AND_RUN_REBOOT_TRIAL in steps
+        assert result.recovery_failure is None
+        assert steps[-1] is TrialStep.REQUEST_FACTORY_BOOT
+        assert result.factory_boot_requested
 
 
 def test_explicit_trial_modes_cannot_cross(reboot_review):

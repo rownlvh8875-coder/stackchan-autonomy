@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from scps_reference import PcSession
+from scps_reference import SPEECH_MODELS, PcSession
 from scps_saved_setup import load_connected_wifi, load_openai_key
 from scps_usb_wire import Frame, Op, ScpsWireError, SerialLike, expect, write_one
 
@@ -35,6 +35,7 @@ def run_pairing(
     on_phase: Callable[[str], None] = lambda _phase: None,
     load_wifi: Callable[[], tuple[bytes, str] | None] | None = None,
     load_api_key: Callable[[], str | None] | None = None,
+    speech_model: str | None = None,
 ) -> bool:
     """One single attempt, no auto-retry, no recording of submitted secrets."""
     try:
@@ -52,6 +53,12 @@ def run_pairing(
         observed = text_input("Type the 8 digits shown on the K151 LCD: ").strip()
         if len(observed) != 8 or not observed.isdecimal() or observed != pc.sas:
             raise ScpsWireError("pairing codes do not match; canceled")
+        if speech_model is None:
+            choices = ", ".join(SPEECH_MODELS)
+            speech_model = text_input(f"Choose speech model ({choices}): ").strip()
+        if speech_model not in SPEECH_MODELS:
+            raise ScpsWireError("an explicitly selected supported speech model is required")
+        say(f"Selected speech model: {speech_model}")
         saved_wifi = load_wifi() if load_wifi is not None else None
         with warnings.catch_warnings():
             # getpass warns before it falls back to reading with echo enabled.
@@ -72,7 +79,9 @@ def run_pairing(
             except getpass.GetPassWarning:
                 raise ScpsWireError("secure console input unavailable") from None
         # The device requires its own on-screen comparison and final head hold.
-        sealed = pc.seal(ssid, password, api_key, observed, reviewed_locally=True)
+        sealed = pc.seal(
+            ssid, password, api_key, observed, reviewed_locally=True, speech_model=speech_model
+        )
         write_one(port, Frame(Op.SEALED, sealed))
         on_phase("pending_touch")
         expect(port, Op.PENDING_TOUCH, 20)
@@ -97,6 +106,11 @@ def main(argv: list[str] | None = None) -> int:
         description="K151 SCPS encrypted USB setup (requires approved device UI)"
     )
     parser.add_argument("--port", required=True, help="Exact COM/tty port; never auto-discovered")
+    parser.add_argument(
+        "--speech-model",
+        choices=SPEECH_MODELS,
+        help="Choose the speech model locally for this setup",
+    )
     parser.add_argument(
         "--interactive",
         action="store_true",
@@ -142,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
             run_pairing(
                 port,
                 on_phase=set_phase,
+                speech_model=args.speech_model,
                 load_wifi=load_connected_wifi if args.reuse_connected_wifi else None,
                 load_api_key=(
                     partial(load_openai_key, args.reuse_openai_env)

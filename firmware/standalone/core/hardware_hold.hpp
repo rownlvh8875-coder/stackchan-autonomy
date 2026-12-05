@@ -3,6 +3,7 @@
 // No GPIO, I2C, I2S, flash, NVS write, network or physical hardware access.
 #pragma once
 
+#include "k151_functional_stop_evidence.hpp"
 #include "persistent_store.hpp"
 #include "standalone_core.hpp"
 
@@ -51,6 +52,12 @@ inline InstallHoldReason assess_install_hold(const RecoveryReadiness& e) {
   if (!e.explicit_new_install_authorization) return InstallHoldReason::new_approval_missing;
   return InstallHoldReason::deliberately_disabled;
 }
+// Report the owner's functional STOP evidence while keeping the HOLD image inert.
+inline constexpr K151StopEvidenceVerdict assess_policy_b_install_hold(
+    const K151FunctionalStopEvidence& evidence) {
+  return assess_k151_functional_stop(evidence);
+}
+
 inline constexpr bool kHardwareActivationInHoldImage = false;
 inline bool can_activate_hardware(const RecoveryReadiness&) {
   // No runtime flag, local boolean, SCPS packet or cloud output bypasses HOLD.

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "persistent_store.hpp"
+#include "speech_model.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -64,10 +65,9 @@ struct VoiceApiRequest {
   DispatchPermit* dispatch_permit = nullptr;
 };
 
-inline constexpr std::string_view kRealtimeSpeechModel = "gpt-realtime-2.1-mini";
 inline constexpr std::string_view kRealtimeSpeechPath = "/v1/realtime";
 inline constexpr std::string_view speech_path(std::string_view model) {
-  return model == kRealtimeSpeechModel ? kRealtimeSpeechPath : "/v1/audio/speech";
+  return realtime_speech_model(model) ? kRealtimeSpeechPath : "/v1/audio/speech";
 }
 
 // The fake test port returns *already parsed* data; it does not validate

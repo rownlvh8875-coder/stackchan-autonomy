@@ -34,6 +34,7 @@ class K151RealtimeSpeechExchange final {
   bool begin_response();
   bool accept(std::span<const uint8_t> message);
   State state() const { return state_; }
+  bool model_check() const { return model_check_; }
   std::vector<uint8_t> take_pcm();
 
  private:
@@ -41,6 +42,7 @@ class K151RealtimeSpeechExchange final {
   State state_ = State::connecting;
   bool conversation_created_ = false;
   bool session_pcm24k_ = false;
+  bool model_check_ = false;
   std::string response_id_;
   std::string item_id_;
   std::vector<uint8_t> pcm_;

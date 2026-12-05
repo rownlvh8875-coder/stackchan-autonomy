@@ -90,7 +90,8 @@ bool combined_before() { return scenario.starts_with("bootstrap_conversation_com
 bool combined_after() { return scenario.starts_with("bootstrap_conversation_combined_after"); }
 bool combined_trial() { return combined_before() || combined_after(); }
 bool restored_conversation() {
-  return scenario.starts_with("bootstrap_conversation_reboot_") || combined_after();
+  return scenario.starts_with("bootstrap_conversation_reboot_") || combined_after() ||
+         scenario == "bootstrap_conversation_legacy_settings";
 }
 constexpr std::array<char, kOwnerCodeLength> test_code{
     '0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F'};
@@ -120,8 +121,7 @@ bool continuous_conversation() {
          initial_saved_conversation();
 }
 bool realtime_conversation() {
-  return continuous_conversation() || scenario == "bootstrap_conversation_realtime" ||
-         scenario == "bootstrap_conversation_tts_failure";
+  return conversation_case();
 }
 int failed_conversation_call() {
   if (scenario == "bootstrap_conversation_stt_failure") return 1;
@@ -543,6 +543,11 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
     display_press();
   return !K151DisplayStop::flag();
 }
+bool K151SetupLvgl::present_model_check() {
+  assert(lvgl_on && !setup_usb && !mic_open && !amp_open && !codec_running && !model_loaded);
+  assert((!calls && !network_starts) || (network_stops == 1 && stop_timer_active));
+  return !K151DisplayStop::flag();
+}
 void K151SecurePcSetup::stop() {}
 K151ScpsUsbPort::~K151ScpsUsbPort() { assert(!setup_usb); }
 bool K151ScpsUsbPort::start(uint64_t, bool exact, bool panel, bool uart, bool exclusive) {
@@ -553,7 +558,10 @@ bool K151ScpsUsbPort::poll_once(uint64_t, bool lock) { return lock && setup_usb;
 bool K151ScpsUsbPort::finalize_after_touch(uint64_t now) {
   constexpr std::array<uint8_t, 4> ssid{'t', 'e', 's', 't'};
   return setup_.arm(now) && setup_.submit_wifi(ssid, "mock-password", now) &&
-         setup_.submit_api_key("not-a-real-key-test", now) && setup_.confirm(now, true);
+         setup_.submit_api_key("not-a-real-key-test", now,
+             scenario == "bootstrap_conversation_missing_model" ? SpeechModel::none
+                                                                : SpeechModel::realtime_mini) &&
+         setup_.confirm(now, true);
 }
 bool K151ScpsUsbPort::close_completed_transport() { return shutdown(); }
 bool K151ScpsUsbPort::shutdown() { running_ = setup_usb = false; return true; }
@@ -732,6 +740,10 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
   out.body.assign(1, static_cast<uint8_t>(++calls));
 #endif
   out.received_ms = static_cast<uint64_t>(now_us / 1'000);
+  if (scenario == "bootstrap_conversation_http_404" && calls == 2) {
+    out.status = 404;
+    return false;
+  }
   if (calls == failed_conversation_call()) return false;
   if (scenario == "revoke_during_stt") consent = false;
   if (scenario == "bootstrap_revoke_storage_at_stt") budget_writes = false;
@@ -751,13 +763,14 @@ bool K151VoiceDecoder::speech_pcm(std::span<const uint8_t>, std::vector<int16_t>
 bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std::string_view key,
     const std::function<bool()>& network_ready, const std::atomic_bool& paid,
     const std::atomic_bool& stopped, const std::function<bool()>& spend,
-    std::vector<uint8_t>& pcm, uint64_t& completed_ms) const {
+    std::vector<uint8_t>& pcm, uint64_t& completed_ms, bool& model_check) const {
   assert(realtime_conversation() && calls == 3 * plays + 2 && !mic_open && !amp_open);
   assert(request.fixed_path == "/v1/realtime" && request.model == "gpt-realtime-2.1-mini");
   assert(request.voice == "marin" && request.text == "test reply" && request.pcm24k.empty());
   assert(key == "mock-only-credential" && paid && !stopped && network_ready() && spend() && !spend());
   ++calls;
-  if (calls == failed_conversation_call()) return false;
+  model_check = scenario == "bootstrap_conversation_ws_403";
+  if (model_check || calls == failed_conversation_call()) return false;
   pcm = {10, 0};
   completed_ms = static_cast<uint64_t>(now_us / 1'000);
   return true;
@@ -792,11 +805,11 @@ extern "C" int esp_transport_connect(esp_transport_handle_t ws, const char* host
   speech_connected = true;
   speech_requested = false;
   speech_events_read = 0;
-  return 0;
+  return scenario == "bootstrap_conversation_ws_403" ? -1 : 0;
 }
 extern "C" int esp_transport_ws_get_upgrade_request_status(esp_transport_handle_t ws) {
   assert(ws == &ws_socket && speech_connected);
-  return 101;
+  return scenario == "bootstrap_conversation_ws_403" ? 403 : 101;
 }
 extern "C" esp_err_t esp_transport_ws_set_auth(esp_transport_handle_t ws, const char* auth) {
   assert(ws == &ws_socket && speech_connected && !auth);
@@ -866,11 +879,8 @@ void exercise_conversation() {
   using Phase = K151ConversationOwner::Phase;
   auto& conversation = K151ConversationOwner::instance();
   board_bus_registered = false;
-  const bool realtime = realtime_conversation();
   const bool continuous = continuous_conversation();
-  const VoiceModelConfig models{realtime ? "gpt-transcribe" : "stt", realtime ? "gpt-6-luna" : "gpt",
-                                realtime ? "gpt-realtime-2.1-mini" : "tts",
-                                realtime ? "marin" : "voice"};
+  const VoiceModelConfig models{"gpt-transcribe", "gpt-6-luna", "ignored-by-owner-setup", "marin"};
   const auto request = [&](bool paid, bool budget) {
     const auto mode = continuous ? K151VoiceMode::continuous : K151VoiceMode::one_paid_turn;
     if (combined_trial()) {
@@ -888,7 +898,9 @@ void exercise_conversation() {
   if (restored_conversation()) {
     RuntimeSecrets previous_boot;
     constexpr std::array<uint8_t, 4> ssid{'t', 'e', 's', 't'};
-    assert(previous_boot.provision(ssid, "mock-password", "not-a-real-key-test", true));
+    const auto selected = scenario == "bootstrap_conversation_legacy_settings"
+        ? SpeechModel::none : SpeechModel::realtime_mini;
+    assert(previous_boot.provision(ssid, "mock-password", "not-a-real-key-test", true, selected));
     assert(saved.save_first(previous_boot, [] { return true; }));
     if (combined_after()) {
       seed_combined_checkpoint();
@@ -923,7 +935,16 @@ void exercise_conversation() {
     assert(conversation.poll().phase == Phase::setup && setup_usb);
     now_us += 50'000;
   }
-  assert(conversation.poll().phase == Phase::cloud_off && !setup_usb);
+  const auto after_setup = conversation.poll();
+  if (scenario == "bootstrap_conversation_missing_model" ||
+      scenario == "bootstrap_conversation_legacy_settings") {
+    assert(after_setup.phase == Phase::model_check && !setup_usb && !network_starts &&
+           !nvs_init_calls && !nvs_commits && !review_started_ms && !calls && !mic_opens);
+    assert(!request(true, true) && conversation.poll().phase == Phase::model_check);
+    assert(records.commits == unsigned(restored_conversation()));
+    return;
+  }
+  assert(after_setup.phase == Phase::cloud_off && !setup_usb);
   assert(cipher.opens == (restored_conversation() ? 1U : 0U));
   if (initial_saved_conversation()) assert(records.commits == 0 && records.data.empty());
   if (restored_conversation() || initial_saved_conversation())
@@ -1000,6 +1021,21 @@ void exercise_conversation() {
     }
   };
   capture_and_answer();
+  if (scenario == "bootstrap_conversation_http_404" ||
+      scenario == "bootstrap_conversation_ws_403") {
+    const int failed_stage = scenario == "bootstrap_conversation_http_404" ? 2 : 3;
+    assert(state.phase == Phase::model_check && state.voice == NativeVoiceStep::model_check);
+    assert(calls == failed_stage && !plays && !mic_open && !amp_open);
+    assert(board_bus_registered && stop_timer_active && network_starts == 1 && network_stops == 1);
+    const auto spent = durable_budget;
+    assert(nvs_commits == 2 && stored_budget(spent)->count() == 1);
+    now_us += 600'000;
+    assert(conversation.poll().phase == Phase::model_check && !request(true, true));
+    assert(calls == failed_stage && durable_budget == spent);
+    display_press();
+    assert(conversation.poll().phase == Phase::stopped && !stop_timer_active);
+    return;
+  }
   if (scenario == "bootstrap_conversation_stop_during_display") {
     assert(state.phase == Phase::stopped && !calls && !plays && !board_bus_registered);
     assert(voice_status.back() == K151VoiceStatus::transcribing);

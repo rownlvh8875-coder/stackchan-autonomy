@@ -2,6 +2,8 @@
 // K151 standalone: host-testable Wi-Fi/IP/time policy, with NO device I/O.
 #pragma once
 
+#include "speech_model.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -56,16 +58,19 @@ class RuntimeSecrets final {
   ~RuntimeSecrets() { clear(); }
 
   bool provision(std::span<const uint8_t> ssid, std::string_view passphrase,
-                 std::string_view api_key, bool explicit_local_owner) {
+                 std::string_view api_key, bool explicit_local_owner,
+                 SpeechModel speech_model = SpeechModel::none) {
     clear();
     if (!explicit_local_owner || !valid_wifi(ssid, passphrase) ||
-        !valid_api_key(api_key)) return false;
+        !valid_api_key(api_key) ||
+        (speech_model != SpeechModel::none && speech_model_name(speech_model).empty())) return false;
     std::copy(ssid.begin(), ssid.end(), ssid_.begin());
     std::copy(passphrase.begin(), passphrase.end(), passphrase_.begin());
     std::copy(api_key.begin(), api_key.end(), api_key_.begin());
     ssid_size_ = ssid.size();
     pass_size_ = passphrase.size();
     key_size_ = api_key.size();
+    speech_model_ = speech_model;
     valid_ = true;
     return true;
   }
@@ -75,6 +80,7 @@ class RuntimeSecrets final {
   std::span<const uint8_t> ssid() const { return {ssid_.data(), ssid_size_}; }
   std::string_view passphrase() const { return {passphrase_.data(), pass_size_}; }
   std::string_view api_key() const { return {api_key_.data(), key_size_}; }
+  SpeechModel speech_model() const { return speech_model_; }
   void clear() noexcept {
     wipe_secret(reinterpret_cast<volatile unsigned char*>(ssid_.data()), ssid_.size());
     wipe_secret(reinterpret_cast<volatile unsigned char*>(passphrase_.data()), passphrase_.size());
@@ -82,6 +88,7 @@ class RuntimeSecrets final {
     ssid_size_ = 0;
     pass_size_ = 0;
     key_size_ = 0;
+    speech_model_ = SpeechModel::none;
     valid_ = false;
   }
  private:
@@ -106,6 +113,7 @@ class RuntimeSecrets final {
   std::array<char, 64> passphrase_{};
   std::array<char, 224> api_key_{};
   size_t ssid_size_ = 0, pass_size_ = 0, key_size_ = 0;
+  SpeechModel speech_model_ = SpeechModel::none;
   bool valid_ = false;
 };
 

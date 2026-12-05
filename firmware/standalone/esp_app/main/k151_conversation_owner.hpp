@@ -17,7 +17,8 @@ struct K151RebootTrialPlan {
 class K151ConversationOwner final {
  public:
   enum class Phase {
-    idle, setup, cloud_off, voice_review, voice, showing_trial_result, trial_complete, stopped, fault
+    idle, setup, cloud_off, voice_review, voice, model_check, showing_trial_result, trial_complete,
+    stopped, fault
   };
   struct Progress {
     Phase phase;
@@ -31,7 +32,8 @@ class K151ConversationOwner final {
   bool start(K151AudioBoardEvidence evidence, bool physical_lcd_verified,
              SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr);
   // The caller supplies the reviewed deployment scope and a static app-flash
-  // asset. The robot's separate local review must also pass.
+  // asset. The owner-approved setup supplies the speech model, and the robot's
+  // separate local review must also pass.
   bool request_voice(VoiceModelConfig models, std::span<const uint8_t> model_pack,
                      bool paid_scope_approved, bool budget_scope_approved,
                      bool allow_first_budget, K151VoiceMode mode,

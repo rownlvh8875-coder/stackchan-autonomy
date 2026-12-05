@@ -77,7 +77,7 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
 bool K151OwnerSession::request_voice_review(bool paid_scope_approved, bool budget_scope_approved,
                                               bool allow_first_budget, bool one_paid_turn,
                                               std::optional<RebootTrialBoot> reboot_trial) {
-  if (!on_owner_task() || step_ != Step::ready || !setup_.ready() || usb_.running() ||
+  if (speech_model_name(selected_speech_model()).empty() || usb_.running() ||
       (saved_ && one_paid_turn) ||
       (reboot_trial && (one_paid_turn || reboot_trial != reboot_trial_boot())) ||
       !paid_scope_approved || !budget_scope_approved || stop_.load())
@@ -105,6 +105,25 @@ std::optional<RebootTrialBoot> K151OwnerSession::reboot_trial_boot() const {
   return restored_setup_ ? RebootTrialBoot::after_reboot : RebootTrialBoot::before_reboot;
 }
 
+SpeechModel K151OwnerSession::selected_speech_model() const {
+  if (!on_owner_task() || step_ != Step::ready || !setup_.ready() || stop_.load())
+    return SpeechModel::none;
+  return setup_.secrets_.speech_model();
+}
+
+bool K151OwnerSession::enter_model_check() {
+  if (!on_owner_task() || stop_.load() || usb_.running() ||
+      (step_ != Step::ready && (!handoff_taken_ || step_ != Step::voice_ready))) return false;
+  paid_consent_.store(false);
+  budget_writes_.store(false);
+  setup_input_.store(false);
+  if (unlock_) unlock_->cancel();
+  setup_.stop();
+  if (!view_.present_model_check()) return false;
+  step_ = Step::model_check;
+  return !stop_.load();
+}
+
 K151OwnerSession::Step K151OwnerSession::poll() {
   using Failure = scpswire::SetupFailure;
   if (!task_) return Step::idle;
@@ -120,7 +139,7 @@ K151OwnerSession::Step K151OwnerSession::poll() {
   if (stop_.load()) return abort_setup();
   // Do not poll head touch or USB after handoff. Voice owns further access to
   // the display STOP input, and setup timeouts no longer govern the session.
-  if (step_ == Step::ready || step_ == Step::voice_ready) return step_;
+  if (step_ == Step::ready || step_ == Step::voice_ready || step_ == Step::model_check) return step_;
   const auto now_us = esp_timer_get_time();
   if (now_us < 0) return abort_setup(Failure::clock_invalid);
   const auto now = static_cast<uint64_t>(now_us / 1000);
@@ -183,7 +202,7 @@ K151OwnerSession::Step K151OwnerSession::poll() {
       if (!usb_.finalize_after_touch(now) || !setup_.ready() ||
           !view_.present(TouchConsentPhase::consumed, setup_.phase(), true, false, true) ||
           !usb_.close_completed_transport() || !setup_.ready()) return abort_setup();
-      if (unlock_) {
+      if (unlock_ && !speech_model_name(setup_.secrets_.speech_model()).empty()) {
         std::array<char, kOwnerCodeLength> generated{};
         const OwnerCode code(generated);
         const bool ok = unlock_->generate(generated) &&

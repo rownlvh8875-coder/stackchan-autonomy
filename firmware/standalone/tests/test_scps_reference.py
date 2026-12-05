@@ -27,10 +27,32 @@ def test_success_pairing_and_one_shot_seal():
     assert FAKE_KEY.encode() not in sealed and FAKE_PASS.encode() not in sealed
     data = device.open_sealed(sealed, True, True)
     assert (data.ssid, data.password, data.api_key) == (b"HomeNetwork", FAKE_PASS, FAKE_KEY)
+    assert data.speech_model is None
     with pytest.raises(ValueError):
         device.open_sealed(sealed, True, True)
     with pytest.raises(ValueError):
         pc.seal(b"HomeNetwork", FAKE_PASS, FAKE_KEY, code, True)
+
+
+def test_explicit_speech_model_survives_encrypted_setup():
+    device, pc, code = _make_pair()
+    model = "gpt-realtime-2.1-mini"
+    sealed = pc.seal(b"HomeNetwork", FAKE_PASS, FAKE_KEY, code, True, speech_model=model)
+    assert model.encode() not in sealed
+    assert device.open_sealed(sealed, True, True).speech_model == model
+
+
+def test_non_allowlisted_speech_model_rejected_before_sealing():
+    _, pc, code = _make_pair()
+    with pytest.raises(ValueError, match="speech model"):
+        pc.seal(
+            b"HomeNetwork",
+            FAKE_PASS,
+            FAKE_KEY,
+            code,
+            True,
+            speech_model="gpt-realtime-2.1-mini&ignored=1",
+        )
 
 
 def test_wrong_sas_and_no_trusted_display_refuse():

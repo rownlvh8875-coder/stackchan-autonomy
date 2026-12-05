@@ -124,6 +124,11 @@ NativeVoiceStep K151VoiceRuntime::poll() {
     if (now_us >= 0 && unix_time >= 0) {
       const auto step = loop_.poll(static_cast<uint64_t>(now_us / 1000),
                                   static_cast<uint64_t>(unix_time), models_);
+      if (api_.model_check() && authorized()) {
+        (void)loop_.cancel();
+        return release_ports() && authorized() ? NativeVoiceStep::model_check
+                                               : NativeVoiceStep::stopped;
+      }
       bool shown = false;
       switch (step) {
         case NativeVoiceStep::listening: shown = publish_status(K151VoiceStatus::listening); break;

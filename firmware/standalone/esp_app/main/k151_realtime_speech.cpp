@@ -14,7 +14,7 @@
 namespace stackchan::standalone {
 namespace {
 constexpr char kHost[] = "api.openai.com";
-constexpr char kUpgradePath[] = "/v1/realtime?model=gpt-realtime-2.1-mini";
+constexpr char kUpgradePathPrefix[] = "/v1/realtime?model=";
 constexpr int kConnectTimeoutMs = 1500;
 constexpr int kReadTimeoutMs = 250;
 constexpr int kWriteTimeoutMs = 1500;
@@ -39,7 +39,7 @@ std::optional<uint64_t> live_time(LiveIoGate& gate, uint64_t started) {
   return now;
 }
 
-bool configure(Socket& socket, std::string_view key) {
+bool configure(Socket& socket, std::string_view key, const char* path) {
   if (!socket.ws || key.size() < 16 || key.size() > 224 ||
       !std::ranges::all_of(key, [](unsigned char ch) { return ch > 0x20 && ch < 0x7f; }))
     return false;
@@ -49,13 +49,19 @@ bool configure(Socket& socket, std::string_view key) {
   std::copy(bearer.begin(), bearer.end(), auth.begin());
   std::copy(key.begin(), key.end(), auth.begin() + bearer.size());
   esp_transport_ws_config_t config{};
-  config.ws_path = kUpgradePath;
+  config.ws_path = path;
   config.auth = reinterpret_cast<const char*>(auth.data());
   config.propagate_control_frames = true;
   const bool configured = esp_transport_ws_set_config(socket.ws, &config) == ESP_OK;
   wipe_audio_bytes(auth);
   return configured;
 }
+
+struct WipedBody {
+  std::string& value;
+  void clear() { wipe_audio_bytes({reinterpret_cast<uint8_t*>(value.data()), value.size()}); }
+  ~WipedBody() { clear(); }
+};
 
 class ReceiveBuffer {
  public:
@@ -122,11 +128,12 @@ class ReceiveBuffer {
 bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std::string_view key,
     const std::function<bool()>& network_ready, const std::atomic_bool& consent,
     const std::atomic_bool& stop, const std::function<bool()>& spend_dispatch,
-    std::vector<uint8_t>& pcm24k, uint64_t& completed_ms) const {
+    std::vector<uint8_t>& pcm24k, uint64_t& completed_ms, bool& model_check) const {
   wipe_audio_bytes(pcm24k);
   pcm24k.clear();
   completed_ms = 0;
-  if (request.stage != VoiceApiStage::synthesize || request.model != kRealtimeSpeechModel ||
+  model_check = false;
+  if (request.stage != VoiceApiStage::synthesize || !realtime_speech_model(request.model) ||
       request.fixed_path != kRealtimeSpeechPath || !request.pcm24k.empty() ||
       !request.pcm_output || request.store || request.deadline_ms <= request.started_ms ||
       request.deadline_ms - request.started_ms > 30000U || !spend_dispatch) return false;
@@ -134,12 +141,19 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
   if (!live_time(gate, request.started_ms)) return false;
   auto body = K151RealtimeSpeechExchange::response_request(request.voice, request.text);
   if (!body) return false;
+  WipedBody wipe_body{*body};
+  // Retain the fixed prefix in the linked image for offline artifact inspection.
+  const char* volatile prefix = kUpgradePathPrefix;
+  const auto path = std::string(prefix).append(request.model);
   Socket socket;
-  if (!configure(socket, key) || !live_time(gate, request.started_ms) || !spend_dispatch() ||
+  if (!configure(socket, key, path.c_str()) || !live_time(gate, request.started_ms) || !spend_dispatch() ||
       !live_time(gate, request.started_ms)) return false;
-  if (esp_transport_connect(socket.ws, kHost, 443, kConnectTimeoutMs) != 0 ||
-      esp_transport_ws_get_upgrade_request_status(socket.ws) != 101 ||
-      esp_transport_ws_set_auth(socket.ws, nullptr) != ESP_OK) return false;
+  const int connected = esp_transport_connect(socket.ws, kHost, 443, kConnectTimeoutMs);
+  const int upgrade_status = esp_transport_ws_get_upgrade_request_status(socket.ws);
+  if (!live_time(gate, request.started_ms)) return false;
+  model_check = model_access_denied(upgrade_status);
+  const auto auth_cleared = esp_transport_ws_set_auth(socket.ws, nullptr);
+  if (connected != 0 || upgrade_status != 101 || auth_cleared != ESP_OK) return false;
 
   K151RealtimeSpeechExchange exchange;
   ReceiveBuffer receive;
@@ -151,7 +165,7 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
           WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN);
       const auto size = static_cast<int>(body->size());
       const auto sent = esp_transport_ws_send_raw(socket.ws, text, body->data(), size, kWriteTimeoutMs);
-      wipe_audio_bytes({reinterpret_cast<uint8_t*>(body->data()), body->size()});
+      wipe_body.clear();
       if (sent != size) return false;
     }
     if (exchange.state() == State::complete) {
@@ -162,6 +176,7 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
       return !pcm24k.empty();
     }
   }
+  model_check = exchange.model_check() && live_time(gate, request.started_ms).has_value();
   return false;
 }
 

@@ -165,8 +165,8 @@ bool run_conversation(const K151AdmittedConversation& approval) {
       std::optional<K151RebootTrialPlan> reboot_trial;
       if (approval.reboot_trial_id)
         reboot_trial = K151RebootTrialPlan{*approval.reboot_trial_id, k151_local_trial_budget_matches};
-      if (!owner.request_voice({"gpt-transcribe", "gpt-6-luna", std::string(kRealtimeSpeechModel),
-                                "marin"}, pack, approval.paid_scope_approved,
+      if (!owner.request_voice({"gpt-transcribe", "gpt-6-luna", {}, "marin"},
+                               pack, approval.paid_scope_approved,
                                approval.budget_scope_approved, approval.allow_first_budget, mode,
                                std::move(reboot_trial))) {
         ESP_LOGE(kTag, "K151 local review could not start");
@@ -232,6 +232,9 @@ extern "C" void app_main() {
              unsigned(conversation_boot_stage(policy, facts)));
     return;
   }
+#ifdef STACKCHAN_K151_PRIVATE_POLICY
+  if (const auto* marker = k151_local_policy_b_marker()) ESP_LOGI(kTag, "%s", marker);
+#endif
   armed = true;
   const bool released = run_conversation(*approval);
   armed = false;

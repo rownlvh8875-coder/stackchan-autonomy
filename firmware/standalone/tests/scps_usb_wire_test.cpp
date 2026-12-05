@@ -25,7 +25,7 @@ int main(){
   std::vector<uint8_t> hello(86,0xab);
   assert(round_trip(Op::device_hello,hello).payload==hello);
   assert(round_trip(Op::pc_hello,hello).payload==hello);
-  std::vector<uint8_t> sealed(359,0xcc);
+  std::vector<uint8_t> sealed(360,0xcc);
   assert(round_trip(Op::sealed_credentials,sealed).payload==sealed);
   for(Op kind:{Op::display_ready,Op::pending_touch,Op::completed,Op::denied,Op::stop}){
     assert(round_trip(kind,{}).payload.empty());
@@ -35,7 +35,7 @@ int main(){
   assert(!encode(Op::local_setup_fault, std::array<uint8_t, 1>{255}));
   assert(!encode(Op::pc_hello,{}));
   assert(!encode(Op::sealed_credentials,std::vector<uint8_t>(34,0x31)));
-  assert(!encode(Op::sealed_credentials,std::vector<uint8_t>(360,0x31)));
+  assert(!encode(Op::sealed_credentials,std::vector<uint8_t>(361,0x31)));
   assert(!encode(static_cast<Op>(255),{}));
   {
     auto blob=encode(Op::pc_hello,hello);assert(blob);

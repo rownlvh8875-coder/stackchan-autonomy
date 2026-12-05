@@ -168,6 +168,10 @@ def _run_runtime(binary, scenario):
         "bootstrap_conversation_save_first",
         "bootstrap_conversation_save_failed",
         "bootstrap_conversation_realtime",
+        "bootstrap_conversation_missing_model",
+        "bootstrap_conversation_legacy_settings",
+        "bootstrap_conversation_http_404",
+        "bootstrap_conversation_ws_403",
         "bootstrap_conversation_stt_failure",
         "bootstrap_conversation_gpt_failure",
         "bootstrap_conversation_tts_failure",
@@ -236,6 +240,8 @@ def test_runtime_owner_lifecycle(runtime_binary, scenario):
         "bootstrap_conversation_combined_after",
         "bootstrap_conversation_combined_after_finish",
         "bootstrap_conversation_tts_failure",
+        "bootstrap_conversation_http_404",
+        "bootstrap_conversation_ws_403",
     ],
 )
 def test_runtime_realtime_wire(realtime_runtime_binary, scenario):

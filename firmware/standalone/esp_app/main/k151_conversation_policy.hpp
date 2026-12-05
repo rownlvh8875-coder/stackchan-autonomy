@@ -2,6 +2,7 @@
 #pragma once
 
 #include "board_evidence.hpp"
+#include "k151_functional_stop_evidence.hpp"
 #include "k151_mic_only_evidence.hpp"
 #include "k151_output_evidence.hpp"
 #include <algorithm>
@@ -52,6 +53,8 @@ struct K151ConversationPolicy {
   std::optional<std::uint8_t> owner_hmac_slot = std::nullopt;
   bool reversible_owner_unlock = false;
   std::optional<K151BudgetDigest> reboot_trial_id = std::nullopt;
+  // Owner-accepted functional STOP evidence for continuous and reboot trial.
+  std::optional<K151FunctionalStopEvidence> functional_stop_evidence = std::nullopt;
 };
 
 // Read-only, observed on each approved boot. Empty fields fail closed.
@@ -81,9 +84,11 @@ struct K151AdmittedConversation {
   std::optional<std::uint8_t> owner_hmac_slot;
   bool reversible_owner_unlock;
   std::optional<K151BudgetDigest> reboot_trial_id;
+  K151StopEvidenceVerdict stop_evidence;
 };
 
-inline constexpr bool local_conversation_scope_complete(const K151ConversationPolicy& policy) {
+inline constexpr std::optional<K151StopEvidenceVerdict> review_local_conversation_scope(
+    const K151ConversationPolicy& policy) {
   const bool first_budget = policy.trial_budget_must_be_missing &&
                             policy.allow_first_budget && !policy.trial_budget_sha256;
   const bool existing_budget = !policy.trial_budget_must_be_missing && policy.trial_budget_sha256 &&
@@ -106,25 +111,46 @@ inline constexpr bool local_conversation_scope_complete(const K151ConversationPo
                std::ranges::any_of(*policy.reboot_trial_id, [](auto byte) { return byte != 0; });
       break;
     case K151ConversationBuildMode::hold:
-      return false;
+      return std::nullopt;
   }
-  // Device observations are a separate output basis for a single paid turn.
-  // The final HOLD verdict on the other path means its measured-output checks passed.
-  const bool output_reviewed = policy.one_turn_device_evidence
-      ? policy.mode == K151ConversationBuildMode::one_paid_turn &&
-        policy.one_turn_device_evidence->complete() && policy.output.exact_board_revision_verified &&
-        policy.output.exclusive_i2c_ownership_verified &&
-        policy.output.dma_tx_empty_and_codec_idle_observable
-      : assess_k151_output(policy.output) == OutputBlock::hold_image_never_enables_audio;
-  return scoped && output_reviewed && policy.physical_lcd_verified && policy.exclusive_i2s0_verified &&
-         policy.paid_scope_approved && policy.budget_scope_approved &&
-         std::ranges::any_of(policy.expected_factory_identity, [](auto value) { return value != 0; });
+  if (!scoped || !policy.physical_lcd_verified || !policy.exclusive_i2s0_verified ||
+      !policy.paid_scope_approved || !policy.budget_scope_approved ||
+      std::ranges::all_of(policy.expected_factory_identity, [](auto value) { return value == 0; }))
+    return std::nullopt;
+
+  // Both functional paths require local board, bus and shutdown observability.
+  const bool output_observable = policy.output.exact_board_revision_verified &&
+      policy.output.exclusive_i2c_ownership_verified &&
+      policy.output.dma_tx_empty_and_codec_idle_observable;
+  if (policy.functional_stop_evidence) {
+    if (!output_observable || policy.one_turn_device_evidence ||
+        (policy.mode != K151ConversationBuildMode::continuous &&
+         policy.mode != K151ConversationBuildMode::reboot_trial))
+      return std::nullopt;
+    const auto verdict = assess_k151_functional_stop(*policy.functional_stop_evidence);
+    if (!verdict.functional_evidence_accepted_by_owner) return std::nullopt;
+    return verdict;
+  }
+  if (policy.one_turn_device_evidence) {
+    if (!output_observable || policy.mode != K151ConversationBuildMode::one_paid_turn ||
+        !policy.one_turn_device_evidence->complete())
+      return std::nullopt;
+    return K151StopEvidenceVerdict{};
+  }
+  const auto measured = review_k151_output(policy.output);
+  if (!measured.measurements_verified) return std::nullopt;
+  return K151StopEvidenceVerdict{.electrical_safety_proven = measured.measurements_verified};
 }
 
-inline K151ConversationBootStage conversation_boot_stage(
+inline constexpr bool local_conversation_scope_complete(const K151ConversationPolicy& policy) {
+  return review_local_conversation_scope(policy).has_value();
+}
+
+namespace detail {
+
+inline K151ConversationBootStage conversation_board_boot_stage(
     const K151ConversationPolicy& policy, const K151ConversationBootFacts& boot) {
   using Stage = K151ConversationBootStage;
-  if (!local_conversation_scope_complete(policy)) return Stage::policy;
   if (!boot.esp32s3 || boot.chip_revision != 2) return Stage::chip;
   if (policy.expected_factory_identity != boot.factory_identity_sha256) return Stage::identity;
   if (!boot.ota1 || !k151::board_probe_location_allowed(boot.slot_offset, boot.slot_bytes,
@@ -141,15 +167,25 @@ inline K151ConversationBootStage conversation_boot_stage(
   return Stage::ready;
 }
 
+} // namespace detail
+
+inline K151ConversationBootStage conversation_boot_stage(
+    const K151ConversationPolicy& policy, const K151ConversationBootFacts& boot) {
+  if (!local_conversation_scope_complete(policy)) return K151ConversationBootStage::policy;
+  return detail::conversation_board_boot_stage(policy, boot);
+}
+
 inline std::optional<K151AdmittedConversation> admit_conversation_boot(
     const K151ConversationPolicy& policy, const K151ConversationBootFacts& boot) {
-  if (conversation_boot_stage(policy, boot) != K151ConversationBootStage::ready)
+  const auto stop_evidence = review_local_conversation_scope(policy);
+  if (!stop_evidence ||
+      detail::conversation_board_boot_stage(policy, boot) != K151ConversationBootStage::ready)
     return std::nullopt;
   return K151AdmittedConversation{
       {policy.output.exact_board_revision_verified, policy.exclusive_i2s0_verified},
       policy.physical_lcd_verified, policy.paid_scope_approved, policy.budget_scope_approved,
       policy.allow_first_budget, policy.mode, policy.owner_hmac_slot, policy.reversible_owner_unlock,
-      policy.reboot_trial_id};
+      policy.reboot_trial_id, *stop_evidence};
 }
 
 inline bool matches_reviewed_trial_budget(const K151ConversationPolicy& policy, bool missing,
@@ -167,6 +203,7 @@ struct ReadValue;
 const K151ConversationPolicy& k151_local_conversation_policy();
 #ifdef STACKCHAN_K151_PRIVATE_POLICY
 const char* k151_local_release_marker();
+const char* k151_local_policy_b_marker();
 #endif
 bool k151_local_trial_budget_matches(const ReadValue& read);
 bool k151_conversation_boot_armed();

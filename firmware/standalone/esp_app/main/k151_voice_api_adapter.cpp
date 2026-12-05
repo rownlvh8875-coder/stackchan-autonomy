@@ -19,12 +19,13 @@ bool K151HttpChannel::post_once(
   const auto live_network = [this]() {
     return owner_.load() && network_.live_network_ready() && owner_.load();
   };
-  if (!spend_dispatch || !live_network() || !consent_.load() || stop_.load()) return false;
-  if (req.stage == VoiceApiStage::synthesize && req.model == kRealtimeSpeechModel) {
+  if (model_check_ || !spend_dispatch || !live_network() || !consent_.load() || stop_.load())
+    return false;
+  if (req.stage == VoiceApiStage::synthesize && realtime_speech_model(req.model)) {
     EphemeralApiKey key;
     return req.fixed_path == kRealtimeSpeechPath && network_.copy_api_key(key) &&
            realtime_.synthesize_once(req, key.view(), live_network, consent_, stop_,
-                                     spend_dispatch, body, completed_ms);
+                                     spend_dispatch, body, completed_ms, model_check_);
   }
   httpwire::Endpoint endpoint;
   switch (req.stage) {
@@ -49,10 +50,12 @@ bool K151HttpChannel::post_once(
   // post_once() consumes spend_dispatch() exactly once before establishing
   // TLS. The durable budget was ALREADY spent by OfflineVoiceCycle::stage;
   // this callback consumes only the separate in-RAM session-epoch ticket.
-  if (!http_.post_once(posted, one_request_key.view(), live_network,
-                       consent_, stop_, spend_dispatch, result)) return false;
+  const bool sent = http_.post_once(posted, one_request_key.view(), live_network,
+                                    consent_, stop_, spend_dispatch, result);
   one_request_key.clear();
   if (stop_.load() || !consent_.load() || !live_network()) return false;
+  model_check_ = model_access_denied(result.status);
+  if (!sent || model_check_) return false;
   completed_ms = result.received_ms;
   body = std::move(result.body);
   return !body.empty();

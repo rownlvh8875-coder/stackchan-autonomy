@@ -13,7 +13,8 @@ class K151RealtimeSpeechPort final {
                        const std::function<bool()>& network_ready,
                        const std::atomic_bool& consent, const std::atomic_bool& stop,
                        const std::function<bool()>& spend_dispatch,
-                       std::vector<uint8_t>& pcm24k, uint64_t& completed_ms) const;
+                       std::vector<uint8_t>& pcm24k, uint64_t& completed_ms,
+                       bool& model_check) const;
 };
 
 } // namespace stackchan::standalone

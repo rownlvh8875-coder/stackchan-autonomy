@@ -19,8 +19,12 @@ def metadata(path: Path) -> dict[str, int | str]:
     return {"size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
-def verify_realtime_transport(app: bytes) -> None:
-    if b"/v1/realtime?model=gpt-realtime-2.1-mini" not in app:
+def verify_realtime_transport(app: bytes, *, require_owner_model: bool = False) -> None:
+    owner_route = b"/v1/realtime?model=\0" in app
+    legacy_route = b"/v1/realtime?model=gpt-realtime-2.1-mini\0" in app
+    if require_owner_model and (not owner_route or legacy_route):
+        raise ValueError("missing exclusive owner-selected Realtime synthesis path")
+    if not (owner_route or legacy_route):
         raise ValueError("missing linked Realtime synthesis path")
     if any(message in app for message in (b"Error write Upgrade header", b"Write upgrade request")):
         raise ValueError("WebSocket upgrade diagnostics can expose the credential")

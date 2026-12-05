@@ -22,6 +22,8 @@ from scps_reference import OfflineDeviceEmulator  # noqa: E402
 from scps_usb_cli import run_pairing  # noqa: E402
 from scps_usb_wire import Frame, Op, ScpsWireError, decode, encode, read_one, write_one  # noqa: E402
 
+MODEL = "gpt-realtime-2.1-mini"
+
 
 class FakePort:
     """Emulates serial byte fragments and two local physical decisions."""
@@ -81,7 +83,9 @@ def test_wire_all_opcode_shapes_and_crc():
     with pytest.raises(ScpsWireError):
         decode(bytes(corrupted))
     with pytest.raises(ScpsWireError):
-        encode(Frame(Op.SEALED, bytes(360)))
+        encode(Frame(Op.SEALED, bytes(361)))
+    maximum = Frame(Op.SEALED, bytes(360))
+    assert decode(encode(maximum)) == maximum
 
 
 def test_local_fault_report_cannot_advance_setup():
@@ -101,6 +105,7 @@ def test_full_encrypted_pairing_and_no_secret_echo(prefix):
     api = "synthetic-not-real-api-key-012345"
     entries = iter(
         [
+            MODEL,
             "HomeNetwork",
         ]
     )
@@ -118,6 +123,7 @@ def test_full_encrypted_pairing_and_no_secret_echo(prefix):
     assert port.credentials is not None
     assert port.credentials.password == password
     assert port.credentials.api_key == api
+    assert port.credentials.speech_model == MODEL
     assert [x.op for x in port.writes] == [Op.PC_HELLO, Op.SEALED]
     assert password not in repr(port.writes)
     assert api not in repr(port.writes)
@@ -206,6 +212,7 @@ def test_saved_sources_run_only_after_matching_local_code(matches):
             say=messages.append,
             load_wifi=read_wifi,
             load_api_key=read_key,
+            speech_model=MODEL,
         )
 
     if not matches:
@@ -243,6 +250,7 @@ def test_unavailable_saved_wifi_uses_manual_wifi_and_keeps_saved_key():
         say=lambda _: None,
         load_wifi=lambda: None,
         load_api_key=lambda: key,
+        speech_model=MODEL,
     )
     assert port.credentials.ssid == b"synthetic-network"
     assert port.credentials.api_key == key
@@ -273,6 +281,7 @@ def test_unavailable_hidden_input_aborts_before_echoing_or_sending_secrets(
             text_input=lambda prompt: port.sas if "8 digits" in prompt else "SyntheticNetwork",
             hidden_input=hidden_input,
             say=lambda _: None,
+            speech_model=MODEL,
         )
     assert fallback_reads == [] and terminal.getvalue() == ""
     assert port.credentials is None
@@ -290,6 +299,20 @@ def test_wrong_sas_never_sends_credentials():
         )
     assert all(x.op is not Op.SEALED for x in port.writes)
     assert port.writes[-1].op is Op.STOP
+
+
+def test_missing_speech_model_aborts_before_reading_or_sending_credentials():
+    port = FakePort()
+    with pytest.raises(ScpsWireError, match="supported speech model"):
+        run_pairing(
+            port,
+            text_input=lambda prompt: port.sas if "8 digits" in prompt else "",
+            load_wifi=lambda: pytest.fail("Wi-Fi credentials must not be read"),
+            hidden_input=lambda _: pytest.fail("secret prompt before model selection"),
+            say=lambda _: None,
+        )
+    assert port.credentials is None
+    assert [frame.op for frame in port.writes] == [Op.PC_HELLO, Op.STOP]
 
 
 def test_unexpected_status_never_prompts_secret():
