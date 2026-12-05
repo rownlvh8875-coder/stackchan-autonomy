@@ -28,7 +28,7 @@ def test_secure_setup_is_dormant_and_separate_from_scfg():
 def test_sas_display_is_separately_gated_without_lcd_init():
     root = Path(__file__).resolve().parents[1]
     header = (root / "esp_app" / "main" / "k151_setup_lvgl.hpp").read_text()
-    view = (root / "esp_app" / "main" / "k151_setup_lvgl.cpp").read_text()
+    view = (root / "esp_app" / "main" / "k151_setup_lvgl.cpp").read_text(encoding="utf-8")
     assert "present_pairing_sas(" in header
     assert "trusted_display" in view
     assert "lvgl_lock_held" in view

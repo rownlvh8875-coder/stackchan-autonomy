@@ -6,7 +6,7 @@ from pathlib import Path
 def test_lcd_only_linked_with_panel_and_external_lock_preconditions():
     root = Path(__file__).resolve().parents[1]
     boot = (root / "esp_app" / "main" / "app_main.cpp").read_text()
-    bridge = (root / "esp_app" / "main" / "k151_setup_lvgl.cpp").read_text()
+    bridge = (root / "esp_app" / "main" / "k151_setup_lvgl.cpp").read_text(encoding="utf-8")
     header = (root / "esp_app" / "main" / "k151_setup_lvgl.hpp").read_text()
     assert "K151SetupLvgl::compiled_link_marker()" in boot
     assert "K151SetupLvgl view" not in boot
