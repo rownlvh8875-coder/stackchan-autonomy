@@ -11,6 +11,13 @@ from enum import StrEnum
 from typing import Literal
 
 PreflightFactoryBoot = Literal["requested", "unconfirmed"]
+PcPreflightFailure = Literal[
+    "secure_console_unavailable",
+    "setup_dependencies_unavailable",
+    "saved_api_key_invalid",
+    "saved_wifi_invalid",
+    "local_check_failed",
+]
 REBOOT_TRIAL_PAID_TURNS = {"before_reboot": 1, "after_reboot": 2}
 REBOOT_TRIAL_BUDGET_KEYS = ("sc_gpt/budget", "sc_gpt/trial_ckpt")
 
@@ -24,6 +31,7 @@ def matches_reboot_trial_cap(value: object) -> bool:
 
 
 class TrialStep(StrEnum):
+    PC_PREFLIGHT = "pc_preflight"
     PREFLIGHT = "preflight"
     CLAIM_ONCE = "claim_once"
     WRITE_APP = "write_app"
@@ -63,6 +71,7 @@ class TrialResult:
     trial_failure: TrialStep | None = None
     recovery_failure: TrialStep | None = None
     preflight_factory_boot: PreflightFactoryBoot | None = None
+    pc_preflight_failure: PcPreflightFailure | None = None
 
     @property
     def factory_boot_requested(self) -> bool:

@@ -18,8 +18,8 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
+from scps_models import SPEECH_MODELS
 from scps_reference import (
-    SPEECH_MODELS,
     PcSession,
     validate_api_key,
     validate_wifi_credentials,

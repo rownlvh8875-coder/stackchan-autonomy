@@ -45,6 +45,7 @@ def review(tmp_path, monkeypatch):
         "private_board_policy_embedded": True,
         "install_authorized": False,
         "runtime_budget_write_scope": "sc_gpt/budget",
+        "speech_model": "gpt-realtime-2.1-mini",
         "write_offset": 0x510000,
         "write_bytes": len(app),
         "erase_span_bytes": 4096,
@@ -80,6 +81,26 @@ def review(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     return paths, review_path, approve_path
+
+
+@pytest.mark.parametrize("model", [None, "unsupported-model", ["gpt-realtime-2.1-mini"]])
+def test_model_must_be_reviewed_and_allowlisted_before_any_backend(review, model):
+    paths, manifest, approval = review
+    reviewed = json.loads(manifest.read_bytes())
+    if model is None:
+        del reviewed["speech_model"]
+    else:
+        reviewed["speech_model"] = model
+    manifest.write_text(json.dumps(reviewed), encoding="utf-8")
+    approved = json.loads(approval.read_bytes())
+    approved["review_sha256"] = digest(manifest.read_bytes())
+    approval.write_text(json.dumps(approved), encoding="utf-8")
+
+    result = run_bound(
+        paths, lambda *_: pytest.fail("model validation opened the backend"), port="COM3"
+    )
+    assert result.approval_rejected
+    assert not (paths.review_dir / "install-started.json").exists()
 
 
 @pytest.mark.parametrize("missing", ["install_and_restore_ota1", "one_paid_turn", "restore_nvs"])
@@ -243,6 +264,41 @@ def test_recovery_can_resume_after_a_failed_reconnect(review):
     assert result.factory_boot_requested and result.recovery_failure is None
     assert TrialStep.WRITE_APP not in seen and TrialStep.BOOT_AND_RUN_ONE_TURN not in seen
     assert TrialStep.WRITE_ORIGINAL_OTA1 in seen and TrialStep.WRITE_PRETRIAL_NVS in seen
+
+
+def test_recovery_accepts_claimed_legacy_review_without_model_or_pc_setup(review):
+    paths, manifest, approval = review
+    reviewed = json.loads(manifest.read_bytes())
+    del reviewed["speech_model"]
+    manifest.write_text(json.dumps(reviewed), encoding="utf-8")
+    approved = json.loads(approval.read_bytes())
+    approved["review_sha256"] = digest(manifest.read_bytes())
+    approval.write_text(json.dumps(approved), encoding="utf-8")
+    claim = paths.review_dir / "install-started.json"
+    header = {
+        "review_sha256": approved["review_sha256"],
+        "approval_sha256": digest(approval.read_bytes()),
+        "port": "COM3",
+    }
+    claim.write_bytes(
+        (
+            json.dumps(header, sort_keys=True)
+            + "\n"
+            + json.dumps({"phase": "record_trial_boot_intent"})
+            + "\n"
+        ).encode("ascii")
+    )
+    steps = []
+    result = run_bound(
+        paths,
+        lambda step, _: steps.append(step) or True,
+        port="COM3",
+        recover_only=True,
+        pc_preflight=lambda: pytest.fail("recovery tried to read local credentials"),
+    )
+    assert result.recovery_failure is None and result.factory_boot_requested
+    assert TrialStep.WRITE_ORIGINAL_OTA1 in steps and TrialStep.WRITE_PRETRIAL_NVS in steps
+    assert TrialStep.WRITE_APP not in steps and TrialStep.BOOT_AND_RUN_ONE_TURN not in steps
 
 
 @pytest.mark.parametrize("change", ["missing", "port", "approval", "torn", "in_use", "old"])

@@ -1,6 +1,7 @@
 """Run a locally approved K151 voice trial and recovery in a Windows console."""
 
 import argparse
+import getpass
 import json
 import re
 import signal
@@ -14,7 +15,71 @@ from pathlib import Path
 
 from paid_trial_binding import PaidTrialPaths
 from paid_trial_rom import run_rom_paid_trial
-from paid_trial_sequence import TrialResult
+from paid_trial_sequence import PcPreflightFailure, TrialResult
+
+
+def _interactive_console() -> bool:
+    return bool(
+        sys.platform == "win32"
+        and sys.stdin
+        and sys.stdout
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+    )
+
+
+def _windows_secure_console_available() -> bool:
+    if (
+        not _interactive_console()
+        or sys.stdin is not sys.__stdin__
+        or getpass.getpass is not getpass.win_getpass
+    ):
+        return False
+    from ctypes import POINTER, WinDLL, byref, wintypes
+    from msvcrt import get_osfhandle
+
+    try:
+        get_mode = WinDLL("kernel32", winmode=0x800).GetConsoleMode
+        get_mode.argtypes = (wintypes.HANDLE, POINTER(wintypes.DWORD))
+        get_mode.restype = wintypes.BOOL
+        mode = wintypes.DWORD()
+        # Check the inherited console handles without reading or changing the terminal.
+        return all(
+            get_mode(get_osfhandle(stream.fileno()), byref(mode))
+            for stream in (sys.stdin, sys.__stdout__)
+        )
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _check_pc_setup(
+    reuse_openai_env: Path | None, reuse_connected_wifi: bool
+) -> PcPreflightFailure | None:
+    if not _windows_secure_console_available():
+        return "secure_console_unavailable"
+    try:
+        credentials = import_module("scps_reference")
+        saved_setup = import_module("scps_saved_setup")
+    except (ImportError, OSError):
+        return "setup_dependencies_unavailable"
+
+    if reuse_openai_env is not None:
+        try:
+            api_key = saved_setup.load_openai_key(reuse_openai_env)
+            if api_key is None:
+                return "saved_api_key_invalid"
+            credentials.validate_api_key(api_key)
+        except (OSError, ValueError):
+            return "saved_api_key_invalid"
+    if reuse_connected_wifi:
+        try:
+            wifi = saved_setup.load_connected_wifi()
+            if wifi is None:
+                return "saved_wifi_invalid"
+            credentials.validate_wifi_credentials(*wifi)
+        except (OSError, ValueError):
+            return "saved_wifi_invalid"
+    return None
 
 
 def _windows_port_available(port: str) -> bool:
@@ -182,7 +247,7 @@ def run_operator_paid_trial(
 ) -> TrialResult:
     """Connect the existing ROM and SCPS tools. The caller checks port occupancy."""
     # The ROM adapter suppresses its output while invoking the port check.
-    interactive_console = sys.platform == "win32" and sys.stdin.isatty() and sys.stdout.isatty()
+    interactive_console = _interactive_console()
     serial_number = None
 
     def k151_ports():
@@ -202,9 +267,6 @@ def run_operator_paid_trial(
             return False
         if port_available(selected) is not True:
             return False
-        # Missing pairing dependencies must be detected before the trial image is written.
-        if not recover_only:
-            import_module("scps_reference")
         serial_number = observed
         return True
 
@@ -216,7 +278,7 @@ def run_operator_paid_trial(
             for item in k151_ports()
         )
 
-    def pair():
+    def pair(speech_model: str):
         if not _wait_for(lambda: present(port), 15, time.monotonic, time.sleep):
             return False
         command = [
@@ -225,6 +287,8 @@ def run_operator_paid_trial(
             "--port",
             port,
             "--interactive",
+            "--speech-model",
+            speech_model,
             "--failure-receipt",
             str(paths.review_dir / "setup-failure.json"),
         ]
@@ -246,8 +310,8 @@ def run_operator_paid_trial(
         available,
         None
         if recover_only
-        else lambda: exercise(
-            pair,
+        else lambda speech_model: exercise(
+            lambda: pair(speech_model),
             present,
             read_key,
             lambda message: print(message, flush=True),
@@ -257,6 +321,9 @@ def run_operator_paid_trial(
         ),
         recover_only=recover_only,
         reboot_trial=reboot_trial,
+        pc_preflight=None
+        if recover_only
+        else lambda: _check_pc_setup(reuse_openai_env, reuse_connected_wifi),
     )
 
 

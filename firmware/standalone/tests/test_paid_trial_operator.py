@@ -1,5 +1,7 @@
 """Exercise the approved one-turn operator sequence without opening any ports."""
 
+import ctypes
+import hashlib
 import json
 import signal
 import subprocess
@@ -15,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import paid_trial_operator as operator_tool  # noqa: E402
 from paid_trial_sequence import TrialStep  # noqa: E402
+from scps_models import SPEECH_MODELS  # noqa: E402
 from test_paid_trial_binding import reboot_review as reboot_review_fixture  # noqa: E402
 from test_paid_trial_binding import review as review_fixture  # noqa: E402
 from test_paid_trial_binding import run_bound_paid_trial  # noqa: E402
@@ -41,6 +44,106 @@ def trial_args(paths):
     ]
 
 
+@pytest.mark.parametrize("unavailable", [None, "replaced_stdin", "output_handle", "echo_fallback"])
+def test_windows_secure_console_checks_getpass_and_console_handles(monkeypatch, unavailable):
+    def stream(fd):
+        return SimpleNamespace(isatty=lambda: True, fileno=lambda: fd)
+
+    input_stream, output_stream = stream(1), stream(2)
+    console = SimpleNamespace(
+        platform="win32",
+        stdin=stream(11) if unavailable == "replaced_stdin" else input_stream,
+        __stdin__=input_stream,
+        stdout=output_stream,
+        __stdout__=output_stream,
+    )
+    windows_getpass = object()
+    getpass_api = SimpleNamespace(
+        getpass=object() if unavailable == "echo_fallback" else windows_getpass,
+        win_getpass=windows_getpass,
+    )
+    checked_handles = []
+
+    def get_mode(handle, _):
+        checked_handles.append(handle)
+        return handle != 102 or unavailable != "output_handle"
+
+    monkeypatch.setattr(operator_tool, "sys", console)
+    monkeypatch.setattr(operator_tool, "getpass", getpass_api)
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=lambda fd: fd + 100))
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *_args, **_kwargs: SimpleNamespace(GetConsoleMode=get_mode),
+        raising=False,
+    )
+
+    assert operator_tool._windows_secure_console_available() is (unavailable is None)
+    assert checked_handles == (
+        [] if unavailable in {"replaced_stdin", "echo_fallback"} else [101, 102]
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure", "flags", "reason"),
+    [
+        ("console", [], "secure_console_unavailable"),
+        ("key_missing", ["--reuse-openai-env", "synthetic.env"], "saved_api_key_invalid"),
+        ("key_invalid", ["--reuse-openai-env", "synthetic.env"], "saved_api_key_invalid"),
+        ("wifi_missing", ["--reuse-connected-wifi"], "saved_wifi_invalid"),
+        ("wifi_invalid", ["--reuse-connected-wifi"], "saved_wifi_invalid"),
+    ],
+)
+def test_cli_pc_preflight_refuses_before_serial_or_one_time_claim(
+    reboot_review, monkeypatch, capsys, failure, flags, reason
+):
+    paths, _, _ = reboot_review
+
+    def no_device(*_, **__):
+        pytest.fail("PC setup failure reached the physical backend")
+
+    def load_key(_):
+        assert failure in {"key_missing", "key_invalid"}
+        return "synthetic rejected key" if failure == "key_invalid" else None
+
+    def load_wifi():
+        assert failure in {"wifi_missing", "wifi_invalid"}
+        return (b"synthetic private SSID", "short-p") if failure == "wifi_invalid" else None
+
+    def invalid(*_):
+        raise ValueError("synthetic detail that could contain credentials")
+
+    monkeypatch.setattr(
+        operator_tool,
+        "_windows_secure_console_available",
+        lambda: failure != "console",
+        raising=False,
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "scps_reference",
+        SimpleNamespace(validate_api_key=invalid, validate_wifi_credentials=invalid),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "scps_saved_setup",
+        SimpleNamespace(load_openai_key=load_key, load_connected_wifi=load_wifi),
+    )
+    monkeypatch.setattr(list_ports, "comports", no_device)
+    monkeypatch.setattr("paid_trial_rom._load_esptool", no_device)
+    monkeypatch.setattr(operator_tool, "_windows_port_available", no_device)
+    monkeypatch.setattr(operator_tool.subprocess, "run", no_device)
+
+    status = operator_tool.main(["--execute", "--reboot-trial", *trial_args(paths), *flags])
+    output = capsys.readouterr().out
+    result = json.loads(output.splitlines()[-1])
+    assert status == 2
+    assert result["pc_preflight_failure"] == reason
+    assert not result["install_attempted"]
+    assert not (paths.review_dir / "install-started.json").exists()
+    assert "synthetic" not in output
+
+
 def test_cli_needs_explicit_execution_and_all_approvals(review, monkeypatch, capsys):
     paths, _, approval = review
 
@@ -49,6 +152,7 @@ def test_cli_needs_explicit_execution_and_all_approvals(review, monkeypatch, cap
 
     monkeypatch.setattr(list_ports, "comports", never)
     monkeypatch.setattr("paid_trial_rom._load_esptool", never)
+    monkeypatch.setattr(operator_tool, "_check_pc_setup", never)
     with pytest.raises(SystemExit) as denied:
         operator_tool.main(trial_args(paths))
     assert denied.value.code == 2
@@ -234,7 +338,17 @@ def test_cli_waits_for_original_usb_identity_and_restores_reviewed_ranges(
     review, monkeypatch, capsys, outcome, request
 ):
     combined = outcome.startswith("reboot_")
-    paths, _, _ = request.getfixturevalue("reboot_review") if combined else review
+    paths, manifest, approval = request.getfixturevalue("reboot_review") if combined else review
+    reviewed_model = "gpt-realtime-2.1-mini"
+    if outcome == "saved_setup":
+        reviewed_model = "synthetic-reviewed-model"
+        monkeypatch.setitem(SPEECH_MODELS, reviewed_model, 99)
+        reviewed = json.loads(manifest.read_bytes())
+        reviewed["speech_model"] = reviewed_model
+        manifest.write_text(json.dumps(reviewed), encoding="utf-8")
+        approved = json.loads(approval.read_bytes())
+        approved["review_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        approval.write_text(json.dumps(approved), encoding="utf-8")
     device = Tool(paths)
     operator = SimulatedOperator()
     original = SimpleNamespace(vid=0x303A, pid=0x1001, device="COM3", serial_number="original")
@@ -283,6 +397,8 @@ def test_cli_waits_for_original_usb_identity_and_restores_reviewed_ranges(
             "--port",
             "COM3",
             "--interactive",
+            "--speech-model",
+            reviewed_model,
             "--failure-receipt",
             str(paths.review_dir / "setup-failure.json"),
             *source_options,
@@ -338,7 +454,33 @@ def test_cli_waits_for_original_usb_identity_and_restores_reviewed_ranges(
     monkeypatch.setattr(operator_tool.subprocess, "run", run_pairing)
     monkeypatch.setattr(list_ports, "comports", ports)
     monkeypatch.setitem(sys.modules, "msvcrt", keyboard)
-    monkeypatch.setitem(sys.modules, "scps_reference", SimpleNamespace(PcSession=object))
+    monkeypatch.setattr(operator_tool, "_windows_secure_console_available", lambda: True)
+
+    def saved_key(path):
+        assert path == paths.review_dir / "synthetic.env" and not device.events
+        return "synthetic-valid-api-key"
+
+    def saved_wifi():
+        assert not device.events
+        return (b"synthetic network", "synthetic passphrase")
+
+    def valid_key(key):
+        assert key == "synthetic-valid-api-key" and not device.events
+
+    def valid_wifi(ssid, password):
+        assert (ssid, password) == (b"synthetic network", "synthetic passphrase")
+        assert not device.events
+
+    monkeypatch.setitem(
+        sys.modules,
+        "scps_reference",
+        SimpleNamespace(validate_api_key=valid_key, validate_wifi_credentials=valid_wifi),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "scps_saved_setup",
+        SimpleNamespace(load_openai_key=saved_key, load_connected_wifi=saved_wifi),
+    )
 
     def detect(port, **args):
         assert port == "COM3"

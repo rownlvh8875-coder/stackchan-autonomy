@@ -18,6 +18,7 @@ from test_resource_bench_image import pack as resource_pack  # noqa: E402
 pinned_pack = resource_pack
 
 PROJECT = b"k151_conversation_review"
+MODEL = "gpt-realtime-2.1-mini"
 REVIEW = b"W (%lu) %s: K151_CONVERSATION_REVIEW_NO_RELEASE\n\0"
 ONE_TURN = b"K151_CONVERSATION_LOCAL_RELEASE_ONE_PAID_TURN\0"
 DEVICE_OBSERVED = b"K151_CONVERSATION_LOCAL_RELEASE_ONE_PAID_TURN_DEVICE_OBSERVED\0"
@@ -66,13 +67,14 @@ def test_private_review_requires_one_turn_marker_and_keeps_approval_unset(
     pinned_pack, marker, basis
 ):
     fixture = image(pinned_pack + marker + STATUS + ROUTE, project=PROJECT)
-    report = inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_one_turn=True)
+    report = inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_one_turn=True, speech_model=MODEL)
     assert report["private_board_policy_embedded"] is True
+    assert report["speech_model"] == MODEL
     assert report["install_authorized"] is False and report["paid_api_called"] is False
     assert report["one_turn_output_basis"] == basis
     assert report["physical_output_or_stop_proven"] is False
     with pytest.raises(ValueError, match="NVS"):
-        inspect_image(fixture, ELF_SHA, TABLE, local_one_turn=True)
+        inspect_image(fixture, ELF_SHA, TABLE, local_one_turn=True, speech_model=MODEL)
 
 
 @pytest.mark.parametrize(
@@ -91,7 +93,7 @@ def test_private_review_requires_one_turn_marker_and_keeps_approval_unset(
 def test_private_review_rejects_other_build_modes(pinned_pack, markers):
     fixture = image(pinned_pack + markers + STATUS + ROUTE, project=PROJECT)
     with pytest.raises(ValueError):
-        inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_one_turn=True)
+        inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_one_turn=True, speech_model=MODEL)
 
 
 @pytest.mark.parametrize("mode", ["--local-one-turn", "--local-reboot-trial"])
@@ -146,13 +148,16 @@ REBOOT_STATUS = b"Reboot ready. Power off and on.\0Previous budget verified\0"
 
 def test_reboot_review_binds_separate_cap_and_nvs_scope(pinned_pack):
     fixture = image(pinned_pack + REBOOT_TRIAL + STATUS + REBOOT_STATUS + ROUTE, project=PROJECT)
-    report = inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True)
+    report = inspect_image(
+        fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True, speech_model=MODEL
+    )
     assert report["kind"] == "LOCAL_REBOOT_PAID_TRIAL_REVIEW"
+    assert report["speech_model"] == MODEL
     assert report["reboot_trial_paid_turns"] == {"before_reboot": 1, "after_reboot": 2}
     assert report["runtime_budget_write_scope"] == ["sc_gpt/budget", "sc_gpt/trial_ckpt"]
     assert report["install_authorized"] is False and report["paid_api_called"] is False
     with pytest.raises(ValueError, match="NVS"):
-        inspect_image(fixture, ELF_SHA, TABLE, local_reboot_trial=True)
+        inspect_image(fixture, ELF_SHA, TABLE, local_reboot_trial=True, speech_model=MODEL)
 
 
 @pytest.mark.parametrize(
@@ -170,7 +175,7 @@ def test_reboot_review_binds_separate_cap_and_nvs_scope(pinned_pack):
 def test_combined_review_refuses_incompatible_images(pinned_pack, markers, status):
     fixture = image(pinned_pack + markers + status + ROUTE, project=PROJECT)
     with pytest.raises(ValueError):
-        inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True)
+        inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True, speech_model=MODEL)
 
 
 def test_policy_b_owner_receipt_matches_documented_decision():
@@ -190,7 +195,9 @@ def test_policy_b_owner_receipt_matches_documented_decision():
 def test_policy_b_reboot_review_requires_owner_model_and_final_status(pinned_pack):
     def inspect_policy_b(status, route):
         fixture = image(pinned_pack + REBOOT_TRIAL + POLICY_B + status + route, project=PROJECT)
-        return inspect_image(fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True)
+        return inspect_image(
+            fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True, speech_model=MODEL
+        )
 
     report = inspect_policy_b(STATUS + REBOOT_STATUS, OWNER_ROUTE)
     assert report["output_basis"] == "functional_evidence_accepted_by_owner"
@@ -200,6 +207,18 @@ def test_policy_b_reboot_review_requires_owner_model_and_final_status(pinned_pac
         inspect_policy_b(STATUS + REBOOT_STATUS, ROUTE)
     with pytest.raises(ValueError, match="Standby verified"):
         inspect_policy_b(b"Say Hi StackChan\0" + REBOOT_STATUS, OWNER_ROUTE)
+
+
+@pytest.mark.parametrize("speech_model", [None, "unsupported-model"])
+def test_private_review_rejects_missing_or_unlisted_speech_model(pinned_pack, speech_model):
+    fixture = image(
+        pinned_pack + REBOOT_TRIAL + POLICY_B + STATUS + REBOOT_STATUS + OWNER_ROUTE,
+        project=PROJECT,
+    )
+    with pytest.raises(ValueError, match="allowlisted speech model"):
+        inspect_image(
+            fixture, ELF_SHA, PRIVATE_TABLE, local_reboot_trial=True, speech_model=speech_model
+        )
 
 
 @pytest.mark.parametrize("offline_rehearsal", [False, True])
@@ -235,7 +254,7 @@ def test_reboot_manifest_uses_verified_restore_snapshot(
         }
 
     monkeypatch.setattr(checker, "inspect_pinned_snapshot", read_baseline)
-    args = ["--local-reboot-trial"]
+    args = ["--local-reboot-trial", "--speech-model", MODEL]
     if offline_rehearsal:
         args.append("--offline-nvs-rehearsal")
     for option in (
@@ -273,5 +292,6 @@ def test_reboot_manifest_uses_verified_restore_snapshot(
         assert report["fresh_reboot_state_verified"] is (not offline_rehearsal)
         assert report.get("offline_rehearsal_only", False) is offline_rehearsal
         assert report["runtime_owner_setup_write_scope"] == "sc_owner/owner_cfg_v2"
+        assert report["speech_model"] == MODEL
         assert report["install_authorized"] is False
         assert report["recovery"]["restore_authorized"] is False

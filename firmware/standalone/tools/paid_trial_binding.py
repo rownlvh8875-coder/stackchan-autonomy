@@ -25,6 +25,7 @@ from check_idf_build import verify_realtime_transport
 from esp_app_image import NVS_BYTES, NVS_OFFSET, SLOT_BYTES, SLOT_OFFSET
 from paid_trial_sequence import (
     REBOOT_TRIAL_BUDGET_KEYS,
+    PcPreflightFailure,
     PreflightFactoryBoot,
     TrialResult,
     TrialScopes,
@@ -33,6 +34,7 @@ from paid_trial_sequence import (
     recover_paid_trial,
     run_paid_trial,
 )
+from scps_models import require_speech_model
 
 if os.name == "nt":
     import msvcrt
@@ -65,6 +67,7 @@ class BoundPaidTrial:
     board_reference: bytes = field(repr=False)
     factory_table_sha256: str
     factory_otadata_sha256: str
+    speech_model: str | None
 
 
 def _read_bounded(path: Path, limit: int) -> bytes:
@@ -105,7 +108,12 @@ def _verify_reboot_budget(reviewed: dict, approved: dict, nvs_sha256: str) -> No
 
 
 def _bind_files(
-    paths: PaidTrialPaths, reviewed: dict, approval: dict, *, reboot_trial: bool
+    paths: PaidTrialPaths,
+    reviewed: dict,
+    approval: dict,
+    *,
+    reboot_trial: bool,
+    recover_only: bool = False,
 ) -> BoundPaidTrial:
     size = reviewed["write_bytes"]
     kind = "LOCAL_REBOOT_PAID_TRIAL_REVIEW" if reboot_trial else "LOCAL_ONE_PAID_TURN_REVIEW"
@@ -122,6 +130,7 @@ def _bind_files(
         or reviewed.get("erase_span_bytes") != (size + 4095) // 4096 * 4096
     ):
         raise ValueError("invalid trial app scope")
+    speech_model = None if recover_only else require_speech_model(reviewed.get("speech_model"))
     recovery = reviewed["recovery"]
     if not isinstance(recovery, dict) or recovery.get("restore_authorized") is not False:
         raise ValueError("invalid recovery scope")
@@ -172,6 +181,7 @@ def _bind_files(
         board_reference=board,
         factory_table_sha256=table_hash,
         factory_otadata_sha256=otadata_hash,
+        speech_model=speech_model,
     )
 
 
@@ -211,6 +221,7 @@ def run_bound_paid_trial(
     recover_only: bool = False,
     reboot_trial: bool = False,
     release_preflight: Callable[[], PreflightFactoryBoot | None] | None = None,
+    pc_preflight: Callable[[], PcPreflightFailure | None] | None = None,
 ) -> TrialResult:
     claim = paths.review_dir / "install-started.json"
     if claim.exists() != recover_only:
@@ -239,7 +250,9 @@ def run_bound_paid_trial(
         reviewed = json.loads(document)
         if not isinstance(reviewed, dict):
             return TrialResult(approval_rejected=True)
-        inputs = _bind_files(paths, reviewed, approved, reboot_trial=reboot_trial)
+        inputs = _bind_files(
+            paths, reviewed, approved, reboot_trial=reboot_trial, recover_only=recover_only
+        )
     except (OSError, KeyError, ValueError, TypeError):
         return TrialResult(approval_rejected=True)
 
@@ -298,6 +311,15 @@ def run_bound_paid_trial(
                 trial_boot_possible=TrialStep.RECORD_TRIAL_BOOT_INTENT in phases,
                 factory_boot_possible=TrialStep.RECORD_FACTORY_BOOT_INTENT in phases,
             )
+        if pc_preflight is not None:
+            try:
+                failure = pc_preflight()
+            except (Exception, KeyboardInterrupt, SystemExit):
+                failure = "local_check_failed"
+            if failure is not None:
+                return TrialResult(
+                    trial_failure=TrialStep.PC_PREFLIGHT, pc_preflight_failure=failure
+                )
         result = run_paid_trial(scopes, step_for_review, reboot_trial=reboot_trial)
         # Keep both locks through the same-handle return to factory boot.
         # An existing or partial journal belongs to the recovery path.

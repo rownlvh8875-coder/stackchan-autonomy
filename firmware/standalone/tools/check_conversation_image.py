@@ -13,6 +13,7 @@ from check_trial_budget_snapshot import inspect_pinned_snapshot
 from esp_app_image import SLOT_OFFSET, bind_source_head, validate_source_head
 from offline_factory_recovery import Rejected, verify_trial_restore
 from paid_trial_sequence import REBOOT_TRIAL_BUDGET_KEYS, REBOOT_TRIAL_PAID_TURNS
+from scps_models import require_speech_model
 
 PUBLIC_MARKER = b"K151_CONVERSATION_REVIEW_NO_RELEASE"
 PRIVATE_MARKER = b"K151_CONVERSATION_LOCAL_RELEASE"
@@ -58,9 +59,15 @@ def inspect_image(
     *,
     local_one_turn: bool = False,
     local_reboot_trial: bool = False,
+    speech_model: str | None = None,
 ) -> dict:
     if local_one_turn and local_reboot_trial:
         raise ValueError("choose one local review mode")
+    local = local_one_turn or local_reboot_trial
+    if local:
+        speech_model = require_speech_model(speech_model)
+    elif speech_model is not None:
+        raise ValueError("a speech model is only supported for a private trial review")
     policy_b = POLICY_B_MARKER in app
     if policy_b and not local_reboot_trial:
         raise ValueError("Policy B requires a local reboot trial review")
@@ -91,7 +98,6 @@ def inspect_image(
         if marker not in app:
             raise ValueError(f"missing expected conversation marker {marker!r}")
     verify_realtime_transport(app, require_owner_model=policy_b)
-    local = local_one_turn or local_reboot_trial
     kind = "CONVERSATION_REVIEW_NO_RELEASE"
     if local_reboot_trial:
         kind = "LOCAL_REBOOT_PAID_TRIAL_REVIEW"
@@ -108,6 +114,8 @@ def inspect_image(
         "paid_api_called": False,
         "physical_output_or_stop_proven": False,
     }
+    if local:
+        result["speech_model"] = speech_model
     if local_reboot_trial:
         result.update(
             reboot_trial_paid_turns=dict(REBOOT_TRIAL_PAID_TURNS),
@@ -143,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("factory-a", "factory-b", "factory-ota1", "pretrial-nvs"):
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--factory-sha256")
+    parser.add_argument("--speech-model", help="Explicit speech model choice for the private trial")
     args = parser.parse_args(argv)
     restore = (
         args.factory_a,
@@ -176,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
             args.partition_csv.read_text(encoding="utf-8"),
             local_one_turn=args.local_one_turn,
             local_reboot_trial=args.local_reboot_trial,
+            speech_model=args.speech_model,
         )
         result.update(
             idf_commit=base["idf_commit"],
