@@ -179,6 +179,42 @@ def test_first_frame_header_shares_the_startup_prefix_deadline(monkeypatch):
     assert not port.writes
 
 
+@pytest.mark.parametrize("hello_at", [None, 19.75, 20.25], ids=["absent", "in-time", "late"])
+def test_first_hello_arrival_against_the_existing_twenty_second_window(monkeypatch, hello_at):
+    port = FakePort()
+    queued = bytes(port.rx)
+    port.rx[:] = b"synthetic startup data\r\n"
+    now = 0.0
+    arrived = False
+    original_read = port.read
+
+    def read(size):
+        nonlocal now, arrived
+        if hello_at is not None and now >= hello_at and not arrived:
+            port.rx.extend(queued)
+            arrived = True
+        result = original_read(size)
+        if not result:
+            now += 0.25
+        return result
+
+    monkeypatch.setattr(port, "read", read)
+    monkeypatch.setattr(wire, "time", SimpleNamespace(monotonic=lambda: now))
+    if hello_at == 19.75:
+        assert wire.expect(port, Op.DEVICE_HELLO, 20).op is Op.DEVICE_HELLO
+        assert arrived and now == hello_at and not port.writes
+        return
+
+    def unexpected_input(_):
+        pytest.fail("consulted local credentials without receiving the first frame")
+
+    with pytest.raises(wire.ScpsInvalidFrame) as rejected:
+        run_pairing(port, text_input=unexpected_input, hidden_input=unexpected_input)
+    assert rejected.value.diagnostic == "startup_without_frame"
+    assert now == 20 and not arrived
+    assert [frame.op for frame in port.writes] == [Op.STOP]
+
+
 @pytest.mark.parametrize("matches", [True, False])
 def test_saved_sources_run_only_after_matching_local_code(matches):
     port = FakePort()
