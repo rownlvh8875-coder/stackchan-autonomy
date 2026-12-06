@@ -10,7 +10,7 @@
 namespace stackchan::standalone {
 
 enum class TouchConsentPhase : uint8_t {
-  hold, clear_for_arm, wait_arm_press, arm_press, arm_release,
+  hold, clear_for_arm, wait_arm_press, arm_press, arm_release, retry_clear,
   owner_window, clear_for_confirm, wait_confirm_press,
   confirm_press, confirm_release, confirmed, consumed, stopped, fault
 };
@@ -27,13 +27,16 @@ class HeadTouchConsent final {
   static constexpr uint64_t kArmHoldMs = 3000;
   static constexpr uint64_t kConfirmHoldMs = 3000;
   static constexpr uint64_t kFirstGestureTimeoutMs = 30000;
+  static constexpr uint64_t kRetryGestureTimeoutMs = 60000;
+  static constexpr uint64_t kLiftRetryMs = 5000;
   static constexpr uint64_t kOwnerWindowMs = 120000;
   static constexpr uint64_t kConfirmTicketMs = 15000;
 
   bool begin(bool sensor_driver_exclusively_owned, uint64_t now_ms) {
     if (phase_ != TouchConsentPhase::hold || !sensor_driver_exclusively_owned ||
         now_ms > std::numeric_limits<uint64_t>::max() -
-                      (kOwnerWindowMs + kFirstGestureTimeoutMs)) return false;
+                      (kOwnerWindowMs + (retouch_ ? kRetryGestureTimeoutMs : kFirstGestureTimeoutMs)))
+      return false;
     phase_ = TouchConsentPhase::clear_for_arm;
     began_ms_ = now_ms;
     last_ms_ = now_ms;
@@ -42,6 +45,7 @@ class HeadTouchConsent final {
   }
 
   TouchConsentPhase phase() const { return phase_; }
+  void enable_retouch() { if (phase_ == TouchConsentPhase::hold) retouch_ = true; }
   bool owner_window_open(uint64_t now_ms) const {
     return (phase_ == TouchConsentPhase::owner_window ||
             phase_ == TouchConsentPhase::clear_for_confirm ||
@@ -67,7 +71,8 @@ class HeadTouchConsent final {
     last_ms_ = now_ms;
     if (began_ms_ > now_ms ||
         (phase_ < TouchConsentPhase::owner_window &&
-         now_ms - began_ms_ >= kFirstGestureTimeoutMs)) return fault();
+         now_ms - began_ms_ >= (retouch_ ? kRetryGestureTimeoutMs : kFirstGestureTimeoutMs)))
+      return fault();
     if (phase_ >= TouchConsentPhase::owner_window &&
         now_ms > owner_deadline_ms_) return fault();
     if (phase_ == TouchConsentPhase::confirmed &&
@@ -76,6 +81,7 @@ class HeadTouchConsent final {
                          pad_intensity[1] != 0 || pad_intensity[2] != 0;
     switch (phase_) {
       case TouchConsentPhase::clear_for_arm:
+      case TouchConsentPhase::retry_clear:
         if (stable_release(touched, now_ms)) phase_ = TouchConsentPhase::wait_arm_press;
         break;
       case TouchConsentPhase::wait_arm_press:
@@ -85,7 +91,9 @@ class HeadTouchConsent final {
       case TouchConsentPhase::arm_press:
         if (!touched) { enter_release(TouchConsentPhase::clear_for_arm); }
         else if (now_ms - press_start_ms_ >= kArmHoldMs) {
-          phase_ = TouchConsentPhase::arm_release; release_active_ = false;
+          phase_ = TouchConsentPhase::arm_release;
+          lift_wait_ms_ = now_ms;
+          release_active_ = false;
         }
         break;
       case TouchConsentPhase::arm_release:
@@ -94,6 +102,8 @@ class HeadTouchConsent final {
           owner_deadline_ms_ = now_ms + kOwnerWindowMs;
           return TouchConsentEvent::owner_window_open;
         }
+        if (retouch_ && now_ms - lift_wait_ms_ >= kLiftRetryMs)
+          enter_release(TouchConsentPhase::retry_clear);
         break;
       case TouchConsentPhase::owner_window:
         break;
@@ -173,9 +183,11 @@ class HeadTouchConsent final {
   uint64_t last_ms_ = 0;
   uint64_t began_ms_ = 0;
   uint64_t press_start_ms_ = 0;
+  uint64_t lift_wait_ms_ = 0;
   uint64_t release_start_ms_ = 0;
   uint64_t owner_deadline_ms_ = 0;
   uint64_t confirm_deadline_ms_ = 0;
   bool release_active_ = false;
+  bool retouch_ = false;
 };
 }  // namespace stackchan::standalone

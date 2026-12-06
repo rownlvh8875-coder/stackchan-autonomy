@@ -17,6 +17,7 @@ constexpr uint32_t kTxBuffer=512,kRxBuffer=512;
 constexpr uint32_t kTxTicks=0;
 constexpr uint32_t kFinalTxMs=250;
 constexpr uint64_t kSessionMaxMs=120000;
+constexpr uint64_t kHelloResendMs=2000;
 
 #if !defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED)
 bool open_scps_driver() {
@@ -100,6 +101,10 @@ std::optional<scpswire::SetupFailure> K151ScpsUsbPort::start(
   began_ms_=now;
   state_=State::wait_pc_hello;
   const bool sent=send(scpswire::Op::device_hello,hello);
+  if (sent && resend_hello_) {
+    retained_hello_ = hello; // Same ephemeral public key and nonce for this handshake.
+    last_hello_ms_ = now;
+  }
   std::fill(hello.begin(),hello.end(),uint8_t(0));
   if(!sent) return abort_start(Failure::hello_write);
   return std::nullopt;
@@ -111,6 +116,7 @@ bool K151ScpsUsbPort::process(const scpswire::Frame& f,uint64_t now,
   if(stop_.load() || !touch_.owner_window_open(now))return fault();
   if(f.kind==scpswire::Op::stop)return fault();
   if(state_==State::wait_pc_hello && f.kind==scpswire::Op::pc_hello) {
+    retained_hello_.reset();
     std::array<char,9> sas{};
     const bool accepted=pairing_.accept_pc_hello(
         now,true,f.payload,sas);
@@ -156,6 +162,11 @@ bool K151ScpsUsbPort::poll_once(uint64_t now,bool lvgl_lock_held) {
                 received.frame->payload.end(),uint8_t(0));
       if(!accepted)return false;
     }
+  }
+  if (state_ == State::wait_pc_hello && retained_hello_ && now >= last_hello_ms_ &&
+      now - last_hello_ms_ >= kHelloResendMs && !stop_.load()) {
+    (void)send(scpswire::Op::device_hello, *retained_hello_);
+    last_hello_ms_ = now;
   }
   if(state_==State::pending_local_review) {
     const auto review=display_.poll_pairing_review(now,lvgl_lock_held);
@@ -215,6 +226,7 @@ bool K151ScpsUsbPort::fault() {
 }
 
 bool K151ScpsUsbPort::shutdown() {
+  retained_hello_.reset();
   frames_.invalidate();
   scrub_pending();
   pairing_.stop();

@@ -534,6 +534,7 @@ K151SetupLvgl::ReviewResult K151SetupLvgl::poll_voice_review(uint64_t now, bool 
   assert(lock && review_started_ms && !setup_usb && !network_starts && !nvs_init_calls);
   return now - review_started_ms >= 1200 ? ReviewResult::approved : ReviewResult::waiting;
 }
+bool K151SetupLvgl::approve_unlocked_voice() { return false; } // Covered by the owner-session harness.
 bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
   assert(conversation_case() && lvgl_on && stop_timer_active && !setup_usb && !K151DisplayStop::flag());
   if (!voice_status.empty() && voice_status.back() == status) return true;

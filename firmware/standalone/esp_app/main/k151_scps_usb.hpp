@@ -52,6 +52,7 @@ class K151ScpsUsbPort final {
   bool running() const { return running_ && !faulted_; }
   bool completed() const { return state_==State::complete; }
   bool faulted() const { return faulted_; }
+  void enable_hello_resends() { if (!attempted_) resend_hello_ = true; }
 
  private:
   enum class State : uint8_t {
@@ -70,12 +71,15 @@ class K151ScpsUsbPort final {
   K151SecurePcSetup pairing_;
   scpswire::Reader frames_;
   std::vector<uint8_t> pending_; // SEALED bytes only, never plaintext.
+  std::optional<std::array<uint8_t, K151SecurePcSetup::kHelloBytes>> retained_hello_;
+  uint64_t last_hello_ms_ = 0;
   uint64_t began_ms_=0;
   State state_=State::cold;
   bool trusted_lcd_=false;
   bool attempted_=false;
   bool running_=false;
   bool faulted_=false;
+  bool resend_hello_ = false;
 };
 
 } // namespace stackchan::standalone

@@ -16,9 +16,12 @@ from tempfile import gettempdir
 from typing import BinaryIO
 
 from check_conversation_image import (
+    CONTINUOUS_KIND,
+    CONTINUOUS_MARKER,
     POLICY_B_BASIS,
     POLICY_B_MARKER,
     REBOOT_TRIAL_MARKER,
+    verify_continuous_marker,
     verify_reboot_trial_marker,
 )
 from check_idf_build import verify_realtime_transport
@@ -115,9 +118,16 @@ def _bind_files(
     *,
     reboot_trial: bool,
     recover_only: bool = False,
+    continuous: bool = False,
 ) -> BoundPaidTrial:
     size = reviewed["write_bytes"]
-    kind = "LOCAL_REBOOT_PAID_TRIAL_REVIEW" if reboot_trial else "LOCAL_ONE_PAID_TURN_REVIEW"
+    if continuous and reboot_trial:
+        raise ValueError("conflicting image scopes")
+    kind = (
+        CONTINUOUS_KIND
+        if continuous
+        else ("LOCAL_REBOOT_PAID_TRIAL_REVIEW" if reboot_trial else "LOCAL_ONE_PAID_TURN_REVIEW")
+    )
     budget_scope = list(REBOOT_TRIAL_BUDGET_KEYS) if reboot_trial else "sc_gpt/budget"
     if (
         reviewed.get("kind") != kind
@@ -162,7 +172,20 @@ def _bind_files(
         "runtime_setup_diagnostic_write_scope"
     ) != startup_scope:
         raise ValueError("setup startup evidence scope differs from the reviewed image")
-    if reboot_trial:
+    if continuous:
+        verify_continuous_marker(app)
+        if (
+            reviewed.get("output_basis") != POLICY_B_BASIS
+            or reviewed.get("fresh_continuous_state_verified") is not True
+            or reviewed.get("runtime_owner_setup_write_scope") != "sc_owner/owner_cfg_v2"
+            or reviewed.get("automatic_factory_restore") is not False
+            or reviewed.get("setup_first_frame_wait_seconds") != 60
+            or reviewed.get("electrical_safety_proven") is not False
+        ):
+            raise ValueError("invalid reviewed continuous scope")
+        verify_realtime_transport(app, require_owner_model=True)
+        _verify_reboot_budget(reviewed, approval, ranges[1]["sha256"])
+    elif reboot_trial:
         policy_b = POLICY_B_MARKER in app
         if policy_b != (reviewed.get("output_basis") == POLICY_B_BASIS):
             raise ValueError("reviewed output basis differs from the trial image")
@@ -178,7 +201,7 @@ def _bind_files(
             raise ValueError("invalid reviewed reboot trial scope")
         _verify_reboot_budget(reviewed, approval, ranges[1]["sha256"])
         verify_reboot_trial_marker(app)
-    elif REBOOT_TRIAL_MARKER in app or POLICY_B_MARKER in app:
+    elif REBOOT_TRIAL_MARKER in app or CONTINUOUS_MARKER in app or POLICY_B_MARKER in app:
         raise ValueError("reboot trial image requires its own approval")
     return BoundPaidTrial(
         app=app,

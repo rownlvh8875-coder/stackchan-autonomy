@@ -56,6 +56,8 @@ def owner_binary(tmp_path_factory):
         "handoff",
         "save_first_pairing",
         "unlock_restored",
+        "unlock_direct",
+        "unlock_direct_wrong",
         "unlock_enroll",
         "unlock_wrong",
         "unlock_cancel",

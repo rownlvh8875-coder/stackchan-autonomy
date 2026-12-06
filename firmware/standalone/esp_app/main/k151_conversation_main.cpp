@@ -158,8 +158,10 @@ bool run_conversation(const K151AdmittedConversation& approval) {
   // The initial USB handshake can generate ephemeral keys before Wi-Fi.
   SetupEntropy entropy(saved || unlock);
   auto& owner = K151ConversationOwner::instance();
+  const bool continuous_setup = approval.mode == K151ConversationBuildMode::continuous &&
+                                approval.reversible_owner_unlock;
   if (!owner.start(approval.audio, approval.physical_lcd_verified, saved, unlock,
-                   std::move(observe_startup))) {
+                   std::move(observe_startup), continuous_setup)) {
     // A startup fault can be reported only after the setup hardware is released.
     return owner.shutdown() && owner.early_setup_failure().has_value();
   }

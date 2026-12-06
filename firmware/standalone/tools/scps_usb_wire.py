@@ -182,7 +182,10 @@ def read_one(
 ) -> Frame:
     if not 0 < deadline_seconds <= 135.0:
         raise ScpsWireError("invalid read deadline")
-    cutoff = time.monotonic() + deadline_seconds
+    return _read_before(port, time.monotonic() + deadline_seconds, first_setup_frame)
+
+
+def _read_before(port: SerialLike, cutoff: float, first_setup_frame: bool) -> Frame:
     header = (
         _read_setup_header(port, cutoff)
         if first_setup_frame
@@ -214,8 +217,22 @@ def write_one(port: SerialLike, frame: Frame) -> None:
         raise ScpsWireError("USB output incomplete; do not retry")
 
 
-def expect(port: SerialLike, expected: Op, seconds: float) -> Frame:
-    frame = read_one(port, seconds, first_setup_frame=expected is Op.DEVICE_HELLO)
+def expect(
+    port: SerialLike, expected: Op, seconds: float, *, repeated_hello: Frame | None = None
+) -> Frame:
+    if repeated_hello is None:
+        frame = read_one(port, seconds, first_setup_frame=expected is Op.DEVICE_HELLO)
+    else:
+        if (
+            expected is not Op.DISPLAY_READY
+            or repeated_hello.op is not Op.DEVICE_HELLO
+            or not 0 < seconds <= 135
+        ):
+            raise ScpsWireError("invalid hello retransmission window")
+        cutoff = time.monotonic() + seconds
+        frame = _read_before(port, cutoff, False)
+        while frame == repeated_hello:
+            frame = _read_before(port, cutoff, False)
     if frame.op is Op.DENIED:
         raise ScpsDeviceDenied("unexpected pairing state")
     if frame.op is Op.LOCAL_SETUP_FAULT:

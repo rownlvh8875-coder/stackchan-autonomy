@@ -76,6 +76,19 @@ int main() {
     feed(g,2050,2350,kClear);
     assert(!g.owner_window_open(2350));
   }
+  { // A stuck release discards the old hold and requires a fresh full gesture.
+    HeadTouchConsent g;
+    g.enable_retouch();
+    assert(g.begin(true, 0));
+    feed(g, 0, 300, kClear);
+    feed(g, 350, 8350, kTouch);
+    assert(g.phase() == TouchConsentPhase::retry_clear);
+    assert(!g.owner_window_open(8350));
+    feed(g, 8400, 8700, kClear);
+    assert(g.phase() == TouchConsentPhase::wait_arm_press);
+    feed(g, 8750, 11750, kTouch);
+    assert(feed(g, 11800, 12100, kClear) == TouchConsentEvent::owner_window_open);
+  }
   { // Missing I2C samples and out-of-range readings permanently fault.
     HeadTouchConsent g;assert(g.begin(true,0));
     assert(g.sample(kClear,0,true,false)==TouchConsentEvent::none);

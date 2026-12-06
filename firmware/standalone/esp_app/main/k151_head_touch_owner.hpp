@@ -54,6 +54,7 @@ class K151HeadTouchOwner final {
                           uint64_t monotonic_ms);
   bool owner_window_open(uint64_t monotonic_ms) const;
   void revoke();
+  void enable_setup_retouch() { gesture_.enable_retouch(); }
   // Revokes consent and restores any changed fields. Keep the bus alive and
   // retry detach on the owning task if the sensor cannot be released.
   bool detach();

@@ -33,6 +33,7 @@ inline constexpr const char* head_setup_status(TouchConsentPhase phase) {
     case TouchConsentPhase::wait_arm_press: return "Ready for touch";
     case TouchConsentPhase::arm_press: return "Touch seen. Keep holding";
     case TouchConsentPhase::arm_release: return "Hold accepted. Lift fully";
+    case TouchConsentPhase::retry_clear: return "Lift, then touch again";
     default: return nullptr;
   }
 }

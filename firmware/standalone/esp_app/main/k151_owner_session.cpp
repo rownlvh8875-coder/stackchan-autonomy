@@ -39,16 +39,17 @@ bool K151OwnerSession::on_owner_task() const {
 
 bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verified,
                              SavedOwnerCredentials* saved, OwnerUnlockPort* unlock,
-                             SetupStartupObserver observe_startup) {
+                             SetupStartupObserver observe_startup, bool continuous_setup) {
   if (task_) return false;
   startup_stage_ = StartupStage::preconditions;
-  if ((saved && unlock) || stop_.load() || !exact_board_verified || !physical_lcd_verified ||
+  if ((saved && unlock) || (continuous_setup && !unlock) || stop_.load() || !exact_board_verified || !physical_lcd_verified ||
       !kSeparateUartConsole || !K151InstallHold::device_activation_allowed() ||
       lv_is_initialized()) return false;
   startup_stage_ = StartupStage::owner_task;
   task_ = xTaskGetCurrentTaskHandle();
   if (!task_) return false;
   core_ = xPortGetCoreID();
+  continuous_setup_ = continuous_setup;
   observe_startup_ = std::move(observe_startup);
   record_startup();
   using Failure = scpswire::SetupFailure;
@@ -67,6 +68,24 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
   if (!panel_.start(bus_, true)) return abort();
   startup_stage_ = StartupStage::view;
   if (!view_.attach(panel_, physical_lcd_verified, true, true)) return abort();
+  if (continuous_setup_) {
+    const auto present = unlock->inspect();
+    if (present == ReadCode::failure || stop_.load()) return abort(Failure::owner_storage);
+    if (present == ReadCode::found) {
+      if (!view_.present_unlock(K151SetupLvgl::UnlockScreen::enter)) return abort();
+      const auto now_us = esp_timer_get_time();
+      if (now_us < 0 || stop_.load()) return abort(Failure::clock_invalid);
+      last_sample_ms_ = unlock_started_ms_ = static_cast<uint64_t>(now_us / 1000);
+      unlock_ = unlock;
+      saved_ = &unlock_->credentials();
+      direct_unlock_ = true;
+      startup_stage_ = StartupStage::ready;
+      step_ = Step::unlock_input;
+      return true;
+    }
+    touch_.enable_setup_retouch();
+    usb_.enable_hello_resends();
+  }
   startup_stage_ = StartupStage::presence_frame;
   if (!view_.begin_head_setup(saved || unlock)) return abort(Failure::head_presence_display);
   startup_evidence_.last_lcd = SetupStartupLcd::checking_head_sensor;
@@ -107,6 +126,16 @@ bool K151OwnerSession::request_voice_review(bool paid_scope_approved, bool budge
   }
   const auto now = static_cast<uint64_t>(now_us / 1000);
   const bool first_budget_allowed = allow_first_budget && !restored_setup_;
+  if (continuous_setup_ && direct_unlock_ && restored_setup_ && !one_paid_turn && !reboot_trial) {
+    if (!view_.approve_unlocked_voice()) {
+      (void)abort_setup();
+      return false;
+    }
+    paid_consent_.store(true);
+    budget_writes_.store(true);
+    step_ = Step::voice_ready;
+    return true;
+  }
   if (!view_.begin_voice_review(now, first_budget_allowed, true, one_paid_turn, reboot_trial)) {
     (void)abort_setup();
     return false;
@@ -180,6 +209,8 @@ K151OwnerSession::Step K151OwnerSession::poll() {
     return step_;
   }
 
+  if (direct_unlock_ && (step_ == Step::unlock_input || step_ == Step::unlock_deriving))
+    return poll_unlock(now);
   const auto event = touch_.poll_once(now);
   if (stop_.load()) return abort_setup();
   if (event == TouchConsentEvent::invalidated)
@@ -265,7 +296,7 @@ K151OwnerSession::Step K151OwnerSession::poll() {
 K151OwnerSession::Step K151OwnerSession::poll_unlock(uint64_t now) {
   using Choice = K151SetupLvgl::UnlockChoice;
   const bool deriving = step_ == Step::unlock_deriving;
-  if (!owner_.load() || now - unlock_started_ms_ >=
+  if ((!direct_unlock_ && !owner_.load()) || now - unlock_started_ms_ >=
                            (deriving ? kUnlockDeriveTimeoutMs : kUnlockInputTimeoutMs))
     return abort_setup();
   const auto choice = view_.poll_unlock();
@@ -282,6 +313,7 @@ K151OwnerSession::Step K151OwnerSession::poll_unlock(uint64_t now) {
   if (state == OwnerUnlockPort::State::deriving) return step_;
   if (state != OwnerUnlockPort::State::ready) return abort_setup();
   if (!unlock_enrolling_) {
+    if (direct_unlock_) owner_.store(true);
     setup_input_.store(true);
     if (setup_.restore_saved(*saved_, now) != SavedSetupLoad::restored) return abort_setup();
     restored_setup_ = true;

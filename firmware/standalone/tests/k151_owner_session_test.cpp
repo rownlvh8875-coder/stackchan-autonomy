@@ -32,6 +32,7 @@ unsigned touches = 0, receive_calls = 0, activations = 0;
 std::array<TouchConsentPhase, 4> presence_frames{};
 size_t presence_frames_used = 0;
 bool unlock_case() { return scenario.starts_with("unlock_"); }
+bool direct_unlock_case() { return scenario.starts_with("unlock_direct"); }
 bool unlock_enroll() { return scenario == "unlock_enroll"; }
 constexpr std::array<char, kOwnerCodeLength> mock_code{
     '0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F'};
@@ -44,7 +45,7 @@ struct MockUnlock final : OwnerUnlockPort {
   unsigned reads = 0, generated = 0, cancelled = 0;
   ReadCode inspect() override {
     ++reads;
-    assert(head_window && !usb);
+    assert(head_window != direct_unlock_case() && !usb);
     return unlock_enroll() ? ReadCode::missing : ReadCode::found;
   }
   bool generate(std::span<char, kOwnerCodeLength> out) override {
@@ -109,6 +110,10 @@ bool K151SetupLvgl::attach(K151LcdPanel&, bool verified, bool lock, bool local) 
   return view = scenario != "view_failed";
 }
 bool K151SetupLvgl::present_model_check() { return false; } // Owned by the conversation harness.
+bool K151SetupLvgl::approve_unlocked_voice() {
+  assert(direct_unlock_case() && ready_page && view && !usb);
+  return !stopped;
+}
 bool K151SetupLvgl::begin_head_setup(bool save_after_pairing) {
   assert(view && !head && !usb && save_after_pairing == (scenario == "save_first_pairing" || unlock_case()));
   return scenario != "presence_frame_failed";
@@ -274,7 +279,7 @@ int main(int argc, char* argv[]) {
                               SpeechModel::realtime_mini));
     assert(saved.save_first(previous, [] { return true; }));
     records.commits = 0;
-    cipher.reject = scenario == "unlock_wrong";
+    cipher.reject = scenario == "unlock_wrong" || scenario == "unlock_direct_wrong";
   }
   K151OwnerSession session;
   assert(!session.handoff());
@@ -288,8 +293,27 @@ int main(int argc, char* argv[]) {
   };
   const auto started = session.start(scenario != "wrong_board", scenario != "unverified_lcd",
                                      saved_pairing ? &saved : nullptr,
-                                     unlock_case() ? &unlock : nullptr, observe_startup);
+                                     unlock_case() ? &unlock : nullptr, observe_startup,
+                                     direct_unlock_case());
   using Startup = K151OwnerSession::StartupStage;
+  if (direct_unlock_case()) {
+    assert(started && i2c && !head && !usb && unlock.reads == 1);
+    using Step = K151OwnerSession::Step;
+    assert(!session.handoff());
+    for (; ms <= 1250; ms += 50) (void)session.poll();
+    if (scenario == "unlock_direct_wrong") {
+      assert(session.poll() == Step::fault && !session.handoff() && !i2c);
+    } else {
+      assert(session.poll() == Step::ready && !session.handoff());
+      assert(!session.request_voice_review(false, true, true));
+      assert(session.request_voice_review(true, true, true));
+      const auto handoff = session.handoff();
+      assert(handoff && !handoff->allow_first_budget && handoff->paid_consent && handoff->budget_writes);
+    }
+    assert(!touches && !receive_calls && !records.commits);
+    assert(session.shutdown());
+    return 0;
+  }
   if (scenario == "hold" || scenario == "wrong_board" || scenario == "unverified_lcd" ||
       scenario == "existing_lvgl" || scenario == "existing_bus") {
     assert(!started && activations == (scenario == "existing_bus" ? 1U : 0U) &&

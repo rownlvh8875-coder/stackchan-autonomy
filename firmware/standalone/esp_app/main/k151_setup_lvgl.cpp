@@ -257,11 +257,17 @@ K151SetupLvgl::ReviewResult K151SetupLvgl::poll_voice_review(
   if (!voice_review_started_) return ReviewResult::fault;
   const auto result = poll_contact(now, lvgl_lock_held);
   if (result != ReviewResult::approved) return result;
+  return approve_unlocked_voice() ? ReviewResult::approved : ReviewResult::fault;
+}
+
+bool K151SetupLvgl::approve_unlocked_voice() {
+  if (!attached() || stop_.load() || review_ != ReviewPhase::closed || sas_visible_ ||
+      panel_->stop_input_handed_off_) return false;
   lv_label_set_text(title_, "VOICE APPROVED");
   lv_label_set_text(first_, "Starting when ready");
   lv_label_set_text(second_, "Tap the screen to stop");
   voice_approved_ = panel_->present_now() && !stop_.load();
-  return voice_approved_ ? ReviewResult::approved : ReviewResult::fault;
+  return voice_approved_;
 }
 
 bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {

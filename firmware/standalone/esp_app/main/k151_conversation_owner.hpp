@@ -31,7 +31,7 @@ class K151ConversationOwner final {
 
   bool start(K151AudioBoardEvidence evidence, bool physical_lcd_verified,
              SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr,
-             SetupStartupObserver observe_startup = {});
+             SetupStartupObserver observe_startup = {}, bool continuous_setup = false);
   // The caller supplies the reviewed deployment scope and a static app-flash
   // asset. The owner-approved setup supplies the speech model, and the robot's
   // separate local review must also pass.

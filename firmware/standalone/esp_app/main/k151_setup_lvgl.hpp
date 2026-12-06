@@ -61,6 +61,7 @@ class K151SetupLvgl final {
                           bool one_paid_turn = false,
                           std::optional<RebootTrialBoot> reboot_trial = std::nullopt);
   ReviewResult poll_voice_review(uint64_t now_ms, bool lvgl_lock_held);
+  bool approve_unlocked_voice();
   void wait_for_fresh_contact(uint64_t now_ms);
   ReviewResult poll_contact(uint64_t now_ms, bool lvgl_lock_held);
   bool show_final_touch_prompt();

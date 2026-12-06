@@ -67,16 +67,17 @@ def run_pairing(
     load_wifi: Callable[[], tuple[bytes, str] | None] | None = None,
     load_api_key: Callable[[], str | None] | None = None,
     speech_model: str | None = None,
+    continuous: bool = False,
 ) -> bool:
     """One single attempt, no auto-retry, no recording of submitted secrets."""
     try:
         on_phase("device_hello")
-        hello = expect(port, Op.DEVICE_HELLO, 20)
+        hello = expect(port, Op.DEVICE_HELLO, 60 if continuous else 20)
         on_phase("pc_hello")
         pc = PcSession(hello.payload)
         write_one(port, Frame(Op.PC_HELLO, pc.pc_hello))
         on_phase("display_ready")
-        expect(port, Op.DISPLAY_READY, 20)
+        expect(port, Op.DISPLAY_READY, 20, repeated_hello=hello if continuous else None)
 
         with _local_inputs():
             on_phase("pairing_code")
@@ -174,6 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--failure-receipt", type=Path, help="Save only the fixed failure stage and reason locally"
     )
+    parser.add_argument(
+        "--continuous", action="store_true", help="Use the reviewed 60-second setup window"
+    )
     args = parser.parse_args(argv)
     if not args.interactive:
         parser.error("--interactive is required; no automatic serial connection")
@@ -205,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
                 port,
                 on_phase=set_phase,
                 speech_model=args.speech_model,
+                continuous=args.continuous,
                 load_wifi=load_connected_wifi if args.reuse_connected_wifi else None,
                 load_api_key=(
                     partial(load_openai_key, args.reuse_openai_env)

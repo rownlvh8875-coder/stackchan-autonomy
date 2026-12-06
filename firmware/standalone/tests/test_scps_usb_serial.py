@@ -168,6 +168,40 @@ def test_bytes_before_display_ready_remain_a_protocol_error():
         wire.expect(port, Op.DISPLAY_READY, 20)
 
 
+@pytest.mark.parametrize("same", [True, False])
+def test_continuous_setup_accepts_only_identical_hello_resends(same):
+    port = FakePort()
+    original_write = port.write
+
+    def write(data):
+        if decode(data).op is Op.PC_HELLO:
+            hello = port.device.device_hello if same else bytes(86)
+            port.rx.extend(encode(Frame(Op.DEVICE_HELLO, hello)))
+            port.rx.extend(encode(Frame(Op.DEVICE_HELLO, hello)))
+        return original_write(data)
+
+    port.write = write
+
+    def action():
+        return run_pairing(
+            port,
+            text_input=lambda _: port.sas,
+            say=lambda _: None,
+            load_wifi=lambda: (b"synthetic-wifi", "synthetic-password"),
+            load_api_key=lambda: "synthetic-openai-key",
+            speech_model=MODEL,
+            continuous=True,
+        )
+
+    if same:
+        assert action()
+        assert [frame.op for frame in port.writes] == [Op.PC_HELLO, Op.SEALED]
+    else:
+        with pytest.raises(ScpsWireError):
+            action()
+        assert [frame.op for frame in port.writes] == [Op.PC_HELLO, Op.STOP]
+
+
 def test_first_frame_header_shares_the_startup_prefix_deadline(monkeypatch):
     port = FakePort()
     port.rx[:0] = b"x" * 15
