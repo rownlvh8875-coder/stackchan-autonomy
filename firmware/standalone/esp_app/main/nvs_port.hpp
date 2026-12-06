@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "persistent_store.hpp"
+#include "setup_startup_evidence.hpp"
 #include <array>
 #include <atomic>
 
@@ -71,6 +72,21 @@ class K151OwnerCodeNvs final : public AtomicKv {
   ReadCode initial_ = ReadCode::failure;
   bool initialized_ = false;
   bool salt_ready_ = false;
+};
+
+// Only instantiated by the separately reviewed reboot diagnostic build.
+class K151SetupStartupNvs final {
+ public:
+  K151SetupStartupNvs(const std::atomic_bool& stop, std::array<uint8_t, 32> trial_id)
+      : stop_(stop), trial_id_(trial_id) {}
+  void record(SetupStartupEvidence state);
+
+ private:
+  const std::atomic_bool& stop_;
+  std::array<uint8_t, 32> trial_id_;
+  std::optional<SetupStartupEvidence> written_;
+  unsigned writes_ = 0;
+  bool disabled_ = false;
 };
 
 }  // namespace stackchan::standalone

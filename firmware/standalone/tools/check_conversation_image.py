@@ -9,7 +9,11 @@ from pathlib import Path
 from check_board_probe import validate_slot
 from check_idf_build import validate, verify_realtime_transport
 from check_resource_bench import inspect_model_image
-from check_trial_budget_snapshot import inspect_pinned_snapshot
+from check_trial_budget_snapshot import (
+    SETUP_STARTUP_MARKER,
+    SETUP_STARTUP_SCOPE,
+    inspect_pinned_snapshot,
+)
 from esp_app_image import SLOT_OFFSET, bind_source_head, validate_source_head
 from offline_factory_recovery import Rejected, verify_trial_restore
 from paid_trial_sequence import REBOOT_TRIAL_BUDGET_KEYS, REBOOT_TRIAL_PAID_TURNS
@@ -71,6 +75,9 @@ def inspect_image(
     policy_b = POLICY_B_MARKER in app
     if policy_b and not local_reboot_trial:
         raise ValueError("Policy B requires a local reboot trial review")
+    setup_startup = SETUP_STARTUP_MARKER in app
+    if setup_startup and not local_reboot_trial:
+        raise ValueError("setup startup evidence requires a local reboot trial review")
     envelope = inspect_model_image(app, elf_sha256, b"k151_conversation_review")
     if local_reboot_trial:
         verify_reboot_trial_marker(app)
@@ -124,6 +131,8 @@ def inspect_image(
         )
     if policy_b:
         result.update(output_basis=POLICY_B_BASIS, electrical_safety_proven=False)
+    if setup_startup:
+        result["runtime_setup_diagnostic_write_scope"] = SETUP_STARTUP_SCOPE
     if local_one_turn:
         result["one_turn_output_basis"] = (
             "device_diagnostics" if device_observed else "electrical_measurement"

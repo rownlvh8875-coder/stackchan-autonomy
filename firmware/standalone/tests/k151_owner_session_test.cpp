@@ -9,6 +9,7 @@
 #include <array>
 #include <cassert>
 #include <string_view>
+#include <vector>
 
 using namespace stackchan::standalone;
 
@@ -145,6 +146,7 @@ bool K151SetupLvgl::present(TouchConsentPhase phase, OwnerSetupPhase ready,
   assert(lock && view && !error);
   if (phase == TouchConsentPhase::owner_window) {
     assert(usb && input);
+    if (scenario == "hello_queue_display_failed") return false;
     hello_queued_page = true;
   }
   if (ready == OwnerSetupPhase::ready) {
@@ -278,9 +280,15 @@ int main(int argc, char* argv[]) {
   assert(!session.handoff());
   if (scenario == "existing_lvgl") lvgl = true;
   if (scenario == "existing_bus") i2c = true;
+  std::vector<SetupStartupEvidence> startup_receipts;
+  const auto observe_startup = [&](SetupStartupEvidence state) {
+    startup_receipts.push_back(state);
+    if (scenario == "startup_record_too_slow" && state.hello_queue == SetupHelloQueue::uncertain)
+      ms += 251;
+  };
   const auto started = session.start(scenario != "wrong_board", scenario != "unverified_lcd",
                                      saved_pairing ? &saved : nullptr,
-                                     unlock_case() ? &unlock : nullptr);
+                                     unlock_case() ? &unlock : nullptr, observe_startup);
   using Startup = K151OwnerSession::StartupStage;
   if (scenario == "hold" || scenario == "wrong_board" || scenario == "unverified_lcd" ||
       scenario == "existing_lvgl" || scenario == "existing_bus") {
@@ -358,6 +366,10 @@ int main(int argc, char* argv[]) {
     assert(head_window == queued && usb == queued && hello_queued_page == queued);
     assert((receive_calls > 0) == queued && !panel_reviewed && !pairing_complete);
     assert(!session.early_setup_failure() && !records.commits);
+    assert(startup_receipts.front().last_lcd == SetupStartupLcd::not_shown);
+    assert(startup_receipts.back() == (queued
+        ? SetupStartupEvidence{SetupStartupLcd::hello_queued, SetupHelloQueue::queued}
+        : SetupStartupEvidence{SetupStartupLcd::hold_accepted_lift, SetupHelloQueue::not_attempted}));
     assert(session.shutdown() && !i2c && !usb);
     return 0;
   }
@@ -439,6 +451,15 @@ int main(int argc, char* argv[]) {
       assert(!receive_calls && session.early_setup_failure() == Failure::head_presence_display);
     } else if (scenario == "usb_failed") {
       assert(touches > 1 && !receive_calls && session.early_setup_failure() == Failure::hello_write);
+      assert((startup_receipts.back() ==
+              SetupStartupEvidence{SetupStartupLcd::hold_accepted_lift, SetupHelloQueue::rejected}));
+    } else if (scenario == "hello_queue_display_failed") {
+      assert(!receive_calls && session.early_setup_failure() == Failure::pairing_display);
+      assert(!hello_queued_page && (startup_receipts.back() ==
+              SetupStartupEvidence{SetupStartupLcd::hold_accepted_lift, SetupHelloQueue::queued}));
+    } else if (scenario == "startup_record_too_slow") {
+      assert(!receive_calls && session.early_setup_failure() == Failure::sample_gap);
+      assert(startup_receipts.back().hello_queue == SetupHelloQueue::uncertain);
     } else {
       assert(!session.early_setup_failure());
     }

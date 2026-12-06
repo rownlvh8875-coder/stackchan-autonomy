@@ -142,11 +142,13 @@ void display_press() {
 }
 int nvs_init_calls = 0, nvs_write_opens = 0, nvs_sets = 0, nvs_commits = 0;
 std::vector<uint8_t> durable_budget, durable_profile{0x7b}, staged;
+std::vector<uint8_t> durable_startup;
 std::vector<uint8_t> durable_checkpoint;
 constexpr std::array<uint8_t, 32> kCombinedId{0x37};
 std::vector<uint8_t> durable_owner_setup;
 bool stop_owner_at_open = false, refuse_owner_commit = false;
 bool code_nvs_case() { return scenario == "owner_code_nvs"; }
+bool startup_nvs_case() { return scenario.starts_with("setup_startup_nvs"); }
 std::string_view owner_nvs_key() { return code_nvs_case() ? "owner_cfg_v2" : "owner_cfg_v1"; }
 bool staged_profile = false;
 bool staged_checkpoint = false;
@@ -358,7 +360,8 @@ extern "C" void heap_caps_free(void* pcm) { std::free(pcm); }
 extern "C" bool esp_ptr_external_ram(const void*) { return true; }
 
 extern "C" esp_err_t nvs_flash_init() {
-  if (scenario != "bootstrap_scopes_separate" && scenario != "owner_nvs" && !code_nvs_case()) {
+  if (scenario != "bootstrap_scopes_separate" && scenario != "owner_nvs" && !code_nvs_case() &&
+      !startup_nvs_case()) {
     assert(stop_timer_active && (stop_masks[0] & 0x18) == 0x18 && (stop_masks[1] & 0x0c) == 0x08);
   }
   ++nvs_init_calls;
@@ -393,8 +396,9 @@ extern "C" esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* ou
     return ESP_OK;
   }
   const bool checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
-  assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == "budget"));
-  const auto& data = checkpoint ? durable_checkpoint : durable_budget;
+  const auto plain_key = startup_nvs_case() ? "setup_startup" : "budget";
+  assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == plain_key));
+  const auto& data = startup_nvs_case() ? durable_startup : checkpoint ? durable_checkpoint : durable_budget;
   if (data.empty()) return ESP_ERR_NVS_NOT_FOUND;
   if (out) {
     assert(*len == data.size());
@@ -416,6 +420,13 @@ extern "C" esp_err_t nvs_set_blob(nvs_handle_t handle, const char* key, const vo
     return ESP_OK;
   }
   assert(handle == 2);
+  if (startup_nvs_case()) {
+    assert(std::string_view{key} == "setup_startup" && size == 43 && !stop.load());
+    const auto* data = static_cast<const uint8_t*>(bytes);
+    staged.assign(data, data + size);
+    ++nvs_sets;
+    return ESP_OK;
+  }
   staged_profile = std::string_view{key} == "wake_profile";
   staged_checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
   assert(staged_profile ? scenario == "bootstrap_scopes_separate" :
@@ -436,6 +447,11 @@ extern "C" esp_err_t nvs_commit(nvs_handle_t handle) {
   }
   assert(handle == 2);
   ++nvs_commits;
+  if (startup_nvs_case()) {
+    if (scenario == "setup_startup_nvs_failed") return ESP_FAIL;
+    durable_startup = staged;
+    return ESP_OK;
+  }
   if (scenario == "bootstrap_commit_error") return ESP_FAIL;
   (staged_profile ? durable_profile : staged_checkpoint ? durable_checkpoint : durable_budget) = staged;
   if (scenario == "bootstrap_stop_at_reservation" && nvs_commits == 2) display_press();
@@ -1377,6 +1393,40 @@ void exercise_bootstrap() {
 int main(int argc, char** argv) {
   assert(argc == 2);
   scenario = argv[1];
+  if (startup_nvs_case()) {
+    constexpr std::array<uint8_t, 32> trial_id{1};
+    K151SetupStartupNvs recorder(stop, trial_id);
+    recorder.record({});
+    recorder.record({});
+    assert(nvs_commits == 1 && nvs_sets == 1);
+    if (scenario == "setup_startup_nvs_failed") {
+      recorder.record({SetupStartupLcd::ready_for_touch});
+      assert(durable_startup.empty() && nvs_commits == 1);
+      return 0;
+    }
+    for (unsigned i = 0; i < 60; ++i) {
+      const auto stage = i % 2 == 0 ? SetupStartupLcd::keep_head_clear
+                                    : SetupStartupLcd::ready_for_touch;
+      recorder.record({stage});
+    }
+    assert(nvs_commits == 21 && durable_startup[38] == 0);
+    recorder.record({SetupStartupLcd::hold_accepted_lift, SetupHelloQueue::uncertain});
+    recorder.record({SetupStartupLcd::hold_accepted_lift, SetupHelloQueue::queued});
+    recorder.record({SetupStartupLcd::hello_queued, SetupHelloQueue::queued});
+    assert(nvs_commits == 24 && durable_startup.size() == 43);
+    assert(std::string_view(reinterpret_cast<const char*>(durable_startup.data()), 4) == "KSD1");
+    assert(std::equal(trial_id.begin(), trial_id.end(), durable_startup.begin() + 4));
+    assert(durable_startup[36] == 6 && durable_startup[37] == 3 && durable_startup[38] == 1);
+    assert(get32(durable_startup, 39) == crc32(std::span(durable_startup).first(39)));
+    const auto saved = durable_startup;
+    K151SetupStartupNvs second_boot(stop, trial_id);
+    second_boot.record({});
+    stop = true;
+    K151SetupStartupNvs stopped_record(stop, trial_id);
+    stopped_record.record({});
+    assert(nvs_commits == 24 && durable_startup == saved && durable_budget.empty());
+    return 0;
+  }
   if (code_nvs_case()) {
     K151OwnerCodeNvs storage(stop);
     const K151OwnerCodeNvs::Salt salt{123};

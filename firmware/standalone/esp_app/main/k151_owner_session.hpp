@@ -7,6 +7,7 @@
 #include "k151_scps_usb.hpp"
 #include "k151_setup_lvgl.hpp"
 #include "k151_voice_handoff.hpp"
+#include "setup_startup_evidence.hpp"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -37,7 +38,8 @@ class K151OwnerSession final {
   // Optional continuous-setup store must come from a verified local provider
   // and outlive the session. With no provider, use the existing RAM-only path.
   bool start(bool exact_board_verified, bool physical_lcd_verified,
-             SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr);
+             SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr,
+             SetupStartupObserver observe_startup = {});
   StartupStage startup_stage() const { return startup_stage_; }
   std::optional<scpswire::SetupFailure> early_setup_failure() const { return early_setup_failure_; }
   // Called by the pinned owner task with the approved deployment scope, only
@@ -59,6 +61,7 @@ class K151OwnerSession final {
  private:
   bool on_owner_task() const;
   Step poll_unlock(uint64_t now);
+  void record_startup();
   Step abort_setup(std::optional<scpswire::SetupFailure> diagnosis = std::nullopt);
 
   const std::atomic_bool& stop_;
@@ -91,6 +94,8 @@ class K151OwnerSession final {
   Step step_ = Step::idle;
   StartupStage startup_stage_ = StartupStage::idle;
   TouchConsentPhase head_setup_phase_ = TouchConsentPhase::hold;
+  SetupStartupObserver observe_startup_;
+  SetupStartupEvidence startup_evidence_;
   std::optional<scpswire::SetupFailure> early_setup_failure_;
 };
 

@@ -14,6 +14,15 @@ constexpr uint64_t kPollIntervalMs = 50;
 constexpr uint64_t kVoiceReviewTimeoutMs = 30'000;
 constexpr uint64_t kUnlockInputTimeoutMs = 120'000;
 constexpr uint64_t kUnlockDeriveTimeoutMs = 60'000;
+constexpr SetupStartupLcd recorded_head_lcd(TouchConsentPhase phase) {
+  switch (phase) {
+    case TouchConsentPhase::clear_for_arm: return SetupStartupLcd::keep_head_clear;
+    case TouchConsentPhase::wait_arm_press: return SetupStartupLcd::ready_for_touch;
+    case TouchConsentPhase::arm_press: return SetupStartupLcd::touch_seen_holding;
+    case TouchConsentPhase::arm_release: return SetupStartupLcd::hold_accepted_lift;
+    default: return SetupStartupLcd::not_shown;
+  }
+}
 #if defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) && !defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED)
 constexpr bool kSeparateUartConsole = true;
 #else
@@ -29,7 +38,8 @@ bool K151OwnerSession::on_owner_task() const {
 }
 
 bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verified,
-                             SavedOwnerCredentials* saved, OwnerUnlockPort* unlock) {
+                             SavedOwnerCredentials* saved, OwnerUnlockPort* unlock,
+                             SetupStartupObserver observe_startup) {
   if (task_) return false;
   startup_stage_ = StartupStage::preconditions;
   if ((saved && unlock) || stop_.load() || !exact_board_verified || !physical_lcd_verified ||
@@ -39,6 +49,8 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
   task_ = xTaskGetCurrentTaskHandle();
   if (!task_) return false;
   core_ = xPortGetCoreID();
+  observe_startup_ = std::move(observe_startup);
+  record_startup();
   using Failure = scpswire::SetupFailure;
   const auto abort = [this](std::optional<Failure> diagnosis = std::nullopt) {
     (void)abort_setup(diagnosis);
@@ -57,6 +69,8 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
   if (!view_.attach(panel_, physical_lcd_verified, true, true)) return abort();
   startup_stage_ = StartupStage::presence_frame;
   if (!view_.begin_head_setup(saved || unlock)) return abort(Failure::head_presence_display);
+  startup_evidence_.last_lcd = SetupStartupLcd::checking_head_sensor;
+  record_startup();
   startup_stage_ = StartupStage::head;
   if (!touch_.attach_for_setup(bus_, exact_board_verified, true)) {
     switch (touch_.setup_init_stage()) {
@@ -176,6 +190,8 @@ K151OwnerSession::Step K151OwnerSession::poll() {
     if (phase != head_setup_phase_) {
       if (!view_.present_head_setup_phase(phase)) return abort_setup(Failure::head_presence_display);
       head_setup_phase_ = phase;
+      startup_evidence_.last_lcd = recorded_head_lcd(phase);
+      record_startup();
     }
     return step_;
   }
@@ -202,12 +218,26 @@ K151OwnerSession::Step K151OwnerSession::poll() {
     }
     // Admission was verified before start. The USB port independently checks
     // the current head window, shared latches, LCD and unclaimed driver.
-    if (const auto failure =
-            usb_.start(now, board_verified_, lcd_verified_, kSeparateUartConsole, true))
-      return abort_setup(*failure);
+    startup_evidence_.hello_queue = SetupHelloQueue::uncertain;
+    record_startup();
+    auto usb_now = now;
+    if (observe_startup_) {
+      const auto after_record_us = esp_timer_get_time();
+      if (after_record_us < 0) return abort_setup(Failure::clock_invalid);
+      usb_now = static_cast<uint64_t>(after_record_us / 1000);
+      if (usb_now < now) return abort_setup(Failure::clock_backwards);
+      if (usb_now - now > HeadTouchConsent::kMaxSampleGapMs) return abort_setup(Failure::sample_gap);
+    }
+    const auto failure = usb_.start(usb_now, board_verified_, lcd_verified_, kSeparateUartConsole, true);
+    startup_evidence_.hello_queue = failure ? SetupHelloQueue::rejected : SetupHelloQueue::queued;
+    record_startup();
+    if (failure) return abort_setup(*failure);
     setup_input_.store(true);
     if (!view_.present(TouchConsentPhase::owner_window, OwnerSetupPhase::hold, true, false, true))
       return abort_setup(Failure::pairing_display);
+    startup_evidence_.last_lcd = SetupStartupLcd::hello_queued;
+    record_startup();
+    observe_startup_ = {};
     step_ = Step::pairing;
   } else if (step_ == Step::pairing) {
     if (!usb_.poll_once(now, true)) return abort_setup();
@@ -273,6 +303,7 @@ std::optional<K151VoiceHandoff> K151OwnerSession::handoff() {
 bool K151OwnerSession::shutdown() {
   if (!task_) return true;
   if (!on_owner_task()) return false;
+  observe_startup_ = {};
   step_ = Step::stopped;
   paid_consent_.store(false);
   budget_writes_.store(false);
@@ -294,6 +325,10 @@ bool K151OwnerSession::shutdown() {
   if (bus_ && i2c_del_master_bus(std::exchange(bus_, nullptr)) != ESP_OK)
     bus_release_unverified_ = true;
   return !bus_release_unverified_;
+}
+
+void K151OwnerSession::record_startup() {
+  if (observe_startup_ && !stop_.load()) observe_startup_(startup_evidence_);
 }
 
 K151OwnerSession::Step K151OwnerSession::abort_setup(

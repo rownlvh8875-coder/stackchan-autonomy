@@ -16,6 +16,9 @@ from esp_app_image import NVS_BYTES
 
 PAGE_BYTES = 0x1000
 VENDOR_PARSER = "components/nvs_flash/nvs_partition_tool/nvs_parser.py"
+SETUP_STARTUP_KEY = "setup_startup"
+SETUP_STARTUP_SCOPE = f"sc_gpt/{SETUP_STARTUP_KEY}"
+SETUP_STARTUP_MARKER = b"K151_SETUP_STARTUP_NVS_V1\x00"
 
 
 def _written_entries(snapshot: bytes, partition: Any) -> list:
@@ -140,7 +143,7 @@ def inspect_snapshot(
     entries, namespaces = _namespace_entries(snapshot, parse)
     if require_fresh_reboot_trial and any(
         (namespaces.get(item.metadata["namespace"]), item.key)
-        in (("sc_gpt", "trial_ckpt"), ("sc_owner", "owner_cfg_v2"))
+        in (("sc_gpt", "trial_ckpt"), ("sc_gpt", SETUP_STARTUP_KEY), ("sc_owner", "owner_cfg_v2"))
         for item in entries
     ):
         raise ValueError("preexisting trial state in NVS")
@@ -163,10 +166,61 @@ def inspect_trial_evidence(
     snapshot: bytes, parse: Callable[[str, bytearray], Any], reviewed_app: bytes
 ) -> dict:
     entries, namespaces = _namespace_entries(snapshot, parse)
-    fields = {"budget": [], "trial_ckpt": []}
+    fields = {"budget": [], "trial_ckpt": [], SETUP_STARTUP_KEY: []}
     for item in entries:
         if namespaces.get(item.metadata["namespace"]) == "sc_gpt" and item.key in fields:
             fields[item.key].append(item)
+    if SETUP_STARTUP_MARKER not in reviewed_app:
+        return _trial_budget_evidence(fields, reviewed_app)
+    startup = _setup_startup_evidence(fields[SETUP_STARTUP_KEY], reviewed_app)
+    try:
+        budget = _trial_budget_evidence(fields, reviewed_app)
+    except ValueError:
+        budget = {"budget_status": "invalid"}
+    return {**budget, "setup_startup": startup}
+
+
+def _setup_startup_evidence(items: list, reviewed_app: bytes) -> dict:
+    if not items:
+        return {"status": "missing"}
+    stages = (
+        "not_shown",
+        "checking_head_sensor",
+        "keep_head_clear",
+        "ready_for_touch",
+        "touch_seen_holding",
+        "hold_accepted_lift",
+        "hello_queued",
+    )
+    queues = ("not_attempted", "uncertain", "rejected", "queued")
+    try:
+        record = _budget_blob(items, limit=43)
+        if (
+            len(record) != 43
+            or record[:4] != b"KSD1"
+            or crc32(record[:-4]) != int.from_bytes(record[-4:], "little")
+        ):
+            raise ValueError("invalid setup receipt envelope")
+        trial_id = record[4:36]
+        lcd, usb, flags = record[36:39]
+        if (
+            not any(trial_id)
+            or trial_id not in reviewed_app
+            or flags not in (0, 1)
+            or (lcd == 6 and usb != 3)
+        ):
+            raise ValueError("invalid setup receipt state or identity")
+        return {
+            "status": "observed",
+            "last_lcd": stages[lcd],
+            "hello_queue": queues[usb],
+            "lcd_complete": bool(flags),
+        }
+    except (ValueError, IndexError):
+        return {"status": "invalid"}
+
+
+def _trial_budget_evidence(fields: dict, reviewed_app: bytes) -> dict:
     if not fields["budget"]:
         if fields["trial_ckpt"]:
             raise ValueError("trial checkpoint without a budget")

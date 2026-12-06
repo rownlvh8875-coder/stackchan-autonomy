@@ -12,7 +12,7 @@ from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
 
-from check_trial_budget_snapshot import inspect_pinned_trial_evidence
+from check_trial_budget_snapshot import SETUP_STARTUP_MARKER, inspect_pinned_trial_evidence
 from esp_app_image import (
     NVS_BYTES,
     NVS_OFFSET,
@@ -126,6 +126,8 @@ class _RomPaidTrial:
             if snapshot == files.nvs:
                 # A resumed recovery may already have restored NVS.
                 record = {"status": "matches_pretrial"}
+                if SETUP_STARTUP_MARKER in files.app:
+                    record["setup_startup"] = {"status": "missing"}
             else:
                 idf = Path(__file__).resolve().parents[3] / ".local/idf61"
                 record = {
@@ -134,6 +136,8 @@ class _RomPaidTrial:
                 }
         except (Exception, KeyboardInterrupt, SystemExit):
             record = {"status": "unavailable"}
+            if SETUP_STARTUP_MARKER in files.app:
+                record["setup_startup"] = {"status": "unavailable"}
         with receipt.open("x", encoding="utf-8") as output:
             json.dump(record, output)
             output.write("\n")

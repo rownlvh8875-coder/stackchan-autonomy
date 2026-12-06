@@ -267,18 +267,39 @@ def test_missing_record_never_loads_esptool_or_checks_port(review, monkeypatch):
 
 
 @pytest.mark.parametrize("capture_fails", [False, True])
+@pytest.mark.parametrize("startup_diagnostic", [False, True])
 def test_reboot_rollback_reads_trial_nvs_first_and_keeps_only_receipt(
-    reboot_review, monkeypatch, capture_fails
+    reboot_review, monkeypatch, capture_fails, startup_diagnostic
 ):
-    paths, _, _ = reboot_review
+    paths, manifest, approval = reboot_review
+    if startup_diagnostic:
+        app = paths.app.read_bytes() + rom.SETUP_STARTUP_MARKER
+        paths.app.write_bytes(app)
+        review_data = json.loads(manifest.read_bytes())
+        review_data.update(
+            write_bytes=len(app),
+            image_sha256=hashlib.sha256(app).hexdigest(),
+            runtime_setup_diagnostic_write_scope="sc_gpt/setup_startup",
+        )
+        manifest.write_text(json.dumps(review_data), encoding="utf-8")
+        scope = json.loads(approval.read_bytes())
+        scope["review_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        approval.write_text(json.dumps(scope), encoding="utf-8")
     tool = Tool(paths)
     raw = b"synthetic private bytes".ljust(16384, b"!")
+    startup = {
+        "status": "observed",
+        "last_lcd": "hold_accepted_lift",
+        "hello_queue": "queued",
+        "lcd_complete": True,
+    }
 
     def read(chip, address, size, **kwargs):
         if address != 0x9000:
             return Tool.read_flash(tool, chip, address, size, **kwargs)
         assert chip.index == 2 and size == len(raw) and kwargs == {"no_progress": True}
         assert ("write", 2, 0x510000) not in tool.events
+        assert ("write", 2, 0x9000) not in tool.events
         tool.events.append(("read", 2, address))
         return raw
 
@@ -286,7 +307,10 @@ def test_reboot_rollback_reads_trial_nvs_first_and_keeps_only_receipt(
         assert snapshot == raw and app == paths.app.read_bytes()
         if capture_fails:
             raise ValueError(snapshot)
-        return {"budget_phase": "before_reboot", "reserved_turns": 1, "checkpoint": "missing"}
+        budget = {"budget_phase": "before_reboot", "reserved_turns": 1, "checkpoint": "missing"}
+        if startup_diagnostic:
+            budget["setup_startup"] = startup
+        return budget
 
     monkeypatch.setattr(tool, "read_flash", read)
     monkeypatch.setattr(rom, "_load_esptool", lambda: (tool.detect, Chip, tool))
@@ -297,7 +321,7 @@ def test_reboot_rollback_reads_trial_nvs_first_and_keeps_only_receipt(
     assert result.trial_failure is TrialStep.BOOT_AND_RUN_REBOOT_TRIAL
     assert result.factory_boot_requested
     receipt = (paths.review_dir / "trial-device-evidence.json").read_text(encoding="utf-8")
-    assert json.loads(receipt) == (
+    expected = (
         {"status": "unavailable"}
         if capture_fails
         else {
@@ -307,5 +331,8 @@ def test_reboot_rollback_reads_trial_nvs_first_and_keeps_only_receipt(
             "checkpoint": "missing",
         }
     )
+    if startup_diagnostic:
+        expected["setup_startup"] = {"status": "unavailable"} if capture_fails else startup
+    assert json.loads(receipt) == expected
     assert "synthetic private bytes" not in receipt
     assert tool.flash[0x9000] == paths.nvs.read_bytes()

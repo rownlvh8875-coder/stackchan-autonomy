@@ -14,6 +14,7 @@ import check_trial_budget_snapshot as snapshot_tool  # noqa: E402
 from check_trial_budget_snapshot import inspect_snapshot  # noqa: E402
 
 SNAPSHOT = b"\xff" * 0x4000
+STARTUP_MARKER = b"K151_SETUP_STARTUP_NVS_V1\x00"
 
 
 def ledger():
@@ -144,7 +145,7 @@ def test_bad_budget_wire_does_not_produce_a_digest():
 
 @pytest.mark.parametrize(
     "namespace,key",
-    [("sc_gpt", "trial_ckpt"), ("sc_owner", "owner_cfg_v2")],
+    [("sc_gpt", "trial_ckpt"), ("sc_owner", "owner_cfg_v2"), ("sc_gpt", "setup_startup")],
 )
 def test_combined_review_refuses_preexisting_trial_state(namespace, key):
     rows = fixture()
@@ -190,3 +191,74 @@ def test_post_trial_receipt_reports_bound_reservations_without_identifiers(corru
         }
         with pytest.raises(ValueError):
             snapshot_tool.inspect_trial_evidence(SNAPSHOT, parse, b"different reviewed firmware")
+
+
+@pytest.mark.parametrize(
+    ("lcd", "usb", "flags", "expected"),
+    [
+        (5, 0, 1, ("hold_accepted_lift", "not_attempted", True)),
+        (5, 1, 0, ("hold_accepted_lift", "uncertain", False)),
+        (5, 2, 1, ("hold_accepted_lift", "rejected", True)),
+        (5, 3, 1, ("hold_accepted_lift", "queued", True)),
+        (6, 3, 1, ("hello_queued", "queued", True)),
+        (6, 0, 1, None),
+        (9, 3, 1, None),
+    ],
+)
+def test_startup_receipt_recovers_separate_lcd_and_queue_states(lcd, usb, flags, expected):
+    trial_id = b"synthetic-trial-identifier-value"
+    raw = b"KSD1" + trial_id + bytes((lcd, usb, flags))
+    raw += struct.pack("<I", crc32(raw))
+    rows = fixture()[:1]
+    rows.append(
+        entry(
+            7, "blob_index", "setup_startup", {"size": len(raw), "chunk_count": 1, "chunk_start": 0}
+        )
+    )
+    rows.append(
+        entry(
+            7,
+            "blob_data",
+            "setup_startup",
+            {"size": len(raw)},
+            chunk=0,
+            children=[
+                SimpleNamespace(state="Written", raw=part.ljust(32, b"\xff"))
+                for part in (raw[:32], raw[32:])
+            ],
+            data_crc=crc32(raw, 0xFFFFFFFF),
+        )
+    )
+
+    def parse(*_):
+        return SimpleNamespace(
+            pages=[
+                SimpleNamespace(
+                    header={
+                        "status": "Active",
+                        "version": 2,
+                        "page_index": 0,
+                        "crc": {"original": 1, "computed": 1},
+                    },
+                    entries=rows,
+                    start_address=0,
+                )
+            ]
+        )
+
+    result = snapshot_tool.inspect_trial_evidence(SNAPSHOT, parse, STARTUP_MARKER + trial_id)
+    assert result["reserved_turns"] is None
+    receipt = result["setup_startup"]
+    if expected is None:
+        assert receipt == {"status": "invalid"}
+    else:
+        stage, queue, complete = expected
+        assert receipt == {
+            "status": "observed",
+            "last_lcd": stage,
+            "hello_queue": queue,
+            "lcd_complete": complete,
+        }
+    assert trial_id.decode() not in repr(result)
+    wrong = snapshot_tool.inspect_trial_evidence(SNAPSHOT, parse, STARTUP_MARKER + bytes(32))
+    assert wrong["setup_startup"] == {"status": "invalid"}

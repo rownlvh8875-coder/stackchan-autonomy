@@ -133,6 +133,14 @@ class SetupEntropy final {
 };
 
 bool run_conversation(const K151AdmittedConversation& approval) {
+  SetupStartupObserver observe_startup;
+#ifdef STACKCHAN_K151_REBOOT_SETUP_EVIDENCE
+  if (approval.mode != K151ConversationBuildMode::reboot_trial || !approval.reboot_trial_id)
+    return true; // Diagnostic mode cannot start any other conversation scope.
+  ESP_LOGI(kTag, "%s", "K151_SETUP_STARTUP_NVS_V1");
+  K151SetupStartupNvs startup(K151DisplayStop::flag(), *approval.reboot_trial_id);
+  observe_startup = [&startup](SetupStartupEvidence evidence) { startup.record(evidence); };
+#endif
   const auto bytes = reinterpret_cast<std::uintptr_t>(model_end) -
                      reinterpret_cast<std::uintptr_t>(model_start);
   const std::span<const std::uint8_t> pack(model_start, bytes);
@@ -150,7 +158,8 @@ bool run_conversation(const K151AdmittedConversation& approval) {
   // The initial USB handshake can generate ephemeral keys before Wi-Fi.
   SetupEntropy entropy(saved || unlock);
   auto& owner = K151ConversationOwner::instance();
-  if (!owner.start(approval.audio, approval.physical_lcd_verified, saved, unlock)) {
+  if (!owner.start(approval.audio, approval.physical_lcd_verified, saved, unlock,
+                   std::move(observe_startup))) {
     // A startup fault can be reported only after the setup hardware is released.
     return owner.shutdown() && owner.early_setup_failure().has_value();
   }

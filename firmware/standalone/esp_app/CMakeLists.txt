@@ -3,6 +3,10 @@
 cmake_minimum_required(VERSION 3.16)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(K151_REBOOT_SETUP_EVIDENCE AND (NOT K151_CONVERSATION_REVIEW OR
+    NOT K151_CONVERSATION_PRIVATE_POLICY OR K151_CONVERSATION_SETUP_PROBE))
+    message(FATAL_ERROR "Setup startup evidence needs a private K151 reboot trial build")
+endif()
 if(K151_CONVERSATION_REVIEW)
     if(K151_CONVERSATION_PRIVATE_POLICY AND DEFINED ENV{CI})
         message(FATAL_ERROR "Build K151 images with private evidence locally")

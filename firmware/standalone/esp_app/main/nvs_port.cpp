@@ -3,6 +3,7 @@
 #include "saved_owner_credentials.hpp"
 #include <nvs.h>
 #include <nvs_flash.h>
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -11,6 +12,8 @@ namespace {
 constexpr char kNamespace[] = "sc_gpt";
 constexpr char kOwnerNamespace[] = "sc_owner";
 constexpr char kOwnerCodeKey[] = "owner_cfg_v2";
+constexpr char kSetupStartupKey[] = "setup_startup";
+constexpr size_t kSetupStartupBytes = 43;
 constexpr std::array<uint8_t, 4> kOwnerCodeMagic{'K', 'C', 'P', '2'};
 constexpr size_t kEnvelopePrefix = kOwnerCodeMagic.size() + K151OwnerCodeNvs::Salt{}.size();
 constexpr size_t kEnvelopeSize = kEnvelopePrefix + SavedOwnerCredentials::kRecordBytes;
@@ -39,10 +42,10 @@ ReadValue read_blob(const char* space, const char* key, size_t max_bytes) {
   return {ReadCode::found, std::move(data)};
 }
 
-bool write_owner_blob(const char* key, std::span<const uint8_t> bytes,
-                      const std::atomic_bool& stop) {
+bool write_blob(const char* space, const char* key, std::span<const uint8_t> bytes,
+                const std::atomic_bool& stop) {
   nvs_handle_t handle{};
-  if (stop.load() || nvs_open(kOwnerNamespace, NVS_READWRITE, &handle) != ESP_OK)
+  if (stop.load() || nvs_open(space, NVS_READWRITE, &handle) != ESP_OK)
     return false;
   // Finish an admitted set/commit as one update. STOP after set still denies Wi-Fi.
   const bool committed = !stop.load() &&
@@ -108,7 +111,7 @@ bool K151SavedOwnerNvs::commit(std::string_view key, std::span<const uint8_t> by
   if (!SavedOwnerCredentials::has_record_envelope(bytes) ||
       read(key, SavedOwnerCredentials::kRecordBytes).code != ReadCode::missing || stop_.load())
     return false;
-  return write_owner_blob(SavedOwnerCredentials::kKey.data(), bytes, stop_);
+  return write_blob(kOwnerNamespace, SavedOwnerCredentials::kKey.data(), bytes, stop_);
 }
 
 ReadValue K151OwnerCodeNvs::envelope() {
@@ -163,7 +166,39 @@ bool K151OwnerCodeNvs::commit(std::string_view key, std::span<const uint8_t> byt
   auto end = std::copy(kOwnerCodeMagic.begin(), kOwnerCodeMagic.end(), record.begin());
   end = std::copy(salt_.begin(), salt_.end(), end);
   std::copy(bytes.begin(), bytes.end(), end);
-  return write_owner_blob(kOwnerCodeKey, record, stop_);
+  return write_blob(kOwnerNamespace, kOwnerCodeKey, record, stop_);
+}
+
+void K151SetupStartupNvs::record(SetupStartupEvidence state) {
+  if (stop_.load() || disabled_ || state == written_) return;
+  if (!written_ && (std::ranges::none_of(trial_id_, [](auto value) { return value != 0; }) ||
+      nvs_flash_init() != ESP_OK ||
+      read_blob(kNamespace, kSetupStartupKey, kSetupStartupBytes).code != ReadCode::missing)) {
+    disabled_ = true; // An existing first-boot receipt is never overwritten.
+    return;
+  }
+  constexpr unsigned kMaxLcdUpdates = 20;
+  constexpr unsigned kMaxUpdates = 24;
+  if (writes_ >= kMaxUpdates) return;
+  if (writes_ >= kMaxLcdUpdates && state.hello_queue == written_->hello_queue &&
+      state.last_lcd != SetupStartupLcd::hello_queued) {
+    if (!written_->lcd_complete) return;
+    state = *written_;
+    state.lcd_complete = false;
+  }
+  std::array<uint8_t, kSetupStartupBytes> bytes{'K', 'S', 'D', '1'};
+  std::ranges::copy(trial_id_, bytes.begin() + 4);
+  bytes[36] = static_cast<uint8_t>(state.last_lcd);
+  bytes[37] = static_cast<uint8_t>(state.hello_queue);
+  bytes[38] = state.lcd_complete ? 1 : 0;
+  const auto sum = crc32(std::span(bytes).first(39));
+  for (unsigned i = 0; i < 4; ++i) bytes[39 + i] = static_cast<uint8_t>(sum >> (8 * i));
+  ++writes_;
+  if (!write_blob(kNamespace, kSetupStartupKey, bytes, stop_)) {
+    disabled_ = true;
+    return;
+  }
+  written_ = state;
 }
 
 }  // namespace stackchan::standalone

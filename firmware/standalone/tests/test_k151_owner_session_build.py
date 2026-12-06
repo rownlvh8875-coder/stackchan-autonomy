@@ -79,6 +79,8 @@ def owner_binary(tmp_path_factory):
         "head_release_pending",
         "head_release_chatter",
         "hello_queued_without_pc",
+        "hello_queue_display_failed",
+        "startup_record_too_slow",
         "head_read_error",
         "clock_backward",
         "clock_gap",

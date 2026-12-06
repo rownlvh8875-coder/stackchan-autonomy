@@ -22,6 +22,7 @@ from check_conversation_image import (
     verify_reboot_trial_marker,
 )
 from check_idf_build import verify_realtime_transport
+from check_trial_budget_snapshot import SETUP_STARTUP_MARKER, SETUP_STARTUP_SCOPE
 from esp_app_image import NVS_BYTES, NVS_OFFSET, SLOT_BYTES, SLOT_OFFSET
 from paid_trial_sequence import (
     REBOOT_TRIAL_BUDGET_KEYS,
@@ -156,6 +157,11 @@ def _bind_files(
     if _sha256(board) != approval.get("board_reference_sha256"):
         raise ValueError("board reference differs from approved reference")
     app = _read_verified(paths.app, size, reviewed["image_sha256"])
+    startup_scope = SETUP_STARTUP_SCOPE if SETUP_STARTUP_MARKER in app else None
+    if (startup_scope and not reboot_trial) or reviewed.get(
+        "runtime_setup_diagnostic_write_scope"
+    ) != startup_scope:
+        raise ValueError("setup startup evidence scope differs from the reviewed image")
     if reboot_trial:
         policy_b = POLICY_B_MARKER in app
         if policy_b != (reviewed.get("output_basis") == POLICY_B_BASIS):

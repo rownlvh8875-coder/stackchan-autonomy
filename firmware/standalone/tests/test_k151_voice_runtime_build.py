@@ -228,6 +228,8 @@ def _run_runtime(binary, scenario):
         "bootstrap_usb_detached",
         "bootstrap_scopes_separate",
         "owner_nvs",
+        "setup_startup_nvs",
+        "setup_startup_nvs_failed",
         "owner_code_nvs",
     ],
 )
