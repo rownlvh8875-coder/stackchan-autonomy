@@ -515,6 +515,7 @@ K151SetupLvgl::UnlockChoice K151SetupLvgl::poll_unlock() {
   assert(restored_conversation() && !setup_usb && !network_starts);
   return deriving_setup ? UnlockChoice::waiting : UnlockChoice::confirm;
 }
+bool K151SetupLvgl::present_unlock_failure(UnlockFailure) { return false; }
 bool K151SetupLvgl::finish_unlock(bool restored) {
   return restored && deriving_setup && lvgl_on && !setup_usb && !network_starts;
 }
@@ -565,6 +566,13 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
       scenario == "bootstrap_conversation_combined_before_stop_at_frame") display_press();
   if (status == K151VoiceStatus::transcribing && scenario == "bootstrap_conversation_stop_during_display")
     display_press();
+  return !K151DisplayStop::flag();
+}
+static std::optional<K151OwnerStorageStatus> owner_storage_status;
+bool K151SetupLvgl::present_owner_storage_status(K151OwnerStorageStatus status) {
+  assert(conversation_case() && lvgl_on && stop_timer_active && !setup_usb && !network_starts);
+  assert(!mic_open && !amp_open && !calls && !owner_storage_status);
+  owner_storage_status = status;
   return !K151DisplayStop::flag();
 }
 bool K151SetupLvgl::present_voice_failure() {
@@ -948,6 +956,7 @@ void exercise_conversation() {
     }
   } else if (initial_saved_conversation()) {
     records.fail_commit = scenario == "bootstrap_conversation_save_failed";
+    records.disagree_on_readback = scenario == "bootstrap_conversation_save_readback_mismatch";
     records.before_commit = [] {
       const auto budget = stored_budget(durable_budget);
       assert(budget && budget->count() == 0 && nvs_commits == 1 &&
@@ -1017,10 +1026,16 @@ void exercise_conversation() {
   }
   if (initial_saved_conversation() && !combined_before()) {
     assert(records.commits == 1 && cipher.seals == 1 && nvs_commits == 1 && !calls && !mic_opens);
-    if (records.fail_commit) {
-      assert(started == Phase::fault && records.data.empty() && !network_starts &&
-             !board_bus_registered && !stop_timer_active);
+    if (records.fail_commit || records.disagree_on_readback) {
+      assert(owner_storage_status == K151OwnerStorageStatus::save_unverified);
+      assert(started == Phase::showing_trial_result && records.data.empty() == records.fail_commit &&
+             !network_starts && board_bus_registered && !stop_timer_active);
+      now_us += 29'999'000;
+      assert(conversation.poll().phase == Phase::showing_trial_result && board_bus_registered);
+      now_us += 1'000;
+      assert(conversation.poll().phase == Phase::stopped && !board_bus_registered);
     } else {
+      assert(owner_storage_status == K151OwnerStorageStatus::verified && records.reads >= 2);
       assert(started == Phase::voice && !records.data.empty() && network_starts == 1);
       display_press();
       assert(conversation.poll().phase == Phase::stopped && !board_bus_registered &&

@@ -122,15 +122,19 @@ bool K151VoiceBootstrap::start(VoiceModelConfig models, std::span<const uint8_t>
       !ledger_.restore_budget_for_setup(allow_first_budget, baseline) || !authorized() ||
       (after_reboot && !view_->present_voice_status(K151VoiceStatus::budget_verified)) ||
       !K151CodecPort::is_registered_board_bus(board_bus_) || !confirmed_setup()) {
-    stop_after_failure();
-    return false;
+    return report_owner_store_failure(K151OwnerStorageStatus::budget_unavailable);
   }
   // Publish the saved setup only after the paid review and durable budget.
   // A reboot after the save always expects an existing budget.
-  if (save_after_setup_ && (!setup_.save_first(*save_after_setup_, authorized()) || !authorized() ||
-                            !K151CodecPort::is_registered_board_bus(board_bus_))) {
-    stop_after_failure();
-    return false;
+  if (save_after_setup_) {
+    if (!setup_.save_first(*save_after_setup_, authorized()) || !authorized() ||
+        !K151CodecPort::is_registered_board_bus(board_bus_))
+      return report_owner_store_failure(K151OwnerStorageStatus::save_unverified);
+    if (!reboot_trial_ && !one_paid_turn_ && view_ &&
+        !view_->present_owner_storage_status(K151OwnerStorageStatus::verified)) {
+      stop();
+      return false;
+    }
   }
   if ((reboot_trial_ && !view_->present_voice_status(K151VoiceStatus::connecting)) ||
       !setup_.start_wifi_once(network_)) {
@@ -176,6 +180,15 @@ NativeVoiceStep K151VoiceBootstrap::poll() {
   }
   stop();
   return NativeVoiceStep::stopped;
+}
+
+bool K151VoiceBootstrap::report_owner_store_failure(K151OwnerStorageStatus status) {
+  show_failed_setup_ = save_after_setup_ && !reboot_trial_ && !one_paid_turn_ && view_ &&
+      authorized() && K151CodecPort::is_registered_board_bus(board_bus_) &&
+      voice_.board_release_verified() && view_->present_owner_storage_status(status);
+  if (show_failed_setup_) stop();
+  else stop_after_failure();
+  return false;
 }
 
 void K151VoiceBootstrap::stop_after_failure() {

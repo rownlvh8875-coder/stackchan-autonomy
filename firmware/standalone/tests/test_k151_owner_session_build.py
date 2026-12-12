@@ -59,6 +59,8 @@ def owner_binary(tmp_path_factory):
         "unlock_direct",
         "unlock_direct_wrong",
         "unlock_enroll",
+        "unlock_enroll_continuous",
+        "unlock_enroll_continuous_key_failure",
         "unlock_wrong",
         "unlock_cancel",
         "unlock_stop",

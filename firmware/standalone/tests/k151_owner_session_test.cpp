@@ -33,7 +33,9 @@ std::array<TouchConsentPhase, 4> presence_frames{};
 size_t presence_frames_used = 0;
 bool unlock_case() { return scenario.starts_with("unlock_"); }
 bool direct_unlock_case() { return scenario.starts_with("unlock_direct"); }
-bool unlock_enroll() { return scenario == "unlock_enroll"; }
+bool unlock_enroll() { return scenario.starts_with("unlock_enroll"); }
+bool continuous_enrollment() { return scenario.starts_with("unlock_enroll_continuous"); }
+bool accepted_frame = false, failed_frame = false;
 constexpr std::array<char, kOwnerCodeLength> mock_code{
     '0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F'};
 bool unlock_busy = false;
@@ -45,7 +47,9 @@ struct MockUnlock final : OwnerUnlockPort {
   unsigned reads = 0, generated = 0, cancelled = 0;
   ReadCode inspect() override {
     ++reads;
-    assert(head_window != direct_unlock_case() && !usb);
+    assert(!usb);
+    assert(head_window != direct_unlock_case() ||
+           (continuous_enrollment() && !head_window && reads == 1));
     return unlock_enroll() ? ReadCode::missing : ReadCode::found;
   }
   bool generate(std::span<char, kOwnerCodeLength> out) override {
@@ -56,8 +60,9 @@ struct MockUnlock final : OwnerUnlockPort {
   }
   bool begin(OwnerCode code) override {
     assert(!began && !usb && std::ranges::equal(code, mock_code));
+    assert(accepted_frame == continuous_enrollment());
     began = ms;
-    return true;
+    return scenario != "unlock_enroll_continuous_key_failure";
   }
   State state() const override {
     assert(began);
@@ -127,7 +132,9 @@ bool K151SetupLvgl::present_head_setup_phase(TouchConsentPhase phase) {
 bool K151SetupLvgl::present_saved_setup() { return false; } // Unlock scenarios use a keypad.
 bool K151SetupLvgl::present_unlock(UnlockScreen screen, const OwnerCode* generated) {
   assert(unlock_case() && !usb && view);
-  unlock_busy = screen == UnlockScreen::deriving;
+  accepted_frame = screen == UnlockScreen::enroll_deriving;
+  unlock_busy = screen == UnlockScreen::deriving || accepted_frame;
+  if (accepted_frame) unlock_input_.clear();
   if (!unlock_busy) {
     assert((screen == UnlockScreen::enroll) == unlock_enroll());
     assert((generated != nullptr) == unlock_enroll());
@@ -140,6 +147,12 @@ K151SetupLvgl::UnlockChoice K151SetupLvgl::poll_unlock() {
   if (scenario == "unlock_cancel") return UnlockChoice::cancel;
   if (scenario == "unlock_stop") stopped = true;
   return UnlockChoice::waiting;
+}
+bool K151SetupLvgl::present_unlock_failure(UnlockFailure failure) {
+  assert(continuous_enrollment() && accepted_frame && !usb && lcd && view);
+  assert(failure == UnlockFailure::key_preparation);
+  failed_frame = true;
+  return true;
 }
 bool K151SetupLvgl::finish_unlock(bool restored) {
   assert(unlock_case() && unlock_busy && restored == !unlock_enroll() && !usb);
@@ -294,7 +307,7 @@ int main(int argc, char* argv[]) {
   const auto started = session.start(scenario != "wrong_board", scenario != "unverified_lcd",
                                      saved_pairing ? &saved : nullptr,
                                      unlock_case() ? &unlock : nullptr, observe_startup,
-                                     direct_unlock_case());
+                                     direct_unlock_case() || continuous_enrollment());
   using Startup = K151OwnerSession::StartupStage;
   if (direct_unlock_case()) {
     assert(started && i2c && !head && !usb && unlock.reads == 1);
@@ -373,7 +386,8 @@ int main(int argc, char* argv[]) {
                        wait_at_pc_deadline ? head_started + 20000 : 8000;
   for (; ms <= end; ms += 50) {
     terminal = session.poll();
-    if (terminal == Step::fault || terminal == Step::stopped || terminal == Step::ready) break;
+    if (terminal == Step::fault || terminal == Step::stopped || terminal == Step::ready ||
+        terminal == Step::unlock_failed) break;
     assert(records.commits == 0);
     const unsigned previous = touches;
     assert(session.poll() == terminal && touches == previous);
@@ -406,8 +420,19 @@ int main(int argc, char* argv[]) {
   if (saved_pairing)
     assert(terminal == Step::ready && pairing_complete && records.reads == 1 &&
            records.commits == 0 && cipher.seals == 0 && records.data.empty());
+  if (scenario == "unlock_enroll_continuous_key_failure") {
+    assert(terminal == Step::unlock_failed && failed_frame && unlock.cancelled == 1);
+    assert(lcd && !usb && !records.commits && !session.handoff());
+    assert(!session.request_voice_review(true, true, true));
+    ms += 29'999;
+    assert(session.poll() == Step::unlock_failed && lcd);
+    ++ms;
+    assert(session.poll() == Step::fault && !i2c && !lcd);
+    return 0;
+  }
   if (unlock_case()) {
-    assert(unlock.reads == 1 && unlock.began && unlock.generated == unsigned(unlock_enroll()));
+    assert(unlock.reads == (continuous_enrollment() ? 2U : 1U) && unlock.began &&
+           unlock.generated == unsigned(unlock_enroll()));
     assert(!usb && !records.commits && (unlock_enroll() || receive_calls == 0));
     if (scenario != "unlock_restored" && !unlock_enroll()) {
       const bool cancelled = scenario == "unlock_cancel" || scenario == "unlock_stop";

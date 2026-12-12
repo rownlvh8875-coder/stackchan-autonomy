@@ -172,6 +172,7 @@ def _run_runtime(binary, scenario):
         "bootstrap_conversation_combined_after_spent",
         "bootstrap_conversation_save_first",
         "bootstrap_conversation_save_failed",
+        "bootstrap_conversation_save_readback_mismatch",
         "bootstrap_conversation_realtime",
         "bootstrap_conversation_missing_model",
         "bootstrap_conversation_legacy_settings",

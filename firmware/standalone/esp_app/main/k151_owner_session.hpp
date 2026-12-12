@@ -21,7 +21,7 @@ class K151OwnerSession final {
  public:
   enum class Step {
     idle, head_touch, pairing, unlock_input, unlock_deriving, ready, voice_review, voice_ready,
-    model_check, stopped, fault
+    model_check, unlock_failed, stopped, fault
   };
   enum class StartupStage : unsigned {
     idle = 0, preconditions = 1, owner_task = 2, board_bus = 3, lvgl = 4,
@@ -61,6 +61,7 @@ class K151OwnerSession final {
  private:
   bool on_owner_task() const;
   Step poll_unlock(uint64_t now);
+  Step fail_unlock(K151SetupLvgl::UnlockFailure failure, uint64_t now);
   void record_startup();
   Step abort_setup(std::optional<scpswire::SetupFailure> diagnosis = std::nullopt);
 

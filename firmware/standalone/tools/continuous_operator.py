@@ -80,7 +80,9 @@ def _setup(args, files, present, reboot_installed):
             result = None
         if result is not None and result.returncode == 0:
             print(
-                "로봇 잠금 해제 코드를 로컬에 보관하고 화면 안내에 따라 첫 대화를 승인하세요. 이후 USB를 뽑아도 됩니다."
+                "USB 설정 전송을 마쳤습니다. 로봇에 표시된 잠금 코드를 따로 적고 Saved를 눌렀다 떼세요. "
+                "PAID OPENAI VOICE에서 화면을 1초 누르고 떼면 저장을 진행합니다. "
+                "Setup saved on robot과 Say Hi StackChan이 보이면 USB를 뽑으세요."
             )
             return True
         if (

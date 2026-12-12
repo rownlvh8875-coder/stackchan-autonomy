@@ -14,6 +14,7 @@ namespace stackchan::standalone {
 
 class K151LcdPanel;
 class K151OwnerSession;
+enum class K151OwnerStorageStatus : uint8_t { verified, budget_unavailable, save_unverified };
 
 class K151SetupLvgl final {
  public:
@@ -38,6 +39,7 @@ class K151SetupLvgl final {
   // Pinned LVGL owner only, following voice approval and STOP input handoff.
   bool present_voice_status(K151VoiceStatus status);
   bool present_voice_failure();
+  bool present_owner_storage_status(K151OwnerStorageStatus status);
 
  private:
   friend class K151ScpsUsbPort;
@@ -48,11 +50,15 @@ class K151SetupLvgl final {
   bool present_head_setup_phase(TouchConsentPhase phase);
   bool present_saved_setup();
   bool present_model_check();
-  enum class UnlockScreen : uint8_t { enter, enroll, deriving };
+  enum class UnlockScreen : uint8_t { enter, enroll, deriving, enroll_deriving };
+  enum class UnlockFailure : uint8_t {
+    input_timeout, key_preparation, canceled, voice_approval_timeout
+  };
   enum class UnlockChoice : uint8_t { waiting, confirm, cancel, fault };
   bool present_unlock(UnlockScreen screen, const OwnerCode* generated = nullptr);
   UnlockChoice poll_unlock();
   bool finish_unlock(bool restored);
+  bool present_unlock_failure(UnlockFailure failure);
   void clear_unlock();
   bool add_unlock_label(lv_obj_t* screen, const char* label, int x, int y);
   bool begin_pairing_review(uint64_t now_ms, bool lvgl_lock_held);
@@ -77,6 +83,7 @@ class K151SetupLvgl final {
   ReviewPhase review_ = ReviewPhase::idle;
   bool sas_visible_ = false;
   bool voice_review_started_ = false;
+  bool owner_storage_pending_ = false;
   bool save_after_pairing_ = false;
   bool voice_approved_ = false;
   std::optional<K151VoiceStatus> voice_status_;

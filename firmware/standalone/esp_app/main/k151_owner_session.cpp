@@ -6,6 +6,8 @@
 #include "k151_install_hold.hpp"
 #include <esp_timer.h>
 #include <sdkconfig.h>
+#include <algorithm>
+#include <array>
 #include <utility>
 
 namespace stackchan::standalone {
@@ -14,6 +16,7 @@ constexpr uint64_t kPollIntervalMs = 50;
 constexpr uint64_t kVoiceReviewTimeoutMs = 30'000;
 constexpr uint64_t kUnlockInputTimeoutMs = 120'000;
 constexpr uint64_t kUnlockDeriveTimeoutMs = 60'000;
+constexpr uint64_t kUnlockFailureDisplayMs = 30'000;
 constexpr SetupStartupLcd recorded_head_lcd(TouchConsentPhase phase) {
   switch (phase) {
     case TouchConsentPhase::clear_for_arm: return SetupStartupLcd::keep_head_clear;
@@ -191,14 +194,18 @@ K151OwnerSession::Step K151OwnerSession::poll() {
   if (now_us < 0) return abort_setup(Failure::clock_invalid);
   const auto now = static_cast<uint64_t>(now_us / 1000);
   if (now < last_sample_ms_) return abort_setup(Failure::clock_backwards);
+  if (step_ == Step::unlock_failed) {
+    return now - unlock_started_ms_ >= kUnlockFailureDisplayMs ? abort_setup() : step_;
+  }
   if (now - last_sample_ms_ > HeadTouchConsent::kMaxSampleGapMs)
     return abort_setup(Failure::sample_gap);
   if (now - last_sample_ms_ < kPollIntervalMs) return step_;
   last_sample_ms_ = now;
 
   if (step_ == Step::voice_review) {
-    if (!setup_.ready() || now - voice_review_started_ms_ >= kVoiceReviewTimeoutMs)
-      return abort_setup();
+    if (!setup_.ready()) return abort_setup();
+    if (now - voice_review_started_ms_ >= kVoiceReviewTimeoutMs)
+      return fail_unlock(K151SetupLvgl::UnlockFailure::voice_approval_timeout, now);
     const auto review = view_.poll_voice_review(now, true);
     if (review == K151SetupLvgl::ReviewResult::fault || stop_.load()) return abort_setup();
     if (review == K151SetupLvgl::ReviewResult::approved) {
@@ -296,22 +303,37 @@ K151OwnerSession::Step K151OwnerSession::poll() {
 K151OwnerSession::Step K151OwnerSession::poll_unlock(uint64_t now) {
   using Choice = K151SetupLvgl::UnlockChoice;
   const bool deriving = step_ == Step::unlock_deriving;
-  if ((!direct_unlock_ && !owner_.load()) || now - unlock_started_ms_ >=
-                           (deriving ? kUnlockDeriveTimeoutMs : kUnlockInputTimeoutMs))
-    return abort_setup();
+  using Failure = K151SetupLvgl::UnlockFailure;
+  if (!direct_unlock_ && !owner_.load()) return abort_setup();
+  if (now - unlock_started_ms_ >= (deriving ? kUnlockDeriveTimeoutMs : kUnlockInputTimeoutMs))
+    return fail_unlock(deriving ? Failure::key_preparation : Failure::input_timeout, now);
   const auto choice = view_.poll_unlock();
-  if (choice == Choice::cancel) return step_ = shutdown() ? Step::stopped : Step::fault;
+  if (choice == Choice::cancel) {
+    if (continuous_setup_ && unlock_enrolling_) return fail_unlock(Failure::canceled, now);
+    return step_ = shutdown() ? Step::stopped : Step::fault;
+  }
   if (choice == Choice::fault || stop_.load()) return abort_setup();
   if (!deriving) {
     if (choice != Choice::confirm) return step_;
-    if (!unlock_->begin(view_.unlock_input_.code()) ||
-        !view_.present_unlock(K151SetupLvgl::UnlockScreen::deriving)) return abort_setup();
+    using Screen = K151SetupLvgl::UnlockScreen;
+    if (continuous_setup_ && unlock_enrolling_) {
+      // Show and acknowledge the release before launching expensive key work.
+      // Keep the code outside the view while rendering removes its labels.
+      std::array<char, kOwnerCodeLength> code{};
+      std::ranges::copy(view_.unlock_input_.code(), code.begin());
+      const bool started = view_.present_unlock(Screen::enroll_deriving) &&
+                           unlock_->begin(OwnerCode(code));
+      wipe_secret(reinterpret_cast<unsigned char*>(code.data()), code.size());
+      if (!started) return fail_unlock(Failure::key_preparation, now);
+    } else if (!unlock_->begin(view_.unlock_input_.code()) || !view_.present_unlock(Screen::deriving)) {
+      return abort_setup();
+    }
     unlock_started_ms_ = now;
     return step_ = Step::unlock_deriving;
   }
   const auto state = unlock_->state();
   if (state == OwnerUnlockPort::State::deriving) return step_;
-  if (state != OwnerUnlockPort::State::ready) return abort_setup();
+  if (state != OwnerUnlockPort::State::ready) return fail_unlock(Failure::key_preparation, now);
   if (!unlock_enrolling_) {
     if (direct_unlock_) owner_.store(true);
     setup_input_.store(true);
@@ -320,6 +342,20 @@ K151OwnerSession::Step K151OwnerSession::poll_unlock(uint64_t now) {
   }
   if (!setup_.ready() || !view_.finish_unlock(restored_setup_)) return abort_setup();
   return step_ = Step::ready;
+}
+
+K151OwnerSession::Step K151OwnerSession::fail_unlock(
+    K151SetupLvgl::UnlockFailure failure, uint64_t now) {
+  if (!continuous_setup_ || !unlock_enrolling_ || stop_.load()) return abort_setup();
+  owner_.store(false);
+  setup_input_.store(false);
+  unlock_->cancel();
+  unlock_ = nullptr;
+  saved_ = nullptr;
+  setup_.stop();
+  if (!view_.present_unlock_failure(failure)) return abort_setup();
+  unlock_started_ms_ = now;
+  return step_ = Step::unlock_failed;
 }
 
 std::optional<K151VoiceHandoff> K151OwnerSession::handoff() {

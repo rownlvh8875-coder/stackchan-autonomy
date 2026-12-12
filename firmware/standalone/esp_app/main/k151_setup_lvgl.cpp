@@ -140,13 +140,17 @@ bool K151SetupLvgl::present_unlock(UnlockScreen mode, const OwnerCode* generated
   lv_label_set_text_static(first_, "");
   lv_label_set_text_static(second_, "");
   const bool keypad = mode == UnlockScreen::enter;
-  const bool deriving = mode == UnlockScreen::deriving;
-  const auto caption = keypad ? "Enter your unlock code" : deriving ? "Unlocking setup" :
-                                                                    "Write down your unlock code";
+  const bool enrolling_key = mode == UnlockScreen::enroll_deriving;
+  const bool deriving = mode == UnlockScreen::deriving || enrolling_key;
+  const auto caption = keypad ? "Enter your unlock code" : enrolling_key ? "Saved tap accepted" :
+                       deriving ? "Unlocking setup" : "Write down your unlock code";
   if (!add_unlock_label(screen, caption, 160, 8)) return false;
+  if (enrolling_key && !add_unlock_label(screen, "Preparing secure storage", 160, 120))
+    return false;
   if (generated) {
     unlock_input_.set_generated(*generated);
-    if (!add_unlock_label(screen, unlock_input_.text(), 160, 92)) return false;
+    if (!add_unlock_label(screen, unlock_input_.text(), 160, 92) ||
+        !add_unlock_label(screen, "Tap Saved, then lift", 160, 142)) return false;
   }
   if (keypad) {
     // Static glyphs and a mask label. No selected character is copied to LVGL.
@@ -175,8 +179,9 @@ K151SetupLvgl::UnlockChoice K151SetupLvgl::poll_unlock() {
   if (!unlock_screen_ || !attached() || !panel_->read_touch_point(count, x, y))
     return UnlockChoice::fault;
   const bool keypad = *unlock_screen_ == UnlockScreen::enter;
-  const int key = unlock_input_.sample(count,
-      OwnerCodeInput::key_at(x, y, keypad, *unlock_screen_ == UnlockScreen::deriving));
+  const bool deriving = *unlock_screen_ == UnlockScreen::deriving ||
+                        *unlock_screen_ == UnlockScreen::enroll_deriving;
+  const int key = unlock_input_.sample(count, OwnerCodeInput::key_at(x, y, keypad, deriving));
   if (key == OwnerCodeInput::kCancel) return UnlockChoice::cancel;
   if (key == OwnerCodeInput::kConfirm && unlock_input_.full()) return UnlockChoice::confirm;
   if (keypad && key >= 0 && key <= OwnerCodeInput::kBack) {
@@ -200,9 +205,26 @@ bool K151SetupLvgl::finish_unlock(bool restored) {
   clear_unlock();
   if (!attached() || stop_.load()) return false;
   review_ = ReviewPhase::closed;
-  lv_label_set_text_static(title_, restored ? "SAVED SETUP READY" : "UNLOCK CODE READY");
-  lv_label_set_text_static(first_, "Cloud still OFF");
+  owner_storage_pending_ = !restored;
+  lv_label_set_text_static(title_, restored ? "SAVED SETUP READY" : "UNLOCK CODE ACCEPTED");
+  lv_label_set_text_static(first_, restored ? "Cloud still OFF" : "Setup storage pending");
   lv_label_set_text_static(second_, "Review paid voice next");
+  return panel_->present_now() && !stop_.load();
+}
+
+bool K151SetupLvgl::present_unlock_failure(UnlockFailure failure) {
+  clear_unlock();
+  if (!attached() || stop_.load()) return false;
+  const char* detail = nullptr;
+  switch (failure) {
+    case UnlockFailure::input_timeout: detail = "Saved tap timed out"; break;
+    case UnlockFailure::key_preparation: detail = "Could not prepare lock key"; break;
+    case UnlockFailure::canceled: detail = "Setup canceled"; break;
+    case UnlockFailure::voice_approval_timeout: detail = "Voice approval timed out"; break;
+  }
+  lv_label_set_text_static(title_, "SETUP NOT SAVED");
+  lv_label_set_text_static(first_, detail);
+  lv_label_set_text_static(second_, "Restart for setup");
   return panel_->present_now() && !stop_.load();
 }
 
@@ -236,7 +258,8 @@ bool K151SetupLvgl::begin_voice_review(uint64_t now, bool allow_first_budget, bo
   const char* transmits = allow_first_budget
       ? "Send question audio to OpenAI\nCreate or update NVS budget log"
       : "Send question audio to OpenAI\nUpdate existing NVS budget log";
-  const char* confirmation = "Hold screen 1 sec and release";
+  const char* confirmation = owner_storage_pending_ ? "Hold 1 sec to save, then lift" :
+                                                      "Hold screen 1 sec and release";
   if (reboot_trial == RebootTrialBoot::before_reboot) {
     title = "TRIAL: ONE PAID TURN";
   } else if (reboot_trial == RebootTrialBoot::after_reboot) {
@@ -305,6 +328,21 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
     return false;
   voice_status_ = status;
   return true;
+}
+
+bool K151SetupLvgl::present_owner_storage_status(K151OwnerStorageStatus status) {
+  if (!voice_status_ || !voice_approved_ || !attached() ||
+      !panel_->stop_input_handed_off_ || stop_.load()) return false;
+  if (status == K151OwnerStorageStatus::verified) {
+    // The runtime updates only the centered status rows after the first frame.
+    lv_label_set_text_static(second_, "Setup saved on robot\nTap the screen to stop");
+  } else {
+    lv_label_set_text_static(title_, "SETUP SAVE UNVERIFIED");
+    lv_label_set_text_static(first_, status == K151OwnerStorageStatus::budget_unavailable
+        ? "Budget storage unavailable" : "Secure record not verified");
+    lv_label_set_text_static(second_, "Voice did not start");
+  }
+  return panel_->present_now() && !stop_.load();
 }
 
 bool K151SetupLvgl::present_voice_failure() {

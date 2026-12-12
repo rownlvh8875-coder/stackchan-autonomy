@@ -132,13 +132,19 @@ class K151OwnerSession {
     };
     assert(setup.present_unlock(Screen::enroll, &generated));
     assert(unlock_captions[1] == std::string_view(code.data(), code.size()));
+    assert(unlock_captions[2] == "Tap Saved, then lift");
     assert(key(280, 228) == Unlock::waiting); // Held before screen was ready.
     assert(key(280, 228) == Unlock::confirm);
-    assert(setup.present_unlock(Screen::deriving));
-    assert(unlock_captions[1] == "Cancel");
+    assert(setup.present_unlock(Screen::enroll_deriving));
+    assert(unlock_captions[0] == "Saved tap accepted");
+    assert(unlock_captions[1] == "Preparing secure storage");
+    assert(unlock_captions[2] == "Cancel");
     assert(std::ranges::all_of(setup.unlock_input_.code(), [](char c) { return c == '\0'; }));
     assert(sample(0, 0, 0) == Unlock::waiting);
     assert(key(160, 218) == Unlock::cancel);
+    assert(setup.present_unlock_failure(K151SetupLvgl::UnlockFailure::key_preparation));
+    assert(captions[0] == "SETUP NOT SAVED" && captions[1] == "Could not prepare lock key");
+    assert(unlock_label_count == 0);
 
     assert(setup.present_unlock(Screen::enter));
     assert(sample(0, 0, 0) == Unlock::waiting);
@@ -544,6 +550,9 @@ extern "C" void lv_label_set_text_static(lv_obj_t* label, const char* value) {
   if (scenario == "unlock_screen") {
     for (size_t i = 0; i < unlock_labels.size(); ++i)
       if (label == &unlock_labels[i]) { unlock_captions[i] = value; return; }
+    const auto index = label - labels.data();
+    assert(index >= 0 && index < 3);
+    captions[index] = value;
     return;
   }
   assert(scenario.starts_with("review_voice_status") ||
@@ -716,8 +725,12 @@ int main(int argc, char** argv) {
           assert(!setup.present(TouchConsentPhase::consumed, OwnerSetupPhase::ready,
                                 true, false, true));
           assert(setup.present_voice_status(Status::connecting) && transmitted_rows == 240);
-          const auto stripes = acknowledged_stripes;
           const bool normal = scenario == "review_voice_status";
+          if (normal) {
+            assert(setup.present_owner_storage_status(K151OwnerStorageStatus::verified));
+            assert(captions[2] == "Setup saved on robot\nTap the screen to stop");
+          }
+          const auto stripes = acknowledged_stripes;
           assert(setup.present_voice_status(Status::listening) == normal);
           assert(ft_contact_reads == reads && irq_ack_reads == 2);
           assert(captions[0] == "STACKCHAN VOICE" && captions[1] == "Say Hi StackChan");
@@ -726,6 +739,7 @@ int main(int argc, char** argv) {
             assert(setup.present_voice_status(Status::listening) && acknowledged_stripes == stripes + 6);
             assert(setup.present_voice_status(Status::question) && acknowledged_stripes == stripes + 12);
             assert(captions[1] == "Say your question" && ft_contact_reads == reads);
+            assert(captions[2].starts_with("Setup saved on robot"));
             assert(setup.present_voice_status(Status::transcribing));
             assert(captions[1] == "Transcribing question");
             assert(setup.present_voice_status(Status::generating));
