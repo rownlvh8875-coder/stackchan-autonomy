@@ -92,20 +92,25 @@ bool K151HeadTouchOwner::verify_setup_register(
   if (stop_.load()) return false;
   uint8_t actual{};
   if (!read_register(reg, actual)) return config_error(phase, HeadInitConfigIssue::io, reg);
-  if (reg == 0x09) {
-    if (phase == HeadInitConfigPhase::initial_mode) setup_control_reads_.initial_0x09 = actual;
-    if (phase == HeadInitConfigPhase::settled_mode) setup_control_reads_.settled_0x09 = actual;
-  }
   if ((actual & mask) != expected)
     return config_error(phase, HeadInitConfigIssue::mismatch, reg);
   return !stop_.load();
 }
 
 bool K151HeadTouchOwner::read_setup_mode(HeadInitConfigPhase phase) {
-  // Require the values configured by M5Stack's reference driver.
-  // Leave unknown modes alone, including a sensor held in software reset.
-  return verify_setup_register(phase, 0x08, 0xff, 0x22) &&
-         verify_setup_register(phase, 0x09, 0xff, 0x07);
+  if (!verify_setup_register(phase, 0x08, 0xff, 0x22) || stop_.load()) return false;
+  constexpr uint8_t kControlRegister = 0x09;
+  uint8_t actual{};
+  if (!read_register(kControlRegister, actual))
+    return config_error(phase, HeadInitConfigIssue::io, kControlRegister);
+  auto& observed = phase == HeadInitConfigPhase::initial_mode
+                       ? setup_control_reads_.initial_0x09 : setup_control_reads_.settled_0x09;
+  observed = actual;
+  // Si12T datasheet §§12.1 and 12.2.3: SRST=0 and SLEEP=1 for both reads.
+  // Accept only the factory driver's 0x07 and the K151-observed 0x05.
+  if (actual != 0x07 && actual != 0x05)
+    return config_error(phase, HeadInitConfigIssue::mismatch, kControlRegister);
+  return !stop_.load();
 }
 
 bool K151HeadTouchOwner::configure_pads() {

@@ -134,7 +134,7 @@ def inspect_snapshot(snapshot, parse, elf_sha256, after_generation=None):
                 flags & ~3
                 or (not flags & 1 and initial)
                 or (not flags & 2 and settled)
-                or (flags & 2 and (not flags & 1 or initial != 0x07))
+                or (flags & 2 and (not flags & 1 or initial not in (0x05, 0x07)))
             ):
                 raise ValueError("invalid control read flags")
             controls = {

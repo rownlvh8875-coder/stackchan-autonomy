@@ -132,7 +132,7 @@ def wire_v2(stage, outcome, phase, issue, reg, control_reads):
     return prefix + struct.pack("<I", crc32(prefix))
 
 
-@pytest.mark.parametrize("actual", [0x00, 0x03, 0x0F])
+@pytest.mark.parametrize("actual", [0x00, 0x03, 0x05, 0x0F])
 def test_v2_initial_mismatch_preserves_exact_byte(actual):
     observed = snapshot(wire_v2(8, 2, 1, 2, 0x09, (1, actual, 0)))
     assert observed["status"] == "observed"
@@ -146,12 +146,21 @@ def test_v2_initial_mismatch_preserves_exact_byte(actual):
         (1, 1, (0, 0, 0), (None, None)),
         (5, 1, (1, 7, 0), ("0x07", None)),
         (5, 2, (3, 7, 3), ("0x07", "0x03")),
+        (5, 2, (3, 5, 3), ("0x05", "0x03")),
     ],
 )
 def test_v2_distinguishes_missing_reads_and_settled_mismatches(phase, issue, samples, expected):
     observed = snapshot(wire_v2(8, 2, phase, issue, 0x09, samples))
     assert observed["status"] == "observed"
     assert (observed["control_0x09_initial"], observed["control_0x09_settled"]) == expected
+
+
+def test_v2_records_both_allowed_control_values_without_normalizing_them():
+    observed = snapshot(wire_v2(10, 1, 0, 0, 0, (3, 5, 7)))
+    assert observed["status"] == "observed"
+    assert observed["outcome"] == "ready"
+    assert observed["control_0x09_initial"] == "0x05"
+    assert observed["control_0x09_settled"] == "0x07"
 
 
 @pytest.mark.parametrize("samples", [(5, 15, 0), (0, 15, 0), (1, 15, 3), (2, 0, 7)])

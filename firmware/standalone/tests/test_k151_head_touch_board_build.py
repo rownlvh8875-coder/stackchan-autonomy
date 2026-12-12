@@ -48,6 +48,10 @@ def sensor_binary(tmp_path_factory):
     "case",
     [
         "cold",
+        "control_allowlist",
+        "control_bit1_clear",
+        "control_allowed_config_rejected",
+        "settled_control_bit1_clear",
         "configured",
         "readonly",
         "wrong_config",
