@@ -22,6 +22,7 @@ std::string_view scenario;
 int64_t clock_us = 1000000;
 unsigned writes = 0;
 unsigned delays = 0;
+unsigned control_reads = 0;
 std::array<uint8_t, 0x11> regs{};
 }
 
@@ -51,8 +52,10 @@ extern "C" esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev,
     const uint8_t* reg, size_t reg_len, uint8_t* output, size_t len, int timeout) {
   assert(dev == &sensor && sensor_open && reg_len == 1 && len == 1 && timeout == 100);
   if (warm_attach) assert(*reg == 0x10);
+  if (*reg == 0x09) ++control_reads;
   if ((scenario == "read_error" && *reg == 0x0e) ||
       (scenario == "mode_read_error" && *reg == 0x08) ||
+      (scenario == "control_read_error" && *reg == 0x09) ||
       (scenario == "settled_mode_error" && *reg == 0x09 && delays == 1)) return ESP_FAIL;
   if (scenario == "immediate_read_error" && *reg == 0x02 && writes == 1 && !readback_failed_once) {
     readback_failed_once = true;
@@ -60,6 +63,7 @@ extern "C" esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev,
   }
   if (sample_failed && *reg == 0x10) return ESP_FAIL;
   *output = regs.at(*reg);
+  if (scenario == "settled_mode_mismatch" && *reg == 0x09 && delays == 1) *output = 0x03;
   if (scenario == "readback_mismatch" && *reg == 0x02 && writes == 1)
     *output ^= 0x01;
   return ESP_OK;
@@ -105,6 +109,7 @@ int main(int argc, char** argv) {
   regs[0x0d] = 0x3f;
   regs[0x0e] = 0;
   if (scenario == "wrong_config") regs[0x09] = 0x0f;
+  if (scenario == "zero_control") regs[0x09] = 0;
   if (scenario == "clock_error") clock_us = -1000000;
   if (scenario == "poll_error") regs[0x0e] = 0xa5;
   if (scenario == "configured") {
@@ -191,14 +196,31 @@ int main(int argc, char** argv) {
   using Issue = HeadInitConfigIssue;
   auto expected = HeadInitConfigDetail{};
   if (scenario == "mode_read_error") expected = {Phase::initial_mode, Issue::io, 0x08};
-  if (scenario == "wrong_config") expected = {Phase::initial_mode, Issue::mismatch, 0x09};
+  if (scenario == "control_read_error") expected = {Phase::initial_mode, Issue::io, 0x09};
+  if (scenario == "wrong_config" || scenario == "zero_control")
+    expected = {Phase::initial_mode, Issue::mismatch, 0x09};
   if (scenario == "read_error") expected = {Phase::pad_snapshot, Issue::io, 0x0e};
   if (scenario == "ambiguous_write") expected = {Phase::pad_write, Issue::io, 0x03};
   if (scenario == "immediate_read_error") expected = {Phase::immediate_readback, Issue::io, 0x02};
   if (scenario == "readback_mismatch") expected = {Phase::immediate_readback, Issue::mismatch, 0x02};
   if (scenario == "settled_mode_error") expected = {Phase::settled_mode, Issue::io, 0x09};
+  if (scenario == "settled_mode_mismatch")
+    expected = {Phase::settled_mode, Issue::mismatch, 0x09};
   if (scenario == "reset_during_settle") expected = {Phase::settled_readback, Issue::mismatch, 0x0c};
   assert(owner.setup_config_detail() == expected);
+  const auto reads = owner.setup_control_reads();
+  if (expected.phase == Phase::initial_mode) {
+    assert(writes == 0 && delays == 0 && !reads.settled_0x09);
+    assert(control_reads == (expected.reg == 0x09 ? 1U : 0U));
+    if (expected.issue == Issue::io) assert(!reads.initial_0x09);
+    else assert(reads.initial_0x09 == original[0x09]);
+  }
+  if (scenario == "cold" || scenario == "configured" || expected.phase == Phase::settled_mode) {
+    assert(reads.initial_0x09 == 0x07);
+    assert(control_reads == (scenario == "configured" ? 1U : 2U));
+    if (scenario == "configured" || scenario == "settled_mode_error") assert(!reads.settled_0x09);
+    else assert(reads.settled_0x09 == (scenario == "settled_mode_mismatch" ? 0x03 : 0x07));
+  }
   regs[0x10] = 0;
   assert(!sensor_open && regs == original);
 }

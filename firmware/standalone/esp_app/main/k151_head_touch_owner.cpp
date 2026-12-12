@@ -92,13 +92,17 @@ bool K151HeadTouchOwner::verify_setup_register(
   if (stop_.load()) return false;
   uint8_t actual{};
   if (!read_register(reg, actual)) return config_error(phase, HeadInitConfigIssue::io, reg);
+  if (reg == 0x09) {
+    if (phase == HeadInitConfigPhase::initial_mode) setup_control_reads_.initial_0x09 = actual;
+    if (phase == HeadInitConfigPhase::settled_mode) setup_control_reads_.settled_0x09 = actual;
+  }
   if ((actual & mask) != expected)
     return config_error(phase, HeadInitConfigIssue::mismatch, reg);
   return !stop_.load();
 }
 
 bool K151HeadTouchOwner::read_setup_mode(HeadInitConfigPhase phase) {
-  // Both values match the documented reset state and M5Stack's ready state.
+  // Require the values configured by M5Stack's reference driver.
   // Leave unknown modes alone, including a sensor held in software reset.
   return verify_setup_register(phase, 0x08, 0xff, 0x22) &&
          verify_setup_register(phase, 0x09, 0xff, 0x07);

@@ -438,7 +438,7 @@ extern "C" esp_err_t nvs_set_blob(nvs_handle_t handle, const char* key, const vo
     return ESP_OK;
   }
   if (handle == 6) {
-    assert(head_nvs_case() && std::string_view{key} == "head_init" && size == 50 && !stop.load());
+    assert(head_nvs_case() && std::string_view{key} == "head_init" && size == 53 && !stop.load());
     const auto* data = static_cast<const uint8_t*>(bytes);
     staged.assign(data, data + size);
     ++nvs_sets;
@@ -1446,29 +1446,45 @@ int main(int argc, char** argv) {
   if (head_nvs_case()) {
     constexpr K151HeadInitNvs::ImageIdentity image{7};
     constexpr HeadInitEvidence failure{8, HeadInitOutcome::config_failed,
-        {HeadInitConfigPhase::settled_readback, HeadInitConfigIssue::mismatch, 0x0c}, true};
+        {HeadInitConfigPhase::initial_mode, HeadInitConfigIssue::mismatch, 0x09},
+        true, {0x00, {}}};
+    const bool legacy = scenario == "head_init_nvs_legacy_previous";
+    if (legacy) {
+      durable_head_init.resize(50);
+      std::ranges::copy(std::string_view{"KHD1"}, durable_head_init.begin());
+      durable_head_init[4] = 8;
+      durable_head_init[36] = 3;
+      durable_head_init[40] = 10;
+      durable_head_init[41] = 1;
+      durable_head_init[45] = 1;
+      const uint32_t checksum = crc32(std::span(durable_head_init).first(46));
+      for (unsigned i = 0; i < 4; ++i)
+        durable_head_init[46 + i] = static_cast<uint8_t>(checksum >> (8 * i));
+    }
     if (scenario == "head_init_nvs_corrupt_previous") durable_head_init = {1, 2, 3};
     stop = scenario == "head_init_nvs_stopped";
     K151HeadInitNvs recorder(stop);
-    assert(recorder.record(failure, image) == (scenario == "head_init_nvs_verified"));
+    assert(recorder.record(failure, image) == (scenario == "head_init_nvs_verified" || legacy));
     assert(!recorder.record(failure, image)); // One attempt per boot.
     if (scenario == "head_init_nvs_corrupt_previous" || scenario == "head_init_nvs_stopped") {
       assert(!nvs_sets && !nvs_commits);
     } else if (scenario == "head_init_nvs_commit_failed") {
       assert(nvs_sets == 1 && nvs_commits == 1 && durable_head_init.empty());
     } else {
-      assert(nvs_sets == 1 && nvs_commits == 1 && durable_head_init.size() == 50);
-      assert(std::string_view(reinterpret_cast<const char*>(durable_head_init.data()), 4) == "KHD1");
+      assert(nvs_sets == 1 && nvs_commits == 1 && durable_head_init.size() == 53);
+      assert(std::string_view(reinterpret_cast<const char*>(durable_head_init.data()), 4) == "KHD2");
       assert(std::ranges::equal(image, std::span(durable_head_init).subspan(4, image.size())));
-      assert(get32(durable_head_init, 36) == 1 && durable_head_init[40] == 8 &&
-             durable_head_init[41] == 2 && durable_head_init[42] == 6 &&
-             durable_head_init[43] == 2 && durable_head_init[44] == 0x0c && durable_head_init[45] == 1);
-      assert(get32(durable_head_init, 46) == crc32(std::span(durable_head_init).first(46)));
+      assert(get32(durable_head_init, 36) == (legacy ? 4U : 1U) && durable_head_init[40] == 8 &&
+             durable_head_init[41] == 2 && durable_head_init[42] == 1 &&
+             durable_head_init[43] == 2 && durable_head_init[44] == 0x09 && durable_head_init[45] == 1);
+      assert(durable_head_init[46] == 1 && durable_head_init[47] == 0 && durable_head_init[48] == 0);
+      assert(get32(durable_head_init, 49) == crc32(std::span(durable_head_init).first(49)));
       if (scenario == "head_init_nvs_verified") {
         K151HeadInitNvs after_reset(stop);
-        assert(after_reset.record({10, HeadInitOutcome::ready, {}, true}, image));
+        assert(after_reset.record({10, HeadInitOutcome::ready, {}, true, {0x07, 0x07}}, image));
         assert(nvs_sets == 2 && nvs_commits == 2 && get32(durable_head_init, 36) == 2);
         assert(durable_head_init[41] == 1 && durable_head_init[42] == 0);
+        assert(durable_head_init[46] == 3 && durable_head_init[47] == 7 && durable_head_init[48] == 7);
       }
     }
     assert(durable_budget.empty() && durable_owner_setup.empty() && !network_starts && !calls);

@@ -124,7 +124,8 @@ HeadInitEvidence K151OwnerSession::head_init_evidence(bool released) const {
     outcome = HeadInitOutcome::bus_failed;
   else if (startup_stage_ == StartupStage::head || startup_stage_ == StartupStage::clock)
     outcome = HeadInitOutcome::clock_failed;
-  return {static_cast<uint8_t>(startup_stage_), outcome, detail, released};
+  return {static_cast<uint8_t>(startup_stage_), outcome, detail, released,
+          touch_.setup_control_reads()};
 }
 
 bool K151OwnerSession::request_voice_review(bool paid_scope_approved, bool budget_scope_approved,

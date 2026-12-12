@@ -43,6 +43,7 @@ class K151HeadTouchOwner final {
                         bool exclusive_bus_control);
   SetupInitStage setup_init_stage() const { return setup_init_stage_; }
   HeadInitConfigDetail setup_config_detail() const { return setup_config_detail_; }
+  HeadInitControlReads setup_control_reads() const { return setup_control_reads_; }
   TouchConsentPhase phase() const { return gesture_.phase(); }
   TouchConsentEvent poll_once(uint64_t monotonic_ms);
   bool last_read_failed() const { return last_read_failed_; }
@@ -94,6 +95,7 @@ class K151HeadTouchOwner final {
   i2c_master_dev_handle_t dev_ = nullptr;
   SetupInitStage setup_init_stage_ = SetupInitStage::clock;
   HeadInitConfigDetail setup_config_detail_{};
+  HeadInitControlReads setup_control_reads_{};
   bool attempted_ = false;
   bool last_read_failed_ = false;
   bool faulted_ = false;

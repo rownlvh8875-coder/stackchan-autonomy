@@ -15,11 +15,11 @@ from check_trial_budget_snapshot import _budget_blob, _namespace_entries, _pinne
 from esp_app_image import NVS_BYTES, SLOT_OFFSET, bind_source_head, inspect_envelope
 
 PROJECT = b"k151_head_init_probe"
-MARKER = b"K151_HEAD_INIT_NVS_V1\0"
+MARKERS = {b"K151_HEAD_INIT_NVS_V1\0": 50, b"K151_HEAD_INIT_NVS_V2\0": 53}
 KIND = "LOCAL_HEAD_INIT_DIAGNOSTIC_REVIEW"
 NAMESPACE = "sc_diag"
 KEY = "head_init"
-RECORD_BYTES = 50
+RECORD_SIZES = {b"KHD1": 50, b"KHD2": 53}
 SETUP_STAGES = (
     "idle",
     "preconditions",
@@ -47,12 +47,13 @@ ISSUES = ("none", "io", "mismatch")
 
 
 def _image_envelope(image, elf_sha256):
-    if MARKER not in image or any(
+    record_sizes = [size for marker, size in MARKERS.items() if marker in image]
+    if len(record_sizes) != 1 or any(
         route in image for route in (b"/v1/realtime", b"/v1/responses", b"/v1/audio/transcriptions")
     ):
         raise ValueError("image is not the setup-only head init probe")
     envelope, _ = inspect_envelope(image, elf_sha256, PROJECT)
-    return envelope
+    return {**envelope, "logical_nvs_record_bytes": record_sizes[0]}
 
 
 def review_image(app, elf, partition_csv, sdkconfig, source_head, idf_head):
@@ -72,7 +73,6 @@ def review_image(app, elf, partition_csv, sdkconfig, source_head, idf_head):
         "idf_commit": base["idf_commit"],
         "elf": base["elf"],
         "runtime_nvs_write_scope": f"{NAMESPACE}/{KEY}",
-        "logical_nvs_record_bytes": RECORD_BYTES,
         "max_record_writes_per_boot": 1,
         "hardware_accessed": False,
         "paid_api_called": False,
@@ -114,12 +114,12 @@ def inspect_snapshot(snapshot, parse, elf_sha256, after_generation=None):
     if not selected:
         return {"status": "missing"}
     try:
-        data = _budget_blob(selected, limit=RECORD_BYTES)
+        data = _budget_blob(selected, limit=max(RECORD_SIZES.values()))
+        magic = data[:4]
         if (
-            len(data) != RECORD_BYTES
-            or data[:4] != b"KHD1"
+            len(data) != RECORD_SIZES.get(magic)
             or not any(data[4:36])
-            or crc32(data[:46]) != struct.unpack_from("<I", data, 46)[0]
+            or crc32(data[:-4]) != struct.unpack_from("<I", data, len(data) - 4)[0]
         ):
             raise ValueError("invalid head init record envelope")
         generation, stage, outcome, phase, issue, reg, released = struct.unpack_from(
@@ -127,6 +127,20 @@ def inspect_snapshot(snapshot, parse, elf_sha256, after_generation=None):
         )
         if generation == 0 or not _valid_state(stage, outcome, phase, issue, reg, released):
             raise ValueError("invalid head init record state")
+        controls = {}
+        if magic == b"KHD2":
+            flags, initial, settled = data[46:49]
+            if (
+                flags & ~3
+                or (not flags & 1 and initial)
+                or (not flags & 2 and settled)
+                or (flags & 2 and (not flags & 1 or initial != 0x07))
+            ):
+                raise ValueError("invalid control read flags")
+            controls = {
+                "control_0x09_initial": f"0x{initial:02x}" if flags & 1 else None,
+                "control_0x09_settled": f"0x{settled:02x}" if flags & 2 else None,
+            }
     except ValueError:
         return {"status": "invalid"}
     if data[4:36].hex() != elf_sha256:
@@ -142,6 +156,7 @@ def inspect_snapshot(snapshot, parse, elf_sha256, after_generation=None):
         "issue": ISSUES[issue],
         "register": f"0x{reg:02x}" if reg else None,
         "cleanup_released": bool(released),
+        **controls,
     }
 
 

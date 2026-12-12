@@ -234,7 +234,7 @@ extern "C" void app_main() {
   const bool recorded = recorder.record(evidence, image);
   char line[96];
   const int size = std::snprintf(line, sizeof(line), "\n%s %u %u %u %u %u %u %u\n",
-      "K151_HEAD_INIT_NVS_V1", unsigned(evidence.setup_stage), unsigned(evidence.outcome),
+      "K151_HEAD_INIT_NVS_V2", unsigned(evidence.setup_stage), unsigned(evidence.outcome),
       unsigned(evidence.config.phase), unsigned(evidence.config.issue), unsigned(evidence.config.reg),
       unsigned(evidence.released), unsigned(recorded));
   if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);

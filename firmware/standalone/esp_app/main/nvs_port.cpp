@@ -208,8 +208,9 @@ bool K151HeadInitNvs::record(HeadInitEvidence evidence, const ImageIdentity& ima
       nvs_flash_init() != ESP_OK) return false;
   constexpr char space[] = "sc_diag";
   constexpr char key[] = "head_init";
-  constexpr std::array<uint8_t, 4> magic{'K', 'H', 'D', '1'};
-  constexpr size_t crc_offset = 46;
+  constexpr std::array<uint8_t, 4> legacy_magic{'K', 'H', 'D', '1'};
+  constexpr std::array<uint8_t, 4> magic{'K', 'H', 'D', '2'};
+  constexpr size_t crc_offset = 49;
   std::array<uint8_t, crc_offset + 4> wire{};
   const auto previous = read_blob(space, key, wire.size());
   uint32_t generation = 0;
@@ -219,9 +220,14 @@ bool K151HeadInitNvs::record(HeadInitEvidence evidence, const ImageIdentity& ima
     return value;
   };
   if (previous.code == ReadCode::found) {
-    if (previous.bytes.size() != wire.size() ||
-        !std::equal(magic.begin(), magic.end(), previous.bytes.begin()) ||
-        read_u32(previous.bytes, crc_offset) != crc32(std::span(previous.bytes).first(crc_offset)))
+    const bool legacy = previous.bytes.size() == 50 &&
+        std::equal(legacy_magic.begin(), legacy_magic.end(), previous.bytes.begin());
+    const bool current = previous.bytes.size() == wire.size() &&
+        std::equal(magic.begin(), magic.end(), previous.bytes.begin());
+    if (!legacy && !current) return false;
+    const size_t previous_crc_offset = previous.bytes.size() - 4;
+    if (read_u32(previous.bytes, previous_crc_offset) !=
+        crc32(std::span(previous.bytes).first(previous_crc_offset)))
       return false;
     generation = read_u32(previous.bytes, 36);
     if (generation == 0 || generation == std::numeric_limits<uint32_t>::max()) return false;
@@ -240,6 +246,10 @@ bool K151HeadInitNvs::record(HeadInitEvidence evidence, const ImageIdentity& ima
   wire[43] = static_cast<uint8_t>(evidence.config.issue);
   wire[44] = evidence.config.reg;
   wire[45] = evidence.released ? 1 : 0;
+  const auto& reads = evidence.control_reads;
+  wire[46] = (reads.initial_0x09 ? 1 : 0) | (reads.settled_0x09 ? 2 : 0);
+  wire[47] = reads.initial_0x09.value_or(0);
+  wire[48] = reads.settled_0x09.value_or(0);
   write_u32(crc_offset, crc32(std::span(wire).first(crc_offset)));
   if (!write_blob(space, key, wire, stop_)) return false;
   const auto observed = read_blob(space, key, wire.size());

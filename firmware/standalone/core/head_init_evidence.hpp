@@ -2,10 +2,10 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace stackchan::standalone {
 
-// The wire stores the operation and register address, never either register value.
 enum class HeadInitConfigPhase : uint8_t {
   none, initial_mode, pad_snapshot, pad_write, immediate_readback, settled_mode, settled_readback
 };
@@ -42,11 +42,17 @@ enum class HeadInitOutcome : uint8_t {
   not_reached, ready, config_failed, bus_failed, clock_failed, saved_setup
 };
 
+struct HeadInitControlReads {
+  std::optional<uint8_t> initial_0x09{};
+  std::optional<uint8_t> settled_0x09{};
+};
+
 struct HeadInitEvidence {
   uint8_t setup_stage; // K151OwnerSession::StartupStage
   HeadInitOutcome outcome;
   HeadInitConfigDetail config{};
   bool released{};
+  HeadInitControlReads control_reads{};
 
   constexpr bool valid() const {
     if (outcome == HeadInitOutcome::config_failed)
