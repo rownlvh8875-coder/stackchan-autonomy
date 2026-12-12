@@ -1,0 +1,127 @@
+"""Review generation-bound head-init records using a synthetic NVS partition."""
+
+import struct
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from zlib import crc32
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from head_init_diagnostic import inspect_snapshot  # noqa: E402
+from test_trial_budget_snapshot import entry  # noqa: E402
+
+IMAGE = bytes([7]) + bytes(31)
+
+
+def wire(stage, outcome, phase=0, issue=0, reg=0, released=1, *, generation=2, image=IMAGE):
+    prefix = (
+        b"KHD1"
+        + image
+        + struct.pack("<IBBBBBB", generation, stage, outcome, phase, issue, reg, released)
+    )
+    return prefix + struct.pack("<I", crc32(prefix))
+
+
+def snapshot(record, *, after_generation=None):
+    entries = [
+        entry(0, "uint8_t", "sc_diag", {"value": 7}),
+        entry(0, "uint8_t", "sc_owner", {"value": 8}),
+        entry(8, "blob_index", "head_init", {"size": 1}),
+    ]
+    if record is not None:
+        entries.append(
+            entry(
+                7,
+                "blob",
+                "head_init",
+                {"size": len(record)},
+                children=[SimpleNamespace(state="Written", raw=record)],
+                data_crc=crc32(record, 0xFFFFFFFF),
+            )
+        )
+    page = SimpleNamespace(
+        header={
+            "status": "Active",
+            "version": 2,
+            "page_index": 0,
+            "crc": {"original": 1, "computed": 1},
+        },
+        entries=entries,
+        start_address=0,
+    )
+    return inspect_snapshot(
+        b"\xff" * 0x4000, lambda *_: SimpleNamespace(pages=[page]), IMAGE.hex(), after_generation
+    )
+
+
+@pytest.mark.parametrize(
+    ("phase", "issue", "reg", "name", "problem"),
+    [
+        (1, 1, 0x08, "initial_mode", "io"),
+        (1, 2, 0x09, "initial_mode", "mismatch"),
+        (2, 1, 0x0E, "pad_snapshot", "io"),
+        (3, 1, 0x03, "pad_write", "io"),
+        (4, 2, 0x02, "immediate_readback", "mismatch"),
+        (5, 1, 0x08, "settled_mode", "io"),
+        (6, 2, 0x0C, "settled_readback", "mismatch"),
+    ],
+)
+def test_failure_reports_only_the_allowed_phase_and_register(phase, issue, reg, name, problem):
+    assert snapshot(wire(8, 2, phase, issue, reg, released=0)) == {
+        "status": "observed",
+        "generation": 2,
+        "setup_stage": "head",
+        "outcome": "config_failed",
+        "config_phase": name,
+        "issue": problem,
+        "register": f"0x{reg:02x}",
+        "cleanup_released": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stage", "outcome", "name"),
+    [
+        (6, 0, "not_reached"),
+        (10, 1, "ready"),
+        (8, 3, "bus_failed"),
+        (9, 4, "clock_failed"),
+        (10, 5, "saved_setup"),
+    ],
+)
+def test_other_boot_outcomes_never_report_sensor_registers(stage, outcome, name):
+    observed = snapshot(wire(stage, outcome))
+    assert observed["status"] == "observed" and observed["outcome"] == name
+    assert observed["register"] is None
+
+
+def test_missing_other_image_and_old_generation_are_distinct():
+    assert snapshot(None) == {"status": "missing"}
+    assert snapshot(wire(10, 1, image=bytes([8]) * 32)) == {
+        "status": "different_image",
+        "generation": 2,
+    }
+    assert snapshot(wire(10, 1), after_generation=2) == {
+        "status": "no_new_observation",
+        "generation": 2,
+    }
+    assert snapshot(wire(10, 1), after_generation=1)["status"] == "observed"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        wire(10, 1)[:-1],
+        wire(10, 1)[:-1] + b"\xff",
+        wire(7, 2, 1, 1, 0x08),
+        wire(8, 2, 1, 1, 0x10),
+        wire(8, 2, 3, 2, 0x0A),
+        wire(10, 1, 1, 1, 0x08),
+        wire(10, 1, generation=0),
+        wire(10, 1, image=bytes(32)),
+    ],
+)
+def test_damaged_or_impossible_receipts_are_rejected(invalid):
+    assert snapshot(invalid) == {"status": "invalid"}

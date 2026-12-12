@@ -81,19 +81,37 @@ bool K151HeadTouchOwner::write_register(uint8_t reg, uint8_t value) const {
   return i2c_master_transmit(dev_, bytes, sizeof(bytes), kI2cTimeoutMs) == ESP_OK;
 }
 
-bool K151HeadTouchOwner::read_setup_mode() const {
-  uint8_t config{}, control{};
+bool K151HeadTouchOwner::config_error(
+    HeadInitConfigPhase phase, HeadInitConfigIssue issue, uint8_t reg) {
+  setup_config_detail_ = {phase, issue, reg};
+  return false;
+}
+
+bool K151HeadTouchOwner::verify_setup_register(
+    HeadInitConfigPhase phase, uint8_t reg, uint8_t mask, uint8_t expected) {
+  if (stop_.load()) return false;
+  uint8_t actual{};
+  if (!read_register(reg, actual)) return config_error(phase, HeadInitConfigIssue::io, reg);
+  if ((actual & mask) != expected)
+    return config_error(phase, HeadInitConfigIssue::mismatch, reg);
+  return !stop_.load();
+}
+
+bool K151HeadTouchOwner::read_setup_mode(HeadInitConfigPhase phase) {
   // Both values match the documented reset state and M5Stack's ready state.
   // Leave unknown modes alone, including a sensor held in software reset.
-  return !stop_.load() && read_register(0x08, config) && config == 0x22 &&
-         !stop_.load() && read_register(0x09, control) && control == 0x07 &&
-         !stop_.load();
+  return verify_setup_register(phase, 0x08, 0xff, 0x22) &&
+         verify_setup_register(phase, 0x09, 0xff, 0x07);
 }
 
 bool K151HeadTouchOwner::configure_pads() {
-  if (!read_setup_mode()) return false;
+  using Phase = HeadInitConfigPhase;
+  if (!read_setup_mode(Phase::initial_mode)) return false;
   for (size_t i = 0; i < kPadFields.size(); ++i) {
-    if (stop_.load() || !read_register(kPadFields[i].reg, original_[i])) return false;
+    const auto reg = kPadFields[i].reg;
+    if (stop_.load()) return false;
+    if (!read_register(reg, original_[i]))
+      return config_error(Phase::pad_snapshot, HeadInitConfigIssue::io, reg);
   }
   bool needs_settle = false;
   for (size_t i = 0; i < kPadFields.size(); ++i) {
@@ -104,19 +122,17 @@ bool K151HeadTouchOwner::configure_pads() {
     // A transfer error can be reported after the peripheral received the write.
     changed_[i] = true;
     needs_settle = true;
-    uint8_t actual{};
-    if (!write_register(reg, desired) || stop_.load() ||
-        !read_register(reg, actual) || actual != desired) return false;
+    if (!write_register(reg, desired))
+      return config_error(Phase::pad_write, HeadInitConfigIssue::io, reg);
+    if (!verify_setup_register(Phase::immediate_readback, reg, 0xff, desired)) return false;
   }
   if (!needs_settle) return !stop_.load();
   if (stop_.load()) return false;
   vTaskDelay(pdMS_TO_TICKS(kSettleMs) + 1);
-  if (!read_setup_mode()) return false;
+  if (!read_setup_mode(Phase::settled_mode)) return false;
   // A brownout during settling can return the device to its default settings.
   for (const auto [reg, mask, required] : kPadFields) {
-    uint8_t actual{};
-    if (stop_.load() || !read_register(reg, actual) || (actual & mask) != required)
-      return false;
+    if (!verify_setup_register(Phase::settled_readback, reg, mask, required)) return false;
   }
   return !stop_.load();
 }

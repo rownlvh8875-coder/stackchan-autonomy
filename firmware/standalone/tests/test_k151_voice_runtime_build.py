@@ -231,6 +231,11 @@ def _run_runtime(binary, scenario):
         "owner_nvs",
         "setup_startup_nvs",
         "setup_startup_nvs_failed",
+        "head_init_nvs_verified",
+        "head_init_nvs_commit_failed",
+        "head_init_nvs_readback_mismatch",
+        "head_init_nvs_corrupt_previous",
+        "head_init_nvs_stopped",
         "owner_code_nvs",
     ],
 )

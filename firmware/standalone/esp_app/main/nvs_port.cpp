@@ -4,6 +4,7 @@
 #include <nvs.h>
 #include <nvs_flash.h>
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -199,6 +200,51 @@ void K151SetupStartupNvs::record(SetupStartupEvidence state) {
     return;
   }
   written_ = state;
+}
+
+bool K151HeadInitNvs::record(HeadInitEvidence evidence, const ImageIdentity& image) {
+  if (std::exchange(attempted_, true) || stop_.load() || !evidence.valid() ||
+      !std::ranges::any_of(image, [](uint8_t byte) { return byte != 0; }) ||
+      nvs_flash_init() != ESP_OK) return false;
+  constexpr char space[] = "sc_diag";
+  constexpr char key[] = "head_init";
+  constexpr std::array<uint8_t, 4> magic{'K', 'H', 'D', '1'};
+  constexpr size_t crc_offset = 46;
+  std::array<uint8_t, crc_offset + 4> wire{};
+  const auto previous = read_blob(space, key, wire.size());
+  uint32_t generation = 0;
+  const auto read_u32 = [](const auto& bytes, size_t offset) {
+    uint32_t value = 0;
+    for (unsigned i = 0; i < 4; ++i) value |= uint32_t(bytes[offset + i]) << (8 * i);
+    return value;
+  };
+  if (previous.code == ReadCode::found) {
+    if (previous.bytes.size() != wire.size() ||
+        !std::equal(magic.begin(), magic.end(), previous.bytes.begin()) ||
+        read_u32(previous.bytes, crc_offset) != crc32(std::span(previous.bytes).first(crc_offset)))
+      return false;
+    generation = read_u32(previous.bytes, 36);
+    if (generation == 0 || generation == std::numeric_limits<uint32_t>::max()) return false;
+  } else if (previous.code != ReadCode::missing) {
+    return false;
+  }
+  std::ranges::copy(magic, wire.begin());
+  std::ranges::copy(image, wire.begin() + 4);
+  const auto write_u32 = [&](size_t offset, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) wire[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+  };
+  write_u32(36, generation + 1);
+  wire[40] = evidence.setup_stage;
+  wire[41] = static_cast<uint8_t>(evidence.outcome);
+  wire[42] = static_cast<uint8_t>(evidence.config.phase);
+  wire[43] = static_cast<uint8_t>(evidence.config.issue);
+  wire[44] = evidence.config.reg;
+  wire[45] = evidence.released ? 1 : 0;
+  write_u32(crc_offset, crc32(std::span(wire).first(crc_offset)));
+  if (!write_blob(space, key, wire, stop_)) return false;
+  const auto observed = read_blob(space, key, wire.size());
+  return !stop_.load() && observed.code == ReadCode::found &&
+         std::ranges::equal(wire, observed.bytes);
 }
 
 }  // namespace stackchan::standalone

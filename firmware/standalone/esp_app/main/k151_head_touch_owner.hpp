@@ -3,6 +3,7 @@
 #pragma once
 
 #include "head_touch_consent.hpp"
+#include "head_init_evidence.hpp"
 
 #include <array>
 #include <atomic>
@@ -41,6 +42,7 @@ class K151HeadTouchOwner final {
                         bool board_identity_verified,
                         bool exclusive_bus_control);
   SetupInitStage setup_init_stage() const { return setup_init_stage_; }
+  HeadInitConfigDetail setup_config_detail() const { return setup_config_detail_; }
   TouchConsentPhase phase() const { return gesture_.phase(); }
   TouchConsentEvent poll_once(uint64_t monotonic_ms);
   bool last_read_failed() const { return last_read_failed_; }
@@ -70,7 +72,9 @@ class K151HeadTouchOwner final {
                      bool exclusive_bus_control);
   bool read_register(uint8_t reg, uint8_t& value) const;
   bool write_register(uint8_t reg, uint8_t value) const;
-  bool read_setup_mode() const;
+  bool read_setup_mode(HeadInitConfigPhase phase);
+  bool verify_setup_register(HeadInitConfigPhase phase, uint8_t reg, uint8_t mask, uint8_t expected);
+  bool config_error(HeadInitConfigPhase phase, HeadInitConfigIssue issue, uint8_t reg);
   bool configure_pads();
   bool restore_pads();
   bool failed();
@@ -89,6 +93,7 @@ class K151HeadTouchOwner final {
   std::array<bool, kPadFields.size()> changed_{};
   i2c_master_dev_handle_t dev_ = nullptr;
   SetupInitStage setup_init_stage_ = SetupInitStage::clock;
+  HeadInitConfigDetail setup_config_detail_{};
   bool attempted_ = false;
   bool last_read_failed_ = false;
   bool faulted_ = false;

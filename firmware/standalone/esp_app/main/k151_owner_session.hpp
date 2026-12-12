@@ -41,6 +41,7 @@ class K151OwnerSession final {
              SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr,
              SetupStartupObserver observe_startup = {}, bool continuous_setup = false);
   StartupStage startup_stage() const { return startup_stage_; }
+  HeadInitEvidence head_init_evidence(bool released) const;
   std::optional<scpswire::SetupFailure> early_setup_failure() const { return early_setup_failure_; }
   // Called by the pinned owner task with the approved deployment scope, only
   // after the encrypted USB session closed. The local display is the sole

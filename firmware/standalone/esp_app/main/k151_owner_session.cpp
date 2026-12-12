@@ -114,6 +114,19 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
   return true;
 }
 
+HeadInitEvidence K151OwnerSession::head_init_evidence(bool released) const {
+  auto outcome = HeadInitOutcome::not_reached;
+  const auto detail = touch_.setup_config_detail();
+  if (detail.is_failure()) outcome = HeadInitOutcome::config_failed;
+  else if (startup_stage_ == StartupStage::ready)
+    outcome = direct_unlock_ ? HeadInitOutcome::saved_setup : HeadInitOutcome::ready;
+  else if (touch_.setup_init_stage() == K151HeadTouchOwner::SetupInitStage::bus)
+    outcome = HeadInitOutcome::bus_failed;
+  else if (startup_stage_ == StartupStage::head || startup_stage_ == StartupStage::clock)
+    outcome = HeadInitOutcome::clock_failed;
+  return {static_cast<uint8_t>(startup_stage_), outcome, detail, released};
+}
+
 bool K151OwnerSession::request_voice_review(bool paid_scope_approved, bool budget_scope_approved,
                                               bool allow_first_budget, bool one_paid_turn,
                                               std::optional<RebootTrialBoot> reboot_trial) {

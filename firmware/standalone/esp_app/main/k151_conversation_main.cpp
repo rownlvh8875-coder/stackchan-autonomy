@@ -12,6 +12,7 @@
 
 #include <driver/usb_serial_jtag.h>
 #include <bootloader_random.h>
+#include <esp_app_desc.h>
 #include <esp_chip_info.h>
 #include <esp_flash.h>
 #include <esp_flash_encrypt.h>
@@ -99,23 +100,6 @@ void report_terminal_usb(const void* data, size_t size) {
   (void)usb_serial_jtag_driver_uninstall();
 }
 
-#ifdef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
-enum class ProbeTx : unsigned { skipped, unconfirmed, drained };
-
-void report_setup_startup(K151ConversationBootStage boot, K151OwnerSession::StartupStage setup,
-                          bool released, ProbeTx tx) {
-  char line[96];
-  const int size = std::snprintf(line, sizeof(line), "\nK151_SETUP_STARTUP_PROBE_V2 %u %u %u %u\n",
-                                 unsigned(boot), unsigned(setup), unsigned(released), unsigned(tx));
-  if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);
-}
-#else
-void report_early_setup_failure(scpswire::SetupFailure failure) {
-  const std::array code{static_cast<uint8_t>(failure)};
-  const auto frame = scpswire::encode(scpswire::Op::local_setup_fault, code);
-  if (frame) report_terminal_usb(frame->data(), frame->size());
-}
-
 class SetupEntropy final {
  public:
   explicit SetupEntropy(bool enabled) : enabled_(enabled) {
@@ -131,6 +115,25 @@ class SetupEntropy final {
  private:
   bool enabled_;
 };
+
+#ifdef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
+#ifndef STACKCHAN_K151_HEAD_INIT_DIAGNOSTIC
+enum class ProbeTx : unsigned { skipped, unconfirmed, drained };
+
+void report_setup_startup(K151ConversationBootStage boot, K151OwnerSession::StartupStage setup,
+                          bool released, ProbeTx tx) {
+  char line[96];
+  const int size = std::snprintf(line, sizeof(line), "\nK151_SETUP_STARTUP_PROBE_V2 %u %u %u %u\n",
+                                 unsigned(boot), unsigned(setup), unsigned(released), unsigned(tx));
+  if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);
+}
+#endif
+#else
+void report_early_setup_failure(scpswire::SetupFailure failure) {
+  const std::array code{static_cast<uint8_t>(failure)};
+  const auto frame = scpswire::encode(scpswire::Op::local_setup_fault, code);
+  if (frame) report_terminal_usb(frame->data(), frame->size());
+}
 
 bool run_conversation(const K151AdmittedConversation& approval) {
   SetupStartupObserver observe_startup;
@@ -207,8 +210,36 @@ extern "C" void app_main() {
   const auto& policy = k151_local_conversation_policy();
   const auto facts = local_conversation_scope_complete(policy) ? observe_boot(policy)
                                                               : K151ConversationBootFacts{};
+#ifndef STACKCHAN_K151_HEAD_INIT_DIAGNOSTIC
   const auto boot = conversation_boot_stage(policy, facts);
+#endif
   const auto approval = admit_conversation_boot(policy, facts);
+#ifdef STACKCHAN_K151_HEAD_INIT_DIAGNOSTIC
+  // The probe has no owner input loop, USB pairing, Wi-Fi or voice handoff.
+  if (!approval || approval->mode != K151ConversationBuildMode::continuous ||
+      !approval->reversible_owner_unlock) return;
+  static K151OwnerCode credentials(K151DisplayStop::flag());
+  static K151OwnerSession setup;
+  armed = true;
+  SetupEntropy entropy(true);
+  (void)setup.start(approval->audio.exact_board_verified, approval->physical_lcd_verified,
+                    nullptr, &credentials, {}, true);
+  const bool cleanup = setup.shutdown();
+  entropy.finish();
+  armed = false;
+  const auto evidence = setup.head_init_evidence(cleanup);
+  K151HeadInitNvs::ImageIdentity image{};
+  std::ranges::copy(esp_app_get_description()->app_elf_sha256, image.begin());
+  K151HeadInitNvs recorder(K151DisplayStop::flag());
+  const bool recorded = recorder.record(evidence, image);
+  char line[96];
+  const int size = std::snprintf(line, sizeof(line), "\n%s %u %u %u %u %u %u %u\n",
+      "K151_HEAD_INIT_NVS_V1", unsigned(evidence.setup_stage), unsigned(evidence.outcome),
+      unsigned(evidence.config.phase), unsigned(evidence.config.issue), unsigned(evidence.config.reg),
+      unsigned(evidence.released), unsigned(recorded));
+  if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);
+  if (!cleanup) for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+#else
   auto setup_stage = K151OwnerSession::StartupStage::idle;
   bool released = true;
   if (approval) {
@@ -227,6 +258,7 @@ extern "C" void app_main() {
   }
   report_setup_startup(boot, setup_stage, released, tx);
   if (!released) for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+#endif
 #else
 #ifdef STACKCHAN_K151_PRIVATE_POLICY
   ESP_LOGI(kTag, "%s", k151_local_release_marker());

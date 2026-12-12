@@ -2,6 +2,7 @@
 #pragma once
 #include "persistent_store.hpp"
 #include "setup_startup_evidence.hpp"
+#include "head_init_evidence.hpp"
 #include <array>
 #include <atomic>
 
@@ -87,6 +88,18 @@ class K151SetupStartupNvs final {
   std::optional<SetupStartupEvidence> written_;
   unsigned writes_ = 0;
   bool disabled_ = false;
+};
+
+// The setup-only head diagnostic is the only firmware caller of this store.
+class K151HeadInitNvs final {
+ public:
+  using ImageIdentity = std::array<uint8_t, 32>;
+  explicit K151HeadInitNvs(const std::atomic_bool& stop) : stop_(stop) {}
+  bool record(HeadInitEvidence evidence, const ImageIdentity& image);
+
+ private:
+  const std::atomic_bool& stop_;
+  bool attempted_ = false;
 };
 
 }  // namespace stackchan::standalone

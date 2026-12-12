@@ -149,6 +149,8 @@ std::vector<uint8_t> durable_owner_setup;
 bool stop_owner_at_open = false, refuse_owner_commit = false;
 bool code_nvs_case() { return scenario == "owner_code_nvs"; }
 bool startup_nvs_case() { return scenario.starts_with("setup_startup_nvs"); }
+bool head_nvs_case() { return scenario.starts_with("head_init_nvs"); }
+std::vector<uint8_t> durable_head_init;
 std::string_view owner_nvs_key() { return code_nvs_case() ? "owner_cfg_v2" : "owner_cfg_v1"; }
 bool staged_profile = false;
 bool staged_checkpoint = false;
@@ -361,7 +363,7 @@ extern "C" bool esp_ptr_external_ram(const void*) { return true; }
 
 extern "C" esp_err_t nvs_flash_init() {
   if (scenario != "bootstrap_scopes_separate" && scenario != "owner_nvs" && !code_nvs_case() &&
-      !startup_nvs_case()) {
+      !startup_nvs_case() && !head_nvs_case()) {
     assert(stop_timer_active && (stop_masks[0] & 0x18) == 0x18 && (stop_masks[1] & 0x0c) == 0x08);
   }
   ++nvs_init_calls;
@@ -374,6 +376,11 @@ extern "C" esp_err_t nvs_open(const char* space, nvs_open_mode_t mode, nvs_handl
     if (mode == NVS_READONLY && durable_owner_setup.empty()) return ESP_ERR_NVS_NOT_FOUND;
     *handle = mode == NVS_READONLY ? 3 : 4;
     if (mode == NVS_READWRITE && stop_owner_at_open) stop = true;
+    return ESP_OK;
+  }
+  if (std::string_view{space} == "sc_diag") {
+    assert(head_nvs_case());
+    *handle = mode == NVS_READONLY ? 5 : 6;
     return ESP_OK;
   }
   assert(std::string_view{space} == "sc_gpt");
@@ -395,6 +402,17 @@ extern "C" esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* ou
     *len = durable_owner_setup.size();
     return ESP_OK;
   }
+  if (handle == 5) {
+    assert(head_nvs_case() && std::string_view{key} == "head_init");
+    if (durable_head_init.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    if (out) {
+      assert(*len == durable_head_init.size());
+      std::memcpy(out, durable_head_init.data(), *len);
+      if (scenario == "head_init_nvs_readback_mismatch") static_cast<uint8_t*>(out)[45] ^= 1;
+    }
+    *len = durable_head_init.size();
+    return ESP_OK;
+  }
   const bool checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
   const auto plain_key = startup_nvs_case() ? "setup_startup" : "budget";
   assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == plain_key));
@@ -414,6 +432,13 @@ extern "C" esp_err_t nvs_set_blob(nvs_handle_t handle, const char* key, const vo
   if (handle == 4) {
     assert(std::string_view{key} == owner_nvs_key() &&
            size == (code_nvs_case() ? 371U : 351U) && !stop.load());
+    const auto* data = static_cast<const uint8_t*>(bytes);
+    staged.assign(data, data + size);
+    ++nvs_sets;
+    return ESP_OK;
+  }
+  if (handle == 6) {
+    assert(head_nvs_case() && std::string_view{key} == "head_init" && size == 50 && !stop.load());
     const auto* data = static_cast<const uint8_t*>(bytes);
     staged.assign(data, data + size);
     ++nvs_sets;
@@ -445,6 +470,13 @@ extern "C" esp_err_t nvs_commit(nvs_handle_t handle) {
     ++nvs_commits;
     return ESP_OK;
   }
+  if (handle == 6) {
+    assert(head_nvs_case());
+    ++nvs_commits;
+    if (scenario == "head_init_nvs_commit_failed") return ESP_FAIL;
+    durable_head_init = staged;
+    return ESP_OK;
+  }
   assert(handle == 2);
   ++nvs_commits;
   if (startup_nvs_case()) {
@@ -457,7 +489,9 @@ extern "C" esp_err_t nvs_commit(nvs_handle_t handle) {
   if (scenario == "bootstrap_stop_at_reservation" && nvs_commits == 2) display_press();
   return ESP_OK;
 }
-extern "C" void nvs_close(nvs_handle_t handle) { assert(handle >= 1 && handle <= 4); }
+extern "C" void nvs_close(nvs_handle_t handle) {
+  assert(handle >= 1 && handle <= (head_nvs_case() ? 6U : 4U));
+}
 
 extern "C" esp_err_t i2c_master_get_bus_handle(i2c_port_t port, i2c_master_bus_handle_t* out) {
   assert(port == I2C_NUM_1);
@@ -1409,6 +1443,37 @@ void exercise_bootstrap() {
 int main(int argc, char** argv) {
   assert(argc == 2);
   scenario = argv[1];
+  if (head_nvs_case()) {
+    constexpr K151HeadInitNvs::ImageIdentity image{7};
+    constexpr HeadInitEvidence failure{8, HeadInitOutcome::config_failed,
+        {HeadInitConfigPhase::settled_readback, HeadInitConfigIssue::mismatch, 0x0c}, true};
+    if (scenario == "head_init_nvs_corrupt_previous") durable_head_init = {1, 2, 3};
+    stop = scenario == "head_init_nvs_stopped";
+    K151HeadInitNvs recorder(stop);
+    assert(recorder.record(failure, image) == (scenario == "head_init_nvs_verified"));
+    assert(!recorder.record(failure, image)); // One attempt per boot.
+    if (scenario == "head_init_nvs_corrupt_previous" || scenario == "head_init_nvs_stopped") {
+      assert(!nvs_sets && !nvs_commits);
+    } else if (scenario == "head_init_nvs_commit_failed") {
+      assert(nvs_sets == 1 && nvs_commits == 1 && durable_head_init.empty());
+    } else {
+      assert(nvs_sets == 1 && nvs_commits == 1 && durable_head_init.size() == 50);
+      assert(std::string_view(reinterpret_cast<const char*>(durable_head_init.data()), 4) == "KHD1");
+      assert(std::ranges::equal(image, std::span(durable_head_init).subspan(4, image.size())));
+      assert(get32(durable_head_init, 36) == 1 && durable_head_init[40] == 8 &&
+             durable_head_init[41] == 2 && durable_head_init[42] == 6 &&
+             durable_head_init[43] == 2 && durable_head_init[44] == 0x0c && durable_head_init[45] == 1);
+      assert(get32(durable_head_init, 46) == crc32(std::span(durable_head_init).first(46)));
+      if (scenario == "head_init_nvs_verified") {
+        K151HeadInitNvs after_reset(stop);
+        assert(after_reset.record({10, HeadInitOutcome::ready, {}, true}, image));
+        assert(nvs_sets == 2 && nvs_commits == 2 && get32(durable_head_init, 36) == 2);
+        assert(durable_head_init[41] == 1 && durable_head_init[42] == 0);
+      }
+    }
+    assert(durable_budget.empty() && durable_owner_setup.empty() && !network_starts && !calls);
+    return 0;
+  }
   if (startup_nvs_case()) {
     constexpr std::array<uint8_t, 32> trial_id{1};
     K151SetupStartupNvs recorder(stop, trial_id);
