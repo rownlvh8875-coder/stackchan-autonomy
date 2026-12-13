@@ -155,6 +155,13 @@ class PersistentGuard {
   bool has_profile() const { return profile_.has_value(); }
   bool has_budget() const { return budget_.has_value(); }
   bool fatal() const { return fatal_; }
+  // Only the continuous owner loop may pause and re-arm on a rolling limit.
+  std::optional<uint32_t> standby_wait_seconds(uint64_t now) const {
+    if (fatal_ || !budget_ || trial_stopped_ || permit_active_ || builtin_wake_epoch_)
+      return std::nullopt;
+    if (limit_to_one_paid_turn_ || reboot_trial_) return 0;
+    return budget_->wait_seconds(now);
+  }
   // Independent of the rolling ledger window and not cleared by cancellation.
   bool paid_trial_spent() const {
     return reboot_trial_ ? trial_used_ >= (before_reboot() ? 1 : 3) : paid_trial_spent_;

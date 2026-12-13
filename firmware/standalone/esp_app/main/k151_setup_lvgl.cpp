@@ -4,6 +4,7 @@
 #include "k151_lcd_panel.hpp"
 #include <algorithm>
 #include <array>
+#include <cstdio>
 
 namespace stackchan::standalone {
 extern const lv_font_t k151_model_check_font;
@@ -293,11 +294,19 @@ bool K151SetupLvgl::approve_unlocked_voice() {
   return voice_approved_;
 }
 
-bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
+bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_seconds) {
   if (!voice_approved_ || !attached() || !panel_->stop_input_handed_off_) return false;
-  if (voice_status_ == status) return !stop_.load();
+  if ((status == K151VoiceStatus::budget_wait) != (wait_seconds != 0) || wait_seconds > 86400)
+    return false;
+  if (voice_status_ == status && displayed_wait_seconds_ == wait_seconds) return !stop_.load();
   const char* text = nullptr;
   switch (status) {
+    case K151VoiceStatus::awaiting_quiet: text = "Wait for quiet"; break;
+    case K151VoiceStatus::budget_wait:
+      std::snprintf(countdown_, sizeof(countdown_), "Turn limit. Wait %lus",
+                    static_cast<unsigned long>(wait_seconds));
+      text = countdown_;
+      break;
     case K151VoiceStatus::connecting: text = "Connecting to Wi-Fi"; break;
     case K151VoiceStatus::listening: text = "Say Hi StackChan"; break;
     case K151VoiceStatus::question: text = "Say your question"; break;
@@ -327,6 +336,7 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
   if (!(first ? panel_->present_now() : panel_->present_voice_status_rows()) || stop_.load())
     return false;
   voice_status_ = status;
+  displayed_wait_seconds_ = wait_seconds;
   return true;
 }
 

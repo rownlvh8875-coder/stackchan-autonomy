@@ -139,14 +139,16 @@ NativeVoiceStep K151VoiceRuntime::poll() {
       bool shown = false;
       switch (step) {
         case NativeVoiceStep::listening: shown = publish_status(K151VoiceStatus::listening); break;
+        case NativeVoiceStep::budget_wait: shown = publish_status(K151VoiceStatus::budget_wait); break;
         case NativeVoiceStep::questioning:
-          shown = publish_status(session_.state() == State::record ? K151VoiceStatus::recording
-                                                                  : K151VoiceStatus::question);
+          shown = publish_status(turn_.awaiting_quiet() ? K151VoiceStatus::awaiting_quiet :
+              session_.state() == State::record ? K151VoiceStatus::recording : K151VoiceStatus::question);
           break;
         case NativeVoiceStep::answered: shown = publish_status(K151VoiceStatus::returning); break;
         case NativeVoiceStep::cooldown:
           shown = publish_status(
-              last_status_ == K151VoiceStatus::question || last_status_ == K151VoiceStatus::no_question
+              last_status_ == K151VoiceStatus::question || last_status_ == K151VoiceStatus::awaiting_quiet ||
+              last_status_ == K151VoiceStatus::no_question
                   ? K151VoiceStatus::no_question : K151VoiceStatus::returning);
           break;
         case NativeVoiceStep::trial_standby: return step;

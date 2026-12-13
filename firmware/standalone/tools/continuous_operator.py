@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+from check_trial_budget_snapshot import _pinned_parser, continuous_setup_action
 from paid_trial_binding import PaidTrialPaths, _bind_files, _lock_operator, _read_bounded, _sha256
 from paid_trial_operator import (
     _check_pc_setup,
@@ -51,6 +54,26 @@ def _write_claim(path, header):
         os.fsync(output.fileno())
 
 
+def resume_installed_setup(adapter, files, idf_dir: Path, allow_first_budget: bool) -> str:
+    """Reboot the verified installed app only. Never write or reset an existing ledger."""
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        adapter._open_bound(files)
+    if not adapter(TrialStep.VERIFY_APP, files):
+        raise ValueError("installed image verification failed")
+    adapter.preflight_factory_verified = True
+    try:
+        snapshot = adapter.read_setup_nvs()
+        action = continuous_setup_action(
+            files.nvs, snapshot, _pinned_parser(idf_dir), allow_first_budget
+        )
+        adapter.preflight_factory_verified = False
+        if not adapter(TrialStep.REQUEST_FACTORY_BOOT, files):
+            raise ValueError("installed image restart failed")
+        return action
+    finally:
+        adapter.release_preflight()
+
+
 def _setup(args, files, present, reboot_installed):
     attempt = len(list(args.review_dir.glob("setup-attempt-*.json")))
     while True:
@@ -82,7 +105,8 @@ def _setup(args, files, present, reboot_installed):
             print(
                 "USB 설정 전송을 마쳤습니다. 로봇에 표시된 잠금 코드를 따로 적고 Saved를 눌렀다 떼세요. "
                 "PAID OPENAI VOICE에서 화면을 1초 누르고 떼면 저장을 진행합니다. "
-                "Setup saved on robot과 Say Hi StackChan이 보이면 USB를 뽑으세요."
+                "Setup saved on robot과 Say Hi StackChan이 보이면 USB를 뽑으세요. "
+                "호출 후 Wait for quiet 동안 조용히 기다리고 Say your question이 뜨면 질문하세요."
             )
             return True
         if (
@@ -92,7 +116,10 @@ def _setup(args, files, present, reboot_installed):
             != "r"
         ):
             return False
-        if not reboot_installed():
+        action = reboot_installed()
+        if action == "unlock":
+            return True
+        if not action:
             return False
 
 
@@ -178,8 +205,14 @@ def _run(args):
         return adapter(step, files)
 
     def reboot_installed():
-        adapter._open_bound(files)
-        return perform(TrialStep.VERIFY_APP) and perform(TrialStep.REQUEST_FACTORY_BOOT)
+        action = resume_installed_setup(
+            adapter, files, args.idf_dir, consent.get("create_initial_budget")
+        )
+        if action == "unlock":
+            print("기존 설정 기록을 감지했습니다. 로봇에서 잠금을 해제하세요.")
+        if action == "resume_budget":
+            print("이전에 만든 미사용 예산을 유지하고 첫 설정을 이어갑니다.")
+        return action
 
     def claim():
         if manifest.read_bytes() != manifest_wire or approval.read_bytes() != approval_wire:
@@ -203,8 +236,8 @@ def _run(args):
             if not perform(TrialStep.REQUEST_FACTORY_BOOT):
                 return False
             print("상시 운영판을 설치하고 검증했습니다.", flush=True)
-        elif not reboot_installed():
-            return False
+        elif reboot_installed() == "unlock":
+            return True
         return _setup(args, files, present, reboot_installed)
     finally:
         adapter.close()
@@ -217,6 +250,9 @@ def main(argv=None):
     modes.add_argument("--setup", action="store_true")
     modes.add_argument("--restore", action="store_true")
     parser.add_argument("--review-dir", type=Path, required=True)
+    parser.add_argument(
+        "--idf-dir", type=Path, default=Path(__file__).resolve().parents[3] / ".local" / "idf61"
+    )
     parser.add_argument("--port", required=True)
     parser.add_argument("--reuse-openai-env", type=Path)
     parser.add_argument("--reuse-connected-wifi", action="store_true")

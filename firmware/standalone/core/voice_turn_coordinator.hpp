@@ -102,6 +102,9 @@ class VoiceTurnCoordinator final {
   bool faulted() const { return faulted_; }
   bool active() const { return active_; }
   bool has_question_audio() const { return !capture_.audio().empty(); }
+  bool awaiting_quiet() const {
+    return active_ && capture_.status() == CaptureResult::awaiting_quiet;
+  }
 
  private:
   bool audio_allowed() const {

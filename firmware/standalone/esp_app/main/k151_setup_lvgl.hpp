@@ -37,7 +37,7 @@ class K151SetupLvgl final {
   bool detach(bool lvgl_lock_held);
   bool attached() const;
   // Pinned LVGL owner only, following voice approval and STOP input handoff.
-  bool present_voice_status(K151VoiceStatus status);
+  bool present_voice_status(K151VoiceStatus status, uint32_t wait_seconds = 0);
   bool present_voice_failure();
   bool present_owner_storage_status(K151OwnerStorageStatus status);
 
@@ -87,6 +87,8 @@ class K151SetupLvgl final {
   bool save_after_pairing_ = false;
   bool voice_approved_ = false;
   std::optional<K151VoiceStatus> voice_status_;
+  uint32_t displayed_wait_seconds_ = 0;
+  char countdown_[32]{}; // LVGL borrows this text until the next status.
   std::optional<UnlockScreen> unlock_screen_;
   OwnerCodeInput unlock_input_;
   std::array<lv_obj_t*, 37> unlock_labels_{};

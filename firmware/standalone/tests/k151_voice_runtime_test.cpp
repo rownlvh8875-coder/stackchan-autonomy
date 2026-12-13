@@ -570,7 +570,9 @@ K151SetupLvgl::ReviewResult K151SetupLvgl::poll_voice_review(uint64_t now, bool 
   return now - review_started_ms >= 1200 ? ReviewResult::approved : ReviewResult::waiting;
 }
 bool K151SetupLvgl::approve_unlocked_voice() { return false; } // Covered by the owner-session harness.
-bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
+bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_seconds) {
+  if (status == K151VoiceStatus::budget_wait)
+    assert(wait_seconds > 0 && wait_seconds <= 60 && !mic_open && !amp_open);
   assert(conversation_case() && lvgl_on && stop_timer_active && !setup_usb && !K151DisplayStop::flag());
   if (!voice_status.empty() && voice_status.back() == status) return true;
   voice_status.push_back(status);
@@ -1124,10 +1126,12 @@ void exercise_conversation() {
       now_us += 20'000;
       state = conversation.poll();
     }
-    assert(state.voice == NativeVoiceStep::questioning && voice_status.back() == K151VoiceStatus::question);
+    assert(state.voice == NativeVoiceStep::questioning && voice_status.back() == K151VoiceStatus::awaiting_quiet);
     for (unsigned i = 0; i < 320 && state.voice == NativeVoiceStep::questioning; ++i) {
       now_us += 20'000;
       state = conversation.poll();
+      if (i < 24) assert(voice_status.back() == K151VoiceStatus::awaiting_quiet);
+      if (i == 24) assert(voice_status.back() == K151VoiceStatus::question);
     }
   };
   capture_and_answer();
@@ -1257,8 +1261,8 @@ void exercise_conversation() {
     assert(nvs_commits == (restored_conversation() ? 2 : 3));
     now_us += 600'000;
     state = conversation.poll();
-    assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::listening);
-    assert(voice_status.back() == K151VoiceStatus::listening && mic_opens == 5 && mic_open);
+    assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::budget_wait);
+    assert(voice_status.back() == K151VoiceStatus::budget_wait && mic_opens == 4 && !mic_open);
     assert(network_starts == 1 && model_starts == 1 && codec_starts == 1);
     display_press();
     assert(conversation.poll().phase == Phase::stopped && !mic_open && !board_bus_registered);
@@ -1278,7 +1282,8 @@ void exercise_conversation() {
   }
   assert(state.phase == Phase::showing_trial_result && state.voice == NativeVoiceStep::trial_standby);
   const std::vector expected{K151VoiceStatus::connecting, K151VoiceStatus::starting_audio,
-      K151VoiceStatus::listening, K151VoiceStatus::question, K151VoiceStatus::recording,
+      K151VoiceStatus::listening, K151VoiceStatus::awaiting_quiet,
+      K151VoiceStatus::question, K151VoiceStatus::recording,
       K151VoiceStatus::transcribing, K151VoiceStatus::generating,
       K151VoiceStatus::synthesizing, K151VoiceStatus::playing,
       K151VoiceStatus::returning, K151VoiceStatus::trial_finished};

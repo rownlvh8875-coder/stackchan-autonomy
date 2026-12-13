@@ -11,7 +11,7 @@
 namespace stackchan::standalone {
 enum class NativeVoiceStep {
   listening, questioning, answered, cooldown, stopped, waiting_network, trial_standby, reboot_ready,
-  model_check
+  model_check, budget_wait
 };
 
 class NativeVoiceLoop final {
@@ -50,7 +50,19 @@ class NativeVoiceLoop final {
     }
     if (session_.state() == State::cooldown) return NativeVoiceStep::cooldown;
     if (session_.state() != State::wake_wait) return cancel();
-    if (!wake_.active() && (!wake_.begin(now_ms) || !live_ready())) return cancel();
+    if (!wake_.active()) {
+      // Check before opening a new mic stream, including on a restored boot.
+      // Never hold an old question, permit or wake event across this pause.
+      const auto wait = ledger_.standby_wait_seconds(unix_seconds);
+      if (!wait || unix_seconds < last_wait_epoch_) return cancel();
+      wait_seconds_ = *wait;
+      if (wait_seconds_) {
+        last_wait_epoch_ = unix_seconds;
+        return NativeVoiceStep::budget_wait;
+      }
+      last_wait_epoch_ = 0;
+      if (!wake_.begin(now_ms) || !live_ready()) return cancel();
+    }
     if (ledger_.paid_trial_spent()) {
       // Prove the normal wake rearm after cooldown without reading a second turn.
       reported_trial_standby_ = true;
@@ -68,6 +80,8 @@ class NativeVoiceLoop final {
     if (event.step != NativeWakeStep::listening) return cancel();
     return NativeVoiceStep::listening;
   }
+
+  uint32_t budget_wait_seconds() const { return wait_seconds_; }
 
   NativeVoiceStep cancel() {
     if (faulted_) return NativeVoiceStep::stopped;
@@ -103,6 +117,8 @@ class NativeVoiceLoop final {
   const std::atomic_bool& busy_;
   std::function<bool()> readiness_;
   bool started_ = false, faulted_ = false;
+  uint32_t wait_seconds_ = 0;
+  uint64_t last_wait_epoch_ = 0;
   bool reported_trial_standby_ = false;
 };
 } // namespace stackchan::standalone

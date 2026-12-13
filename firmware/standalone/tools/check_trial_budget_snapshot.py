@@ -112,10 +112,11 @@ def _ledger_sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _namespace_entries(snapshot: bytes, parse: Callable[[str, bytearray], Any]) -> tuple:
+def _partition_entries(snapshot: bytes, parse: Callable[[str, bytearray], Any]) -> tuple:
     if len(snapshot) != NVS_BYTES:
         raise ValueError("NVS snapshot size rejected")
-    entries = _written_entries(snapshot, parse("trial", bytearray(snapshot)))
+    partition = parse("trial", bytearray(snapshot))
+    entries = _written_entries(snapshot, partition)
     namespaces = {}
     names = set()
     for item in entries:
@@ -131,7 +132,90 @@ def _namespace_entries(snapshot: bytes, parse: Callable[[str, bytearray], Any]) 
             raise ValueError("unresolved NVS namespace")
         names.add(item.key)
         namespaces[namespace] = item.key
+    return partition, entries, namespaces
+
+
+def _namespace_entries(snapshot: bytes, parse: Callable[[str, bytearray], Any]) -> tuple:
+    _, entries, namespaces = _partition_entries(snapshot, parse)
     return entries, namespaces
+
+
+def _only_setup_appends(before: bytes, after: bytes, partition, spaces: dict) -> bool:
+    """Replay only additions to unused slots. Reject erasure, moved or edited records."""
+    expected = bytearray(before)
+    for page in partition.pages:
+        base = page.start_address
+        if page.header["status"] == "Empty":
+            continue
+        added = False
+        for item in page.entries:
+            if item.state != "Written":
+                continue
+            ns = item.metadata["namespace"]
+            if not (
+                (ns == 0 and item.key in {"sc_gpt", "sc_owner"})
+                or (spaces.get(ns) == "sc_gpt" and item.key == "budget")
+            ):
+                continue
+            for part in [item, *item.children]:
+                offset = base + 64 + 32 * part.index
+                bitmap = base + 32 + part.index // 4
+                shift = 2 * (part.index % 4)
+                if (before[bitmap] >> shift) & 3 != 3:
+                    continue  # All previously occupied slots must remain byte-identical.
+                if before[offset : offset + 32] != b"\xff" * 32:
+                    return False
+                expected[bitmap] &= ~(1 << shift)
+                expected[offset : offset + 32] = part.raw
+                added = True
+        if added and before[base : base + PAGE_BYTES] == b"\xff" * PAGE_BYTES:
+            # A newly allocated IDF page already passed the header CRC and sequence checks.
+            expected[base : base + 32] = after[base : base + 32]
+        elif (
+            added
+            and before[base : base + 4] == b"\xfe\xff\xff\xff"
+            and page.header["status"] == "Full"
+        ):
+            expected[base] = 0xFC
+    return expected == after
+
+
+def continuous_setup_action(before: bytes, current: bytes, parse, allow_first_budget: bool) -> str:
+    """Decide USB pairing eligibility only. The device still checks consent and durable state."""
+    _, prior, old_spaces = _partition_entries(before, parse)
+    partition, entries, spaces = _partition_entries(current, parse)
+
+    def select(rows, names, namespace, key):
+        return [
+            item
+            for item in rows
+            if names.get(item.metadata["namespace"]) == namespace and item.key == key
+        ]
+
+    owners = select(entries, spaces, "sc_owner", "owner_cfg_v2")
+    budgets = select(entries, spaces, "sc_gpt", "budget")
+    budget = _budget_blob(budgets) if budgets else None
+    if budget is not None:
+        _ledger_sha256(budget)
+    if owners:
+        # KCP2 + 16-byte salt + KCR1 + nonce + sealed settings + tag.
+        # Only the robot can authenticate and decrypt the record. Never re-pair here.
+        owner = _budget_blob(owners, 371)
+        if budget is None or len(owner) != 371 or owner[:4] != b"KCP2" or owner[20:24] != b"KCR1":
+            raise ValueError("unverified owner record")
+        return "unlock"
+    if current == before:
+        return "pair"
+    if (
+        allow_first_budget is not True
+        or budget is None
+        or len(budget) != 18
+        or select(prior, old_spaces, "sc_gpt", "budget")
+        or select(prior, old_spaces, "sc_owner", "owner_cfg_v2")
+        or not _only_setup_appends(before, current, partition, spaces)
+    ):
+        raise ValueError("unverified change to setup state")
+    return "resume_budget"
 
 
 def inspect_snapshot(

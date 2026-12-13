@@ -172,23 +172,26 @@ class BudgetLedger {
     return ledger;
   }
 
+  // Read-only. The Nth most recent event determines when a window of N
+  // reservations has room again. All windows must have room at the same time.
+  std::optional<uint32_t> wait_seconds(uint64_t now) const {
+    if (faulted_ || now < 1'600'000'000ULL || now < last_) return std::nullopt;
+    const auto remaining = [&](size_t limit, uint32_t window) -> uint32_t {
+      if (events_.size() < limit) return 0;
+      const auto age = now - events_[events_.size() - limit];
+      return age >= window ? 0 : window - static_cast<uint32_t>(age);
+    };
+    return std::max({remaining(2, 60), remaining(30, 3600), remaining(100, 86400)});
+  }
+
   using Commit = std::function<bool(std::span<const uint8_t>)>;
   bool reserve(uint64_t epoch_seconds, bool trusted_clock, const Commit& persist) {
     // A valid SNTP epoch is a caller precondition; time rollback fails closed.
-    if (faulted_ || !trusted_clock || epoch_seconds < 1'600'000'000ULL ||
-        epoch_seconds < last_ || !persist) return false;
+    if (!trusted_clock || !persist || wait_seconds(epoch_seconds) != 0) return false;
     std::vector<uint64_t> recent;
-    size_t minute = 0, hour = 0;
     for (const uint64_t t : events_) {
-      if (t > epoch_seconds) return false;
-      const uint64_t age = epoch_seconds - t;
-      if (age < 86400) {
-        recent.push_back(t);
-        if (age < 3600) ++hour;
-        if (age < 60) ++minute;
-      }
+      if (epoch_seconds - t < 86400) recent.push_back(t);
     }
-    if (minute >= 2 || hour >= 30 || recent.size() >= 100) return false;
     recent.push_back(epoch_seconds);
     BudgetLedger proposal;
     proposal.events_ = std::move(recent);

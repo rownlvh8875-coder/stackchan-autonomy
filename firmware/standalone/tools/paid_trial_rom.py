@@ -115,6 +115,14 @@ class _RomPaidTrial:
             force=False,
         )
 
+    def read_setup_nvs(self) -> bytes:
+        """Read in memory on the same verified handle. Never export NVS or ROM output."""
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            data = self.cmds.read_flash(self.chip, NVS_OFFSET, NVS_BYTES, no_progress=True)
+        if not isinstance(data, bytes) or len(data) != NVS_BYTES:
+            raise ValueError("unexpected setup snapshot size")
+        return data
+
     def _observe_trial_before_restore(self, files):
         receipt = self.review_dir / "trial-device-evidence.json"
         if receipt.exists():

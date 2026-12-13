@@ -34,6 +34,7 @@ class K151VoiceRuntime final {
   // A rejected start leaves the network with its original owner.
   bool start(VoiceModelConfig models, std::span<const uint8_t> model_pack);
   NativeVoiceStep poll();
+  uint32_t budget_wait_seconds() const { return loop_.budget_wait_seconds(); }
   bool finish_trial();
   void stop();
   bool board_release_verified() const {

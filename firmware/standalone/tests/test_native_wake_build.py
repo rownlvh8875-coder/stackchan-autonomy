@@ -44,6 +44,12 @@ def built(tmp_path_factory):
     "case",
     [
         "loop_turn",
+        "loop_limit_resume",
+        "loop_limit_stop",
+        "loop_limit_rollback",
+        "limit_hour",
+        "limit_day",
+        "limit_storage_fault",
         "loop_wake_tail",
         "loop_silent_question",
         "loop_silent_question_stop",

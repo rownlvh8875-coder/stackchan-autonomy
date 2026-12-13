@@ -755,6 +755,17 @@ int main(int argc, char** argv) {
             assert(captions[1] == "Recording question");
             assert(setup.present_voice_status(Status::no_question));
             assert(captions[1] == "No question captured");
+            assert(setup.present_voice_status(Status::awaiting_quiet));
+            assert(captions[1] == "Wait for quiet");
+            assert(setup.present_voice_status(Status::budget_wait, 60));
+            assert(captions[1] == "Turn limit. Wait 60s");
+            const auto frames = acknowledged_stripes;
+            assert(setup.present_voice_status(Status::budget_wait, 60));
+            assert(acknowledged_stripes == frames);
+            assert(setup.present_voice_status(Status::budget_wait, 59));
+            assert(captions[1] == "Turn limit. Wait 59s");
+            assert(setup.present_voice_status(Status::listening));
+            assert(captions[1] == "Say Hi StackChan");
             assert(setup.present_voice_status(Status::playing));
             assert(setup.present_voice_failure() && transmitted_rows == 240);
             assert(captions[0] == "VOICE TRIAL STOPPED" && captions[1] == "Playing AI voice" &&

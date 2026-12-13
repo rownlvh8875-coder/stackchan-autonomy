@@ -43,7 +43,9 @@ K151VoiceBootstrap::K151VoiceBootstrap(K151LocalOwnerSetup& setup, K151LcdPanel&
       ledger_(storage_, one_paid_turn_, reboot_trial_),
       voice_(ledger_, network_, setup.owner_, paid_consent, budget_writes, setup.stop_,
              evidence_, board_bus_,
-             [this](K151VoiceStatus status) { return !view_ || view_->present_voice_status(status); }) {}
+             [this](K151VoiceStatus status) {
+               return !view_ || view_->present_voice_status(status, voice_.budget_wait_seconds());
+             }) {}
 
 K151VoiceBootstrap::~K151VoiceBootstrap() {
   if (display_stop_owned_) stop();

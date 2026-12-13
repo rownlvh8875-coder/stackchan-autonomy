@@ -130,6 +130,63 @@ struct Fixture {
 int main(int argc,char** argv) {
   assert(argc==2);const std::string_view test=argv[1];
   Fixture x;
+  if (test.starts_with("limit_")) {
+    auto ledger = BudgetLedger::fresh();
+    constexpr uint64_t now = 1800000000;
+    if (test == "limit_storage_fault") {
+      assert(!ledger.reserve(now, true, [](auto){return false;}));
+      assert(!ledger.wait_seconds(now + 86400).has_value());
+      return 0;
+    }
+    const bool day = test == "limit_day";
+    const unsigned count = day ? 100 : 30, interval = day ? 600 : 30;
+    const uint64_t next = now + (day ? 86400 : 3600);
+    for (unsigned i=0; i<count; ++i)
+      assert(ledger.reserve(now + interval*i, true, [](auto){return true;}));
+    const auto saved = ledger.serialize();
+    auto restored = BudgetLedger::restore(saved);
+    assert(restored && restored->wait_seconds(now + (count-1)*interval) == (day ? 27000 : 2730));
+    assert(restored->wait_seconds(next-1) == 1 && restored->wait_seconds(next) == 0);
+    assert(!restored->reserve(next-1, true, [](auto){assert(false);return true;}));
+    assert(restored->serialize() == saved);
+    assert(restored->reserve(next, true, [](auto){return true;}));
+    return 0;
+  }
+  if (test.starts_with("loop_limit_")) {
+    constexpr uint64_t t = 1800000000;
+    for (auto at : {t, t + 20}) {
+      assert(x.ledger.reserve(at, true, true));
+      x.ledger.cancel_permit();
+    }
+    const auto previous = x.store.budget;
+    x.session.cloud_enable(true);
+    NativeVoiceLoop loop{x.session,x.ledger,*x.native,x.turn,x.audio,x.model,
+                         x.stop,x.consent,x.busy,[]{return true;}};
+    auto poll = [&](uint64_t ms, uint64_t sec){return loop.poll(ms,t+sec,x.models);};
+    assert(poll(1000, 59) != NativeVoiceStep::stopped);
+    assert(!x.hardware.mic && !x.hardware.amp && !x.turn.active() && !x.native->active());
+    assert(x.store.budget == previous && !x.ledger.permit_active() && !x.api.calls);
+    if (test != "loop_limit_resume") {
+      if (test == "loop_limit_stop") x.stop = true;
+      assert(poll(1010, test == "loop_limit_stop" ? 60 : 58) == NativeVoiceStep::stopped);
+      assert(poll(2000, 60) == NativeVoiceStep::stopped && x.store.budget == previous);
+      return 0;
+    }
+    assert(poll(2000, 60) == NativeVoiceStep::listening && x.hardware.mic);
+    assert(!x.api.calls && x.store.budget == previous);
+    // Only a fresh wake and a new question can charge the next turn.
+    assert(poll(2010, 60) == NativeVoiceStep::listening);
+    assert(poll(2020, 60) == NativeVoiceStep::questioning);
+    x.question_mic.signal = [](int read) -> int16_t {
+      const int frame = (read - 1) / 2;
+      return frame >= 25 && frame < 29 ? 2000 : 0;
+    };
+    for (int i = 1; i < 54; ++i)
+      assert(poll(2020 + i*20, 60) == NativeVoiceStep::questioning);
+    assert(poll(3100, 61) == NativeVoiceStep::answered);
+    assert(x.api.calls == 3 && x.sink.calls == 1 && x.ledger.reserved_conversations() == 3);
+    return 0;
+  }
   if (test == "loop_stop_once") {
     NativeVoiceLoop loop{x.session, x.ledger, *x.native, x.turn, x.audio, x.model,
                          x.stop, x.consent, x.busy, [] { return true; }};
