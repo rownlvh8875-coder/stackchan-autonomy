@@ -13,6 +13,7 @@ from check_conversation_image import verify_sdkconfig
 from check_idf_build import validate
 from check_trial_budget_snapshot import _budget_blob, _namespace_entries, _pinned_parser
 from esp_app_image import NVS_BYTES, SLOT_OFFSET, bind_source_head, inspect_envelope
+from scps_usb_wire import Op, decode
 
 PROJECT = b"k151_head_init_probe"
 MARKERS = {b"K151_HEAD_INIT_NVS_V1\0": 50, b"K151_HEAD_INIT_NVS_V2\0": 53}
@@ -100,6 +101,52 @@ def _valid_state(stage, outcome, phase, issue, reg, released):
         and (issue == 1 or phase in (4, 6))
         and reg in (0x02, 0x03, 0x0A, 0x0C, 0x0E)
     )
+
+
+TERMINAL_SIZE = 30
+
+
+def inspect_terminal(data: bytes) -> dict:
+    """Decode a complete terminal-only KHT1 receipt, never a pairing response."""
+    if (
+        len(data) != TERMINAL_SIZE
+        or data[13:17] != b"KHT1"
+        or crc32(data[:-4]) != int.from_bytes(data[-4:], "little")
+    ):
+        raise ValueError("invalid terminal head report")
+    fault = decode(data[:13])
+    stage, outcome, phase, issue, reg, released, flags, initial, settled = data[17:-4]
+    allowed = (0x05, 0x07)
+    if (
+        fault.op != Op.LOCAL_SETUP_FAULT
+        or (fault.payload[0], outcome) not in ((5, 1), (13, 2))
+        or not released
+        or not _valid_state(stage, outcome, phase, issue, reg, released)
+        or flags not in (0, 1, 3)
+        or (not flags and initial)
+        or (flags != 3 and settled)
+        or (outcome == 1 and (not flags or initial not in allowed))
+        or (outcome == 1 and flags == 3 and settled not in allowed)
+        or (phase == 1 and flags != int(reg == 9 and issue == 2))
+        or (phase == 1 and flags and initial in allowed)
+        or (phase >= 2 and (initial not in allowed or not flags))
+        or (phase in (2, 3, 4) and flags != 1)
+        or (phase == 5 and (flags == 3) != (reg == 9 and issue == 2))
+        or (phase == 5 and flags == 3 and settled in allowed)
+        or (phase == 6 and (flags != 3 or settled not in allowed))
+    ):
+        raise ValueError("inconsistent terminal head report")
+    return {
+        "fault_code": fault.payload[0],
+        "setup_stage": SETUP_STAGES[stage],
+        "outcome": OUTCOMES[outcome],
+        "config_phase": PHASES[phase],
+        "issue": ISSUES[issue],
+        "register": f"0x{reg:02x}" if reg else None,
+        "cleanup_released": bool(released),
+        "control_0x09_initial": f"0x{initial:02x}" if flags & 1 else None,
+        "control_0x09_settled": f"0x{settled:02x}" if flags & 2 else None,
+    }
 
 
 def inspect_snapshot(snapshot, parse, elf_sha256, after_generation=None):

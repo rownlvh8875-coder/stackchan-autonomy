@@ -44,6 +44,9 @@ class K151ConversationOwner final {
   std::optional<scpswire::SetupFailure> early_setup_failure() const {
     return setup_.early_setup_failure();
   }
+  HeadInitEvidence head_init_evidence(bool released) const {
+    return setup_.head_init_evidence(released);
+  }
   static const char* compiled_link_marker();
 
  private:

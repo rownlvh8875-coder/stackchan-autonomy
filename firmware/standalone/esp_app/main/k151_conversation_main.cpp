@@ -9,6 +9,7 @@
 #include "nvs_port.hpp"
 #include "k151_scps_usb.hpp"
 #include "audio_wipe.hpp"
+#include "head_terminal_report.hpp"
 
 #include <driver/usb_serial_jtag.h>
 #include <bootloader_random.h>
@@ -282,8 +283,16 @@ extern "C" void app_main() {
   const bool released = run_conversation(*approval);
   armed = false;
   if (released) {
-    const auto failure = K151ConversationOwner::instance().early_setup_failure();
-    if (failure && !K151DisplayStop::flag().load()) report_early_setup_failure(*failure);
+    const auto& owner = K151ConversationOwner::instance();
+    const auto failure = owner.early_setup_failure();
+    if (failure && !K151DisplayStop::flag().load()) {
+      if (approval->mode == K151ConversationBuildMode::continuous &&
+          approval->reversible_owner_unlock) {
+        const auto packet = terminal_head_fault(*failure, owner.head_init_evidence(released));
+        if (packet) return report_terminal_usb(packet->data(), packet->size());
+      }
+      report_early_setup_failure(*failure);
+    }
   }
   if (!released) {
     ESP_LOGE(kTag, "K151 operating cleanup requires reset");

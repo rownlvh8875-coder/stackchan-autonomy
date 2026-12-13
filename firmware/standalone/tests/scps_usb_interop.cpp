@@ -1,6 +1,7 @@
 // Cross-language SCPS framing bytes: C++ codec emits deterministic hex only.
 // No USB device, crypto key, microphone or secret data is ever used.
 #include "scps_usb_wire.hpp"
+#include "head_terminal_report.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -25,4 +26,22 @@ int main() {
   emit(Op::completed,{});
   emit(Op::stop,{});
   emit(Op::local_setup_fault,{static_cast<uint8_t>(SetupFailure::sensor_read)});
+  using namespace stackchan::standalone;
+  const auto report = [](auto code, HeadInitEvidence evidence) {
+    const auto packet = terminal_head_fault(code, evidence);
+    if (!packet) std::abort();
+    for (const auto byte : *packet) std::printf("%02x", unsigned(byte));
+    std::printf("\n");
+  };
+  HeadInitEvidence ready{10, HeadInitOutcome::ready, {}, true, {5, 7}};
+  report(SetupFailure::head_input, ready);
+  ready.control_reads.settled_0x09.reset();
+  report(SetupFailure::head_input, ready);
+  report(SetupFailure::head_init_config,
+         {8, HeadInitOutcome::config_failed,
+          {HeadInitConfigPhase::initial_mode, HeadInitConfigIssue::mismatch, 9}, true, {0, {}}});
+  if (terminal_head_fault(SetupFailure::owner_storage, ready) ||
+      terminal_head_fault(SetupFailure::head_init_config, ready)) std::abort();
+  ready.released = false;
+  if (terminal_head_fault(SetupFailure::head_input, ready)) std::abort();
 }

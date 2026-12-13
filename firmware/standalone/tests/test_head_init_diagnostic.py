@@ -9,10 +9,54 @@ from zlib import crc32
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from head_init_diagnostic import inspect_snapshot  # noqa: E402
+from head_init_diagnostic import inspect_snapshot, inspect_terminal  # noqa: E402
+from scps_usb_wire import Frame, Op, encode  # noqa: E402
 from test_trial_budget_snapshot import entry  # noqa: E402
 
 IMAGE = bytes([7]) + bytes(31)
+
+
+def terminal(code, fields):
+    prefix = encode(Frame(Op.LOCAL_SETUP_FAULT, bytes([code]))) + b"KHT1" + bytes(fields)
+    return prefix + struct.pack("<I", crc32(prefix))
+
+
+@pytest.mark.parametrize(
+    ("code", "fields"),
+    [
+        (5, [10, 1, 0, 0, 0, 1, 3, 5, 5]),  # observed reset state through settling
+        (5, [10, 1, 0, 0, 0, 1, 1, 7, 0]),  # pads already configured
+        (13, [8, 2, 1, 1, 9, 1, 0, 0, 0]),  # no initial read
+        (13, [8, 2, 1, 2, 8, 1, 0, 0, 0]),  # config rejected before control
+        (13, [8, 2, 3, 1, 2, 1, 1, 5, 0]),  # pad write failed
+        (13, [8, 2, 5, 2, 9, 1, 3, 5, 3]),  # SLEEP changed
+        (13, [8, 2, 6, 2, 2, 1, 3, 5, 7]),  # pad readback failed
+    ],
+)
+def test_terminal_head_control_reads(code, fields):
+    observed = inspect_terminal(terminal(code, fields))
+    assert observed["fault_code"] == code
+    for bit, key in enumerate(("initial", "settled")):
+        value = f"0x{fields[7 + bit]:02x}" if fields[6] & (1 << bit) else None
+        assert observed[f"control_0x09_{key}"] == value
+
+
+@pytest.mark.parametrize(
+    ("code", "fields"),
+    [
+        (13, [10, 1, 0, 0, 0, 1, 3, 5, 5]),
+        (5, [10, 1, 0, 0, 0, 0, 3, 5, 5]),
+        (5, [10, 1, 0, 0, 0, 1, 0, 0, 0]),
+        (5, [10, 1, 0, 0, 0, 1, 1, 5, 5]),
+        (5, [10, 1, 0, 0, 0, 1, 3, 5, 3]),
+        (13, [8, 2, 1, 2, 9, 1, 1, 5, 0]),
+        (13, [8, 2, 5, 1, 9, 1, 3, 5, 5]),
+        (13, [8, 2, 6, 2, 2, 1, 1, 5, 0]),
+    ],
+)
+def test_inconsistent_terminal_even_with_valid_crc(code, fields):
+    with pytest.raises(ValueError):
+        inspect_terminal(terminal(code, fields))
 
 
 def wire(stage, outcome, phase=0, issue=0, reg=0, released=1, *, generation=2, image=IMAGE):
