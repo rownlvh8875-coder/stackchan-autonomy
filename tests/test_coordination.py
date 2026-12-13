@@ -209,13 +209,80 @@ async def test_windows_live_lease_writes_while_legacy_reader_holds_snapshot(tmp_
     assert SQLiteRequestBudget(settings).snapshot().requests == 1
 
 
-def test_subprocess_lease_acquisition_has_exactly_one_winner(tmp_path):
+@pytest.mark.skipif(not WINDOWS_WAL, reason="Windows cross-process writer admission")
+def test_windows_writer_queue_is_per_database_and_releases_on_rollback(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from stackchan_autonomy.timing_diagnostics import TimingProbe
+
+    path = tmp_path / "handoff.sqlite3"
+    owner = ControlLease(path, "robot", clock=lambda: 100)
+    contender = ControlLease(path, "robot", clock=lambda: 100)
+    independent = ControlLease(tmp_path / "other.sqlite3", "robot", clock=lambda: 100)
+    probe = TimingProbe()
+
+    def contend():
+        with probe.collect():
+            return contender.acquire()
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with pytest.raises(RuntimeError, match="abort write"), owner.store.transaction():
+            assert worker.submit(independent.acquire).result(timeout=10) is not None
+            with pytest.raises(StateUnavailable):
+                worker.submit(contend).result(timeout=10)
+            assert contender.valid_until_monotonic is None
+            report = probe.snapshot()
+            assert report["last_sqlite_failure"]["stage"] == "sqlite_writer_wait"
+            assert "sqlite_begin" not in report["stages"]
+            raise RuntimeError("abort write")
+        held = worker.submit(contender.acquire).result(timeout=10)
+    assert held is not None and contender.check(held)
+    assert owner.acquire() is None
+    with owner.store.transaction() as db:
+        assert db.execute("PRAGMA busy_timeout").fetchone() == (250,)
+        assert db.execute("PRAGMA synchronous").fetchone() == (2,)
+
+
+@pytest.mark.skipif(not WINDOWS_WAL, reason="Windows cross-process writer admission")
+@pytest.mark.parametrize("elapsed_ns", [249_500_000, 250_000_000])
+def test_windows_writer_wait_consumes_sqlite_budget_and_fails_closed_on_late_wake(
+    tmp_path, monkeypatch, elapsed_ns
+):
+    from types import SimpleNamespace
+
+    from stackchan_autonomy import windows_writer
+    from stackchan_autonomy.timing_diagnostics import TimingProbe
+
+    path = tmp_path / "deadline.sqlite3"
+    contender = ControlLease(path, "robot", clock=lambda: 100)
+    # Emulate the worker being descheduled across the wait. Even if the OS
+    # has granted the mutex, a late result cannot enter the transaction.
+    ticks = iter([0, elapsed_ns])
+    probe = TimingProbe()
+    with monkeypatch.context() as patch:
+        patch.setattr(windows_writer, "time", SimpleNamespace(monotonic_ns=lambda: next(ticks)))
+        with probe.collect(), pytest.raises(StateUnavailable):
+            contender.acquire()
+    assert probe.snapshot()["last_sqlite_failure"]["stage"] == "sqlite_writer_wait"
+    assert contender.valid_until_monotonic is None
+    assert contender.acquire().generation == 1
+
+
+def _run_lease_race(path):
     script = """
-from stackchan_autonomy.control import ControlLease
+import json
 import sys
-print(int(ControlLease(sys.argv[1], 'robot', clock=lambda:100).acquire() is not None),flush=True)
+from stackchan_autonomy.control import ControlLease
+from stackchan_autonomy.timing_diagnostics import TimingProbe
+
+probe = TimingProbe()
+try:
+    with probe.collect():
+        held = ControlLease(sys.argv[1], "robot", clock=lambda: 100).acquire()
+    print(int(held is not None), flush=True)
+finally:
+    print("LEASE_RACE_DIAGNOSTICS " + json.dumps(probe.snapshot()), file=sys.stderr, flush=True)
 """
-    path = tmp_path / "race.sqlite3"
     processes = [
         subprocess.Popen(
             [sys.executable, "-c", script, str(path)],
@@ -227,13 +294,69 @@ print(int(ControlLease(sys.argv[1], 'robot', clock=lambda:100).acquire() is not 
     ]
     try:
         results = [p.communicate(timeout=20) for p in processes]
-        assert all(p.returncode == 0 for p in processes), results
-        assert sum(int(out.strip()) for out, _ in results) == 1
+        statuses = [p.returncode for p in processes]
+        outcomes = [out.strip() for out, _ in results]
+        if any(statuses) or sorted(outcomes) != ["0"] * 5 + ["1"]:
+            diagnostics = [
+                f"worker {index} {line}"
+                for index, (_, stderr) in enumerate(results)
+                for line in stderr.splitlines()
+                if line.startswith("LEASE_RACE_DIAGNOSTICS ")
+            ]
+            pytest.fail(
+                "\n".join(
+                    [f"Lease exits: {statuses}, winners: {outcomes.count('1')}", *diagnostics]
+                ),
+                pytrace=False,
+            )
     finally:
         for p in processes:
             if p.poll() is None:
                 p.kill()
             p.wait()
+
+
+def test_subprocess_lease_acquisition_has_exactly_one_winner(tmp_path):
+    _run_lease_race(tmp_path / "race.sqlite3")
+
+
+@pytest.mark.parametrize(
+    "app_writer",
+    [False, pytest.param(True, marks=pytest.mark.skipif(not WINDOWS_WAL, reason="Windows queue"))],
+)
+def test_lease_race_failure_preserves_all_six_sqlite_diagnostics(tmp_path, app_writer):
+    path = tmp_path / "private-lease.sqlite3"
+    lock = (
+        ControlLease(path, "robot").store.transaction()
+        if app_writer
+        else closing(sqlite3.connect(path, isolation_level=None))
+    )
+    with lock as blocker:
+        if not app_writer:
+            blocker.execute("BEGIN IMMEDIATE")
+        with pytest.raises(pytest.fail.Exception) as failure:
+            _run_lease_race(path)
+    message = str(failure.value)
+    assert path.name not in message and "Traceback" not in message
+    reports = [
+        json.loads(line.split("LEASE_RACE_DIAGNOSTICS ", 1)[1])
+        for line in message.splitlines()
+        if "LEASE_RACE_DIAGNOSTICS " in line
+    ]
+    assert len(reports) == 6
+    stages = {report["last_sqlite_failure"]["stage"] for report in reports}
+    if app_writer:
+        assert stages == {"sqlite_writer_wait"}
+    else:
+        # A raw SQLite writer blocks the first contender inside BEGIN.
+        # Its peers may exhaust their shared deadline in the Windows queue.
+        assert "sqlite_begin" in stages
+        assert stages <= {"sqlite_begin", "sqlite_writer_wait"}
+    for report in reports:
+        sql_failure = report["last_sqlite_failure"]
+        assert sql_failure["outcome"] == "busy"
+        assert sql_failure["elapsed_s"] > 0
+        assert "sqlite_body" not in report["stages"]
 
 
 def test_budget_namespaces_are_explicitly_separate(monkeypatch):

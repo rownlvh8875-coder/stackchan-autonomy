@@ -1,11 +1,16 @@
 """Short, atomic SQLite transactions. No secrets or raw observations belong here."""
 
 import math
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .sqlite_runtime import WINDOWS_WAL, sqlite3
 from .timing_diagnostics import sqlite_timing
+
+if WINDOWS_WAL:
+    from .windows_writer import writer_slot
+
+_BUSY_MS = 250
 
 
 class StateUnavailable(OSError):
@@ -40,7 +45,10 @@ class SQLiteState:
             with sqlite_timing("sqlite_connect"):
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 db = sqlite3.connect(
-                    self.path, timeout=0.25, isolation_level=None, check_same_thread=False
+                    self.path,
+                    timeout=_BUSY_MS / 1000,
+                    isolation_level=None,
+                    check_same_thread=False,
                 )
                 db.execute("PRAGMA synchronous=FULL")
                 mode = db.execute("PRAGMA journal_mode").fetchone()
@@ -58,6 +66,7 @@ class SQLiteState:
 
     @contextmanager
     def transaction(self, *, existing: bool = False):
+        writer = ExitStack()
         db = None
         try:
             with sqlite_timing("sqlite_connect"):
@@ -65,16 +74,24 @@ class SQLiteState:
                     db = sqlite3.connect(
                         self.path.as_uri() + "?mode=rw",
                         uri=True,
-                        timeout=0.25,
+                        timeout=_BUSY_MS / 1000,
                         isolation_level=None,
                     )
                 else:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
-                    db = sqlite3.connect(self.path, timeout=0.25, isolation_level=None)
+                    db = sqlite3.connect(self.path, timeout=_BUSY_MS / 1000, isolation_level=None)
             with sqlite_timing("sqlite_synchronous"):
                 db.execute("PRAGMA synchronous=FULL")
+            remaining = _BUSY_MS
+            if WINDOWS_WAL:
+                with sqlite_timing("sqlite_writer_wait"):
+                    remaining = writer.enter_context(writer_slot(self.path, _BUSY_MS))
             with sqlite_timing("sqlite_begin"):
+                if remaining < _BUSY_MS:
+                    db.execute(f"PRAGMA busy_timeout={remaining}").fetchone()
                 db.execute("BEGIN IMMEDIATE")
+                if remaining < _BUSY_MS:
+                    db.execute(f"PRAGMA busy_timeout={_BUSY_MS}").fetchone()
             if not existing:
                 for statement in (
                     "CREATE TABLE IF NOT EXISTS autonomy_clock (scope TEXT PRIMARY KEY, at REAL NOT NULL)",
@@ -101,9 +118,10 @@ class SQLiteState:
                 db.rollback()
             raise
         finally:
-            if db is not None:
-                with sqlite_timing("sqlite_close"):
-                    db.close()
+            with writer:
+                if db is not None:
+                    with sqlite_timing("sqlite_close"):
+                        db.close()
 
     @staticmethod
     def observed_time(db, scope: str, now: float) -> float:
