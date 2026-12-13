@@ -1,0 +1,53 @@
+{
+  "source": "4241bdf88a5b82fb4222ebe9db6e59aeff589853",
+  "review_sha256": "b081c2cc324bfb0a9103984ffdd8c13266d668e2c2b1bf9c2687d9e070f8c5ed",
+  "image_sha256": "a01972f019b42882295c789c795608b04bfbbcabb29652e173f40a4382e9139a",
+  "previous_app_sha256": "981700b60a3edd56cbea34d6bb8734a8c7b3f5d36e84aa0556d81dfeb1723d6c",
+  "app_write": {
+    "offset": 5308416,
+    "bytes": 1934080,
+    "erase_bytes": 1937408,
+    "writes": 1,
+    "operating_boots_requested": 1
+  },
+  "app_verified": true,
+  "bootloader_verified_before": true,
+  "partition_and_ota_metadata_verified": true,
+  "ota1_rom_md5": {
+    "after": "a5e52fb7b0d9795b43f10225f46caeab",
+    "before": "51650ee80b10310c4455b4f8233508b8",
+    "bytes": 5177344,
+    "expected_after": "a5e52fb7b0d9795b43f10225f46caeab",
+    "matches_expected": true,
+    "offset": 5308416
+  },
+  "nvs_comparison": {
+    "before_reads_identical": true,
+    "bytes": 16384,
+    "bytes_unchanged": true,
+    "host_nvs_writes": 0,
+    "offset": 36864,
+    "scope": "before_update_to_after_write_before_boot",
+    "sha256_unchanged": true,
+    "owner_config_present": false,
+    "budget_present": false
+  },
+  "passive_usb": {
+    "fault_code": 5,
+    "setup_stage": "ready",
+    "outcome": "ready",
+    "config_phase": "none",
+    "issue": "none",
+    "register": null,
+    "cleanup_released": true,
+    "control_0x09_initial": "0x05",
+    "control_0x09_settled": "0x05",
+    "same_usb": true,
+    "kht1_hex": "53435057010901000569855a094b4854310a0100000001030505ed0af104",
+    "two_matching_receipts": true,
+    "elapsed_since_boot_request_ms": 62593
+  },
+  "paid_api_calls": 0,
+  "pc_setup_launched": false,
+  "factory_restore_attempted": false
+}
