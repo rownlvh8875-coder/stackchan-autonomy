@@ -17,6 +17,7 @@ namespace stackchan::standalone::httpwire {
 constexpr size_t kMaxRecordFrames = 8U*24000U;
 constexpr size_t kMaxSpeechBytes = OfflineVoiceCycle::kMaxSynthFrames * sizeof(int16_t);
 constexpr size_t kMaxJsonBytes = 256U*1024U;
+constexpr size_t kMaxPreparedJsonBytes = 20U*1024U;
 constexpr std::string_view kBoundary = "K151SpeechBoundary20261119";
 enum class Endpoint { transcription, responses, speech };
 constexpr const char* path(Endpoint e) {

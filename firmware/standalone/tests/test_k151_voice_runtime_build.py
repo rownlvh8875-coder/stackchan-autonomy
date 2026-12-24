@@ -38,6 +38,9 @@ def _build_runtime(folder, cjson=None):
         "esp_err_t nvs_get_blob(nvs_handle_t, const char*, void*, size_t*);\n"
         "esp_err_t nvs_set_blob(nvs_handle_t, const char*, const void*, size_t);\n"
         "esp_err_t nvs_commit(nvs_handle_t);\n"
+        "struct nvs_stats_t { size_t used_entries, free_entries, available_entries,"
+        " total_entries, namespace_count; };\n"
+        "esp_err_t nvs_get_stats(const char*, nvs_stats_t*);\n"
         "void nvs_close(nvs_handle_t);\n"
         "}\n"
     )
@@ -154,6 +157,10 @@ def _run_runtime(binary, scenario):
         "bootstrap_one_paid_trial",
         "bootstrap_conversation_complete",
         "bootstrap_conversation_continuous",
+        "bootstrap_conversation_agent_memory",
+        "bootstrap_conversation_agent_retry_stt",
+        "bootstrap_conversation_agent_retry_gpt",
+        "bootstrap_conversation_agent_retry_tts",
         "bootstrap_conversation_reboot_continuous",
         "bootstrap_conversation_reboot_stop_playback",
         "bootstrap_conversation_reboot_no_budget",
@@ -248,6 +255,10 @@ def test_runtime_owner_lifecycle(runtime_binary, scenario):
     "scenario",
     [
         "bootstrap_conversation_continuous",
+        "bootstrap_conversation_agent_memory",
+        "bootstrap_conversation_agent_retry_stt",
+        "bootstrap_conversation_agent_retry_gpt",
+        "bootstrap_conversation_agent_retry_tts",
         "bootstrap_conversation_reboot_continuous",
         "bootstrap_conversation_reboot_stop_playback",
         "bootstrap_conversation_combined_before",

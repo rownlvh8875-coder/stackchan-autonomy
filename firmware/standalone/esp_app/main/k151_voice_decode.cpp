@@ -202,6 +202,64 @@ bool K151VoiceDecoder::response_text(std::span<const uint8_t> raw,std::string& t
  text=std::move(assembled);
  return true;
 }
+bool K151VoiceDecoder::agent_reply(std::span<const uint8_t> raw, AgentReply& reply) {
+ reply = {};
+ if (!bounded_structure(raw)) return false;
+ const Json root = parse(raw);
+ if (!root || !has_string(root.get(), "status", "completed") ||
+     !optional_null(root.get(), "error") || !optional_null(root.get(), "incomplete_details"))
+  return false;
+ const cJSON* output = get(root.get(), "output");
+ if (!cJSON_IsArray(output)) return false;
+ std::string text;
+ unsigned messages = 0;
+ for (const cJSON* item = output->child; item; item = item->next) {
+  const auto type = string_value(get(item, "type"));
+  if (type == "reasoning" || type == "web_search_call") continue;
+  // No other tool is offered, so any other item is refused.
+  if (type != "message" || !has_string(item, "role", "assistant")) return false;
+  if (has_string(item, "phase", "commentary")) continue;
+  const cJSON* content = get(item, "content");
+  if (++messages != 1 || !cJSON_IsArray(content) || !content->child) return false;
+  for (const cJSON* part = content->child; part; part = part->next) {
+   if (has_string(part, "type", "refusal")) {
+    reply.speech = "그 요청은 도와드리기 어려워요.";
+    return true;
+   }
+   const auto chunk = string_value(get(part, "text"));
+   if (!has_string(part, "type", "output_text") || chunk.empty() || chunk.size() > 8192 - text.size())
+    return false;
+   text += chunk;
+  }
+ }
+ if (messages != 1) return false;
+ if (const auto start = text.find_first_not_of(" \t\r\n");
+     start == std::string::npos || text[start] != '{') {
+  reply.speech = std::move(text); // Plain text is still a usable answer.
+  return start != std::string::npos;
+ }
+ const std::span<const uint8_t> inner(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+ if (!bounded_structure(inner)) return false;
+ const Json turn = parse(inner);
+ const cJSON* memory = get(turn.get(), "memory");
+ const cJSON* end = get(turn.get(), "end_conversation");
+ const cJSON* note = get(memory, "text");
+ const cJSON* number = get(memory, "number");
+ const auto action = string_value(get(memory, "action"));
+ if (!turn || !cJSON_IsString(get(turn.get(), "speech")) || !cJSON_IsBool(end) ||
+     !cJSON_IsString(note) || !cJSON_IsNumber(number)) return false;
+ if (action == "remember") reply.action = AgentMemoryAction::remember;
+ else if (action == "forget") reply.action = AgentMemoryAction::forget;
+ else if (action == "forget_all") reply.action = AgentMemoryAction::forget_all;
+ else if (action != "none") return false;
+ reply.speech = std::string(string_value(get(turn.get(), "speech")));
+ reply.note = std::string(string_value(note));
+ if (number->valuedouble >= 1 && number->valuedouble <= double(agent::kMaxNotes) &&
+     number->valuedouble == static_cast<unsigned>(number->valuedouble))
+  reply.note_number = static_cast<unsigned>(number->valuedouble);
+ reply.end_conversation = cJSON_IsTrue(end);
+ return true;
+}
 bool K151VoiceDecoder::speech_pcm(std::span<const uint8_t> raw,
                                    std::vector<int16_t>& samples){
  samples.clear();

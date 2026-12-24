@@ -323,6 +323,7 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_s
     case K151VoiceStatus::starting_audio: text = "Starting mic and wake model"; break;
     case K151VoiceStatus::recording: text = "Recording question"; break;
     case K151VoiceStatus::no_question: text = "No question captured"; break;
+    case K151VoiceStatus::turn_failed: text = "No answer. Call me again"; break;
   }
   if (!text) return false;
   const bool first = !voice_status_;

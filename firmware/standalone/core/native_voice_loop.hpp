@@ -11,7 +11,7 @@
 namespace stackchan::standalone {
 enum class NativeVoiceStep {
   listening, questioning, answered, cooldown, stopped, waiting_network, trial_standby, reboot_ready,
-  model_check, budget_wait
+  model_check, budget_wait, turn_failed
 };
 
 class NativeVoiceLoop final {
@@ -44,6 +44,7 @@ class NativeVoiceLoop final {
                                      [this] { return live_ready(); });
       if (result == VoiceTurnStep::answered) return NativeVoiceStep::answered;
       if (result == VoiceTurnStep::no_speech) return NativeVoiceStep::cooldown;
+      if (result == VoiceTurnStep::failed) return NativeVoiceStep::turn_failed;
       if (result == VoiceTurnStep::aborted || result == VoiceTurnStep::inactive)
         return cancel();
       return NativeVoiceStep::questioning;

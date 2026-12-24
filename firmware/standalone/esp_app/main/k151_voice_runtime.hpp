@@ -33,6 +33,9 @@ class K151VoiceRuntime final {
   // before opening audio and must continue through listening and cooldown.
   // A rejected start leaves the network with its original owner.
   bool start(VoiceModelConfig models, std::span<const uint8_t> model_pack);
+  // Call before start, after NVS and the budget are ready. The store must
+  // outlive this object. Paid trials keep the single-question behavior.
+  bool enable_agent(AtomicKv& notes);
   NativeVoiceStep poll();
   uint32_t budget_wait_seconds() const { return loop_.budget_wait_seconds(); }
   bool finish_trial();

@@ -117,15 +117,24 @@ bool initial_saved_conversation() {
   return scenario.starts_with("bootstrap_conversation_save_") || combined_before();
 }
 bool continuous_conversation() {
-  return scenario == "bootstrap_conversation_continuous" || restored_conversation() ||
+  return scenario == "bootstrap_conversation_continuous" ||
+         scenario.starts_with("bootstrap_conversation_agent_") || restored_conversation() ||
          initial_saved_conversation();
 }
+// The agent runs only in the continuous owner loop, never in a bounded trial.
+bool agent_conversation() { return continuous_conversation() && !combined_trial(); }
+bool agent_memory() { return scenario == "bootstrap_conversation_agent_memory"; }
+bool agent_recovery() { return scenario.starts_with("bootstrap_conversation_agent_retry_"); }
+int failed_turns = 0, failed_calls = 0;
 bool realtime_conversation() {
   return conversation_case();
 }
 int failed_conversation_call() {
   if (scenario == "bootstrap_conversation_stt_failure" ||
       scenario == "bootstrap_conversation_combined_before_stt_failure") return 1;
+  if (scenario == "bootstrap_conversation_agent_retry_stt") return 1;
+  if (scenario == "bootstrap_conversation_agent_retry_gpt") return 2;
+  if (scenario == "bootstrap_conversation_agent_retry_tts") return 3;
   if (scenario == "bootstrap_conversation_gpt_failure") return 2;
   if (scenario == "bootstrap_conversation_tts_failure") return 3;
   return 0;
@@ -144,6 +153,9 @@ int nvs_init_calls = 0, nvs_write_opens = 0, nvs_sets = 0, nvs_commits = 0;
 std::vector<uint8_t> durable_budget, durable_profile{0x7b}, staged;
 std::vector<uint8_t> durable_startup;
 std::vector<uint8_t> durable_checkpoint;
+std::vector<uint8_t> durable_notes;
+size_t nvs_free_entries = 300;
+bool staged_notes = false;
 constexpr std::array<uint8_t, 32> kCombinedId{0x37};
 std::vector<uint8_t> durable_owner_setup;
 bool stop_owner_at_open = false, refuse_owner_commit = false;
@@ -413,6 +425,13 @@ extern "C" esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* ou
     *len = durable_head_init.size();
     return ESP_OK;
   }
+  if (std::string_view{key} == IsolatedNvs::kAgentNotesKey) {
+    assert(handle == 1 && (conversation_case() ? agent_conversation() : scenario.starts_with("bootstrap_")));
+    if (durable_notes.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    if (out) std::memcpy(out, durable_notes.data(), durable_notes.size());
+    *len = durable_notes.size();
+    return ESP_OK;
+  }
   const bool checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
   const auto plain_key = startup_nvs_case() ? "setup_startup" : "budget";
   assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == plain_key));
@@ -454,7 +473,9 @@ extern "C" esp_err_t nvs_set_blob(nvs_handle_t handle, const char* key, const vo
   }
   staged_profile = std::string_view{key} == "wake_profile";
   staged_checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
-  assert(staged_profile ? scenario == "bootstrap_scopes_separate" :
+  staged_notes = std::string_view{key} == IsolatedNvs::kAgentNotesKey;
+  if (staged_notes) assert(agent_memory() && budget_writes && consent && !stop_source());
+  else assert(staged_profile ? scenario == "bootstrap_scopes_separate" :
                         ((std::string_view{key} == "budget" || (staged_checkpoint && combined_before())) &&
                          budget_writes && consent && !stop_source()));
   assert(!mic_open && !amp_open);
@@ -485,8 +506,14 @@ extern "C" esp_err_t nvs_commit(nvs_handle_t handle) {
     return ESP_OK;
   }
   if (scenario == "bootstrap_commit_error") return ESP_FAIL;
-  (staged_profile ? durable_profile : staged_checkpoint ? durable_checkpoint : durable_budget) = staged;
+  (staged_notes ? durable_notes : staged_profile ? durable_profile : staged_checkpoint ? durable_checkpoint : durable_budget) = staged;
   if (scenario == "bootstrap_stop_at_reservation" && nvs_commits == 2) display_press();
+  return ESP_OK;
+}
+extern "C" esp_err_t nvs_get_stats(const char* partition, nvs_stats_t* stats) {
+  assert(!partition && stats && agent_memory());
+  *stats = {};
+  stats->available_entries = nvs_free_entries;
   return ESP_OK;
 }
 extern "C" void nvs_close(nvs_handle_t handle) {
@@ -576,7 +603,7 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_s
   assert(conversation_case() && lvgl_on && stop_timer_active && !setup_usb && !K151DisplayStop::flag());
   if (!voice_status.empty() && voice_status.back() == status) return true;
   voice_status.push_back(status);
-  const int calls_this_turn = calls - 3 * plays;
+  const int calls_this_turn = calls - 3 * plays - failed_calls;
   if (status == K151VoiceStatus::connecting)
     assert(nvs_init_calls == int(combined_trial()) && !network_starts);
   if (status == K151VoiceStatus::checking_budget)
@@ -691,7 +718,7 @@ bool K151CodecPort::capture_mono_24k(std::span<int16_t> pcm) {
 }
 bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& given_consent) {
   assert((conversation_case() || &given_consent == &consent) &&
-         given_consent && !stop_source() && capture_idle() && calls == 3 * (plays + 1));
+         given_consent && !stop_source() && capture_idle() && calls == 3 * (plays + 1) + failed_calls);
 #ifdef STACKCHAN_TEST_REALTIME_WIRE
   assert(!speech_connected && speech_requested);
 #endif
@@ -793,25 +820,38 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
   assert(!mic_open && !amp_open && ready() && allowed && !stopped && spend() && !spend());
   const std::array expected{httpwire::Endpoint::transcription, httpwire::Endpoint::responses,
                             httpwire::Endpoint::speech};
-  const int call_in_turn = calls - 3 * plays;
+  const int call_in_turn = calls - 3 * plays - failed_calls;
   assert(call_in_turn >= 0 && call_in_turn < 3 && req.endpoint == expected[call_in_turn]);
   assert(!realtime_conversation() || call_in_turn < 2);
   if (call_in_turn == 0) {
     if (scenario.starts_with("bootstrap_")) {
       const auto ledger = stored_budget(durable_budget);
       const int already_charged = restored_conversation() ? 1 : 0;
-      assert(ledger && ledger->count() == static_cast<size_t>(plays + 1 + already_charged));
-      assert(nvs_commits == plays + 2 - already_charged + combined_after());
+      assert(ledger && ledger->count() == static_cast<size_t>(plays + failed_turns + 1 + already_charged));
+      assert(nvs_commits == plays + failed_turns + 2 - already_charged + combined_after());
     }
     assert(req.pcm24k.size() == 4 * QuestionCapture::kFrame);
-    for (int16_t sample : req.pcm24k) assert(sample == (plays == 0 ? 2000 : 2400));
+    for (int16_t sample : req.pcm24k) assert(sample == (plays + failed_turns == 0 ? 2000 : 2400));
+  }
+  // Exactly one prepared agent request per turn, with the previous turn only
+  // after it was answered. Trials keep the plain single-question request.
+  const bool uses_agent = conversation_case() ? agent_conversation() : scenario.starts_with("bootstrap_") &&
+                                                scenario != "bootstrap_one_paid_trial";
+  assert(req.prepared_json.empty() == !(uses_agent && call_in_turn == 1));
+  if (!req.prepared_json.empty()) {
+    const auto contains = [&](std::string_view part) { return req.prepared_json.find(part) != req.prepared_json.npos; };
+    assert(contains(req.text) && contains(R"("web_search")") && contains(R"("store":false)"));
+    assert(contains(R"("role":"assistant","content":"test reply")") == (plays > 0));
   }
 #ifdef STACKCHAN_TEST_REALTIME_WIRE
   assert(realtime_conversation() && call_in_turn < 2 && !setup_usb);
-  constexpr std::string_view transcript = R"({"text":"test question"})";
-  constexpr std::string_view answer =
+  const std::string_view transcript = agent_memory() ? R"({"text":"내 자리를 기억해 줘"})"
+                                                     : R"({"text":"test question"})";
+  const std::string_view answer =
+      agent_memory() ? R"({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"speech\":\"test reply\",\"memory\":{\"action\":\"remember\",\"text\":\"자리는 창가\",\"number\":0},\"end_conversation\":false}"}]}]})" :
+      agent_conversation() ? R"({"status":"completed","error":null,"output":[{"type":"reasoning","summary":[]},{"type":"web_search_call","status":"completed","action":{"type":"search"}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"speech\":\"test reply\",\"memory\":{\"action\":\"none\",\"text\":\"\",\"number\":0},\"end_conversation\":false}","annotations":[]}]}]})" :
       R"({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"test reply"}]}]})";
-  assert(call_in_turn == 0 || req.text == "test question");
+  assert(call_in_turn == 0 || agent_memory() || req.text == "test question");
   assert(req.model == (call_in_turn == 0 ? "gpt-transcribe" : "gpt-6-luna"));
   const auto wire = call_in_turn == 0 ? transcript : answer;
   out.body.assign(wire.begin(), wire.end());
@@ -824,7 +864,10 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
     out.status = 404;
     return false;
   }
-  if (calls == failed_conversation_call()) return false;
+  if (calls == failed_conversation_call()) {
+    if (agent_recovery()) { failed_calls = calls; ++failed_turns; }
+    return false;
+  }
   if (scenario == "revoke_during_stt") consent = false;
   if (scenario == "bootstrap_revoke_storage_at_stt") budget_writes = false;
   if (scenario == kStopDuringRequest[call_in_turn]) display_press();
@@ -832,7 +875,13 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
 }
 #ifndef STACKCHAN_TEST_REALTIME_WIRE
 bool K151VoiceDecoder::transcription(std::span<const uint8_t>, std::string& out) {
-  out = "test question"; return true;
+  out = agent_memory() ? "내 자리를 기억해 줘" : "test question"; return true;
+}
+bool K151VoiceDecoder::agent_reply(std::span<const uint8_t>, AgentReply& out) {
+  out = {};
+  out.speech = "test reply";
+  if (agent_memory()) { out.action = AgentMemoryAction::remember; out.note = "자리는 창가"; }
+  return true;
 }
 bool K151VoiceDecoder::response_text(std::span<const uint8_t>, std::string& out) {
   out = "test reply"; return true;
@@ -844,12 +893,13 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
     const std::function<bool()>& network_ready, const std::atomic_bool& paid,
     const std::atomic_bool& stopped, const std::function<bool()>& spend,
     std::vector<uint8_t>& pcm, uint64_t& completed_ms, bool& model_check) const {
-  assert(realtime_conversation() && calls == 3 * plays + 2 && !mic_open && !amp_open);
+  assert(realtime_conversation() && calls == 3 * plays + failed_calls + 2 && !mic_open && !amp_open);
   assert(request.fixed_path == "/v1/realtime" && request.model == "gpt-realtime-2.1-mini");
   assert(request.voice == "marin" && request.text == "test reply" && request.pcm24k.empty());
   assert(key == "mock-only-credential" && paid && !stopped && network_ready() && spend() && !spend());
   ++calls;
   model_check = scenario == "bootstrap_conversation_ws_403";
+  if (calls == failed_conversation_call() && agent_recovery()) { failed_calls = calls; ++failed_turns; }
   if (model_check || calls == failed_conversation_call()) return false;
   pcm = {10, 0};
   completed_ms = static_cast<uint64_t>(now_us / 1'000);
@@ -880,7 +930,7 @@ extern "C" int esp_transport_connect(esp_transport_handle_t ws, const char* host
                                      int timeout) {
   assert(ws == &ws_socket && std::string_view(host) == "api.openai.com" && port == 443);
   assert(timeout == 1500 && !setup_usb && !mic_open && !amp_open && !speech_connected);
-  assert(calls == 3 * plays + 2);
+  assert(calls == 3 * plays + failed_calls + 2);
   ++calls;
   speech_connected = true;
   speech_requested = false;
@@ -910,6 +960,10 @@ extern "C" int esp_transport_read(esp_transport_handle_t ws, char* out, int size
   speech_event = events[speech_events_read++];
   if (speech_events_read == 4 && plays == 1)
     speech_event = R"({"type":"response.output_audio.delta","response_id":"resp_a","item_id":"msg_a","output_index":0,"content_index":0,"delta":"FAA="})";
+  if (speech_events_read == events.size() && calls == failed_conversation_call() && agent_recovery()) {
+    failed_calls = calls;
+    ++failed_turns;
+  }
   if (speech_events_read == events.size() && calls == failed_conversation_call())
     speech_event = R"({"type":"response.done","response":{"id":"resp_a","status":"incomplete"}})";
   assert(speech_event.size() <= static_cast<size_t>(size));
@@ -1171,6 +1225,27 @@ void exercise_conversation() {
     assert(voice_status.back() == K151VoiceStatus::transcribing);
     return;
   }
+  if (agent_recovery()) {
+    // One lost answer is charged, never resent, and only a new wake word resumes.
+    const int lost = failed_conversation_call();
+    assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::turn_failed);
+    assert(voice_status.back() == K151VoiceStatus::turn_failed && calls == lost && !plays);
+    assert(stop_timer_active && !mic_open && !amp_open && mic_opens == 2 && network_stops == 0);
+    assert(stored_budget(durable_budget)->count() == 1);
+    now_us += 1'000'000;
+    state = conversation.poll();
+    assert(state.voice == NativeVoiceStep::cooldown && !mic_open && calls == lost &&
+           voice_status.back() == K151VoiceStatus::turn_failed);
+    now_us += 1'600'000;
+    state = conversation.poll();
+    assert(state.voice == NativeVoiceStep::listening && mic_opens == 3);
+    capture_and_answer();
+    assert(state.voice == NativeVoiceStep::answered && calls == lost + 3 && plays == 1);
+    assert(stored_budget(durable_budget)->count() == 2);
+    display_press();
+    assert(conversation.poll().phase == Phase::stopped && !mic_open && !board_bus_registered);
+    return;
+  }
   if (const auto failed_call = failed_conversation_call()) {
     assert(state.phase == Phase::showing_trial_result && state.voice == NativeVoiceStep::stopped);
     const std::array stages{K151VoiceStatus::transcribing, K151VoiceStatus::generating,
@@ -1189,6 +1264,24 @@ void exercise_conversation() {
     return;
   }
   assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::answered && calls == 3);
+  if (agent_memory()) {
+    const auto saved_notes = agent::decode_notes(durable_notes);
+    assert(saved_notes && saved_notes->size() == 1 && saved_notes->front() == "자리는 창가");
+    assert(nvs_commits == 3 && stored_budget(durable_budget)->count() == 1);
+    // A nearly full partition refuses notes and keeps room for the budget.
+    IsolatedNvs port(owner, consent, budget_writes, K151DisplayStop::flag());
+    owner = true;
+    const auto before = durable_notes;
+    const auto next = agent::encode_notes({"가"});
+    assert(port.init_without_erase());
+    nvs_free_entries = 40;
+    assert(!port.commit(IsolatedNvs::kAgentNotesKey, next) && durable_notes == before);
+    nvs_free_entries = 300;
+    display_press();
+    assert(!port.commit(IsolatedNvs::kAgentNotesKey, next) && durable_notes == before);
+    assert(conversation.poll().phase == Phase::stopped && !board_bus_registered);
+    return;
+  }
   now_us += 600'000;
   state = conversation.poll();
   if (combined_before()) {

@@ -19,7 +19,15 @@ constexpr std::array<uint8_t, 4> kOwnerCodeMagic{'K', 'C', 'P', '2'};
 constexpr size_t kEnvelopePrefix = kOwnerCodeMagic.size() + K151OwnerCodeNvs::Salt{}.size();
 constexpr size_t kEnvelopeSize = kEnvelopePrefix + SavedOwnerCredentials::kRecordBytes;
 bool allowed_key(std::string_view key) {
-  return key == "wake_profile" || key == "budget";
+  return key == "wake_profile" || key == "budget" || key == IsolatedNvs::kAgentNotesKey;
+}
+// Notes are optional and the paid budget is not. Keep room for two complete
+// budget records (818 bytes each) after replacing the notes.
+bool room_for_notes(size_t bytes) {
+  constexpr size_t kBudgetReserve = 2 * (818 / 32 + 3);
+  nvs_stats_t stats{};
+  return nvs_get_stats(nullptr, &stats) == ESP_OK &&
+         stats.available_entries >= bytes / 32 + 4 + kBudgetReserve;
 }
 ReadValue read_blob(const char* space, const char* key, size_t max_bytes) {
   nvs_handle_t handle{};
@@ -76,6 +84,7 @@ bool IsolatedNvs::commit(std::string_view key, std::span<const uint8_t> bytes) {
   if (!initialized_ || !write_authorized(key) || bytes.empty() || bytes.size() > 4096) {
     return false;
   }
+  if (key == kAgentNotesKey && !room_for_notes(bytes.size())) return false;
   const std::string k(key);
   nvs_handle_t handle{};
   const esp_err_t opened = nvs_open(kNamespace, NVS_READWRITE, &handle);
@@ -91,7 +100,7 @@ bool IsolatedNvs::commit(std::string_view key, std::span<const uint8_t> bytes) {
 
 bool IsolatedNvs::write_authorized(std::string_view key) const {
   if (key == "wake_profile") return approved_;
-  return (key == "budget" || trial_checkpoint(key)) && owner_ &&
+  return (key == "budget" || key == kAgentNotesKey || trial_checkpoint(key)) && owner_ &&
          owner_->load() && paid_consent_->load() &&
          budget_writes_->load() && !stop_->load();
 }

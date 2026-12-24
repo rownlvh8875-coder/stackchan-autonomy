@@ -14,6 +14,7 @@ namespace stackchan::standalone {
 class IsolatedNvs : public AtomicKv {
  public:
   static constexpr std::string_view kTrialCheckpointKey = "trial_ckpt";
+  static constexpr std::string_view kAgentNotesKey = "agent_notes";
   IsolatedNvs() = default;
   // Live device-local latches for budget initialization and durable charging.
   // All flags must outlive this store. The profile approval is separate.

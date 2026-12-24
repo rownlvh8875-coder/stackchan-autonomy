@@ -143,7 +143,8 @@ bool K151VoiceBootstrap::start(VoiceModelConfig models, std::span<const uint8_t>
     stop_after_failure();
     return false;
   }
-  if (authorized() && voice_.start(std::move(models), pack)) return true;
+  const bool agent_ready = one_paid_turn_ || reboot_trial_ || voice_.enable_agent(storage_);
+  if (agent_ready && authorized() && voice_.start(std::move(models), pack)) return true;
   // Voice has not adopted the Wi-Fi port. Keep a status frame only after cleanup.
   if (network_.shutdown()) stop_after_failure();
   else stop();

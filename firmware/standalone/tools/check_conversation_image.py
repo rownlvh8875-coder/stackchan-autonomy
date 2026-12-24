@@ -157,6 +157,7 @@ def inspect_image(
     if local_continuous:
         result.update(
             runtime_budget_write_scope="sc_gpt/budget",
+            runtime_agent_notes_write_scope="sc_gpt/agent_notes",
             runtime_owner_setup_write_scope="sc_owner/owner_cfg_v2",
             setup_first_frame_wait_seconds=60,
             automatic_factory_restore=False,

@@ -8,12 +8,15 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "gpt_agent.hpp"
 namespace stackchan::standalone {
 class K151VoiceDecoder final {
  public:
   static const char* compiled_link_marker();
   static bool transcription(std::span<const uint8_t> json, std::string& text);
   static bool response_text(std::span<const uint8_t> json, std::string& text);
+  // Hosted web search items may precede the single final message.
+  static bool agent_reply(std::span<const uint8_t> json, AgentReply& reply);
   static bool speech_pcm(std::span<const uint8_t> bytes, std::vector<int16_t>& pcm);
 };
 

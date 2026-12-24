@@ -98,6 +98,8 @@ bool K151HttpsVoicePort::post_once(
  if(!live_network_ready||!live_network_ready()||!owner.load()||stop.load()||
     !secret_safe(api_key)||!paid_stage_permit||
     std::time(nullptr)<kEarliestTrustedEpoch)return false;
+ if(!req.prepared_json.empty()&&(req.endpoint!=httpwire::Endpoint::responses||
+    req.prepared_json.size()>httpwire::kMaxPreparedJsonBytes))return false;
  std::string body;
  std::optional<httpwire::MultipartPlan> multipart;
  switch(req.endpoint){
@@ -108,6 +110,7 @@ bool K151HttpsVoicePort::post_once(
    break;
   case httpwire::Endpoint::responses:{
    if(!req.pcm24k.empty()||!req.voice.empty())return false;
+   if(!req.prepared_json.empty()){body=std::string(req.prepared_json);break;}
    auto json=httpwire::responses_body(req.model,req.text);
    if(!json)return false;
    body=std::move(*json);break;

@@ -84,6 +84,13 @@ bool K151VoiceRuntime::publish_status(K151VoiceStatus status) const {
   return true;
 }
 
+bool K151VoiceRuntime::enable_agent(AtomicKv& notes) {
+  if (phase_ != Phase::cold || !authorized()) return false;
+  api_.enable_agent(notes);
+  turn_.recover_cloud_failures(true);
+  return true;
+}
+
 bool K151VoiceRuntime::start(VoiceModelConfig models, std::span<const uint8_t> model_pack) {
   if (phase_ != Phase::cold || !K151CodecPort::playback_enabled_by_build() ||
       !evidence_.verified() || !K151CodecPort::is_registered_board_bus(board_bus_) ||
@@ -144,9 +151,11 @@ NativeVoiceStep K151VoiceRuntime::poll() {
           shown = publish_status(turn_.awaiting_quiet() ? K151VoiceStatus::awaiting_quiet :
               session_.state() == State::record ? K151VoiceStatus::recording : K151VoiceStatus::question);
           break;
+        case NativeVoiceStep::turn_failed: shown = publish_status(K151VoiceStatus::turn_failed); break;
         case NativeVoiceStep::answered: shown = publish_status(K151VoiceStatus::returning); break;
         case NativeVoiceStep::cooldown:
           shown = publish_status(
+              last_status_ == K151VoiceStatus::turn_failed ? K151VoiceStatus::turn_failed :
               last_status_ == K151VoiceStatus::question || last_status_ == K151VoiceStatus::awaiting_quiet ||
               last_status_ == K151VoiceStatus::no_question
                   ? K151VoiceStatus::no_question : K151VoiceStatus::returning);
@@ -175,6 +184,7 @@ bool K151VoiceRuntime::finish_trial() {
 bool K151VoiceRuntime::release_ports() {
   phase_ = Phase::stopped;
   model_pack_ = {};
+  api_.end_agent_session(); // Conversation text never outlives the session.
   session_.cloud_enable(false);
   const bool codec_released = audio_.state() == AudioState::cold || codec_.shutdown();
   model_.close();

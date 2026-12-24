@@ -16,6 +16,9 @@ class K151HttpsVoicePort final {
     httpwire::Endpoint endpoint;
     std::string_view model, voice, text;
     std::span<const int16_t> pcm24k;
+    // Complete agent request for the Responses endpoint. Empty means the
+    // plain single-question body built from model and text.
+    std::string_view prepared_json{};
   };
   struct Reply {
     std::vector<uint8_t> body;

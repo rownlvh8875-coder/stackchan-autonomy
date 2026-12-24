@@ -2,6 +2,7 @@
 // The paid voice cycle calls this adapter only while the local runtime owns it.
 #include "k151_voice_api_adapter.hpp"
 
+#include <ctime>
 #include <esp_timer.h>
 #include <utility>
 
@@ -23,9 +24,11 @@ bool K151HttpChannel::post_once(
     return false;
   if (req.stage == VoiceApiStage::synthesize && realtime_speech_model(req.model)) {
     EphemeralApiKey key;
-    return req.fixed_path == kRealtimeSpeechPath && network_.copy_api_key(key) &&
-           realtime_.synthesize_once(req, key.view(), live_network, consent_, stop_,
-                                     spend_dispatch, body, completed_ms, model_check_);
+    const bool spoken = req.fixed_path == kRealtimeSpeechPath && network_.copy_api_key(key) &&
+        realtime_.synthesize_once(req, key.view(), live_network, consent_, stop_,
+                                  spend_dispatch, body, completed_ms, model_check_);
+    if (!spoken) agent_.drop_unheard_turn();
+    return spoken;
   }
   httpwire::Endpoint endpoint;
   switch (req.stage) {
@@ -42,10 +45,26 @@ bool K151HttpChannel::post_once(
       return false;
   }
   if (req.fixed_path != httpwire::path(endpoint)) return false;
+  std::string prepared;
+  if (req.stage == VoiceApiStage::respond && agent_.attached()) {
+    // One paid request: hosted search runs inside it, so the stage permit and
+    // the durable per-turn budget keep their existing meaning.
+    const auto now_us = esp_timer_get_time();
+    const auto wall = std::time(nullptr);
+    if (now_us < 0 || wall < 0) return false;
+    auto json = agent_.request_body(req.model, req.text, static_cast<uint64_t>(now_us / 1000),
+                                    static_cast<uint64_t>(wall));
+    if (!json) return false;
+    prepared = std::move(*json);
+  }
+  struct WipePrepared {
+    std::string& text;
+    ~WipePrepared() { agent::wipe(text); }
+  } wipe_prepared{prepared};
   EphemeralApiKey one_request_key;
   if (!network_.copy_api_key(one_request_key)) return false;
   K151HttpsVoicePort::Request posted{endpoint, req.model, req.voice,
-                                    req.text, req.pcm24k};
+                                    req.text, req.pcm24k, prepared};
   K151HttpsVoicePort::Reply result{};
   // post_once() consumes spend_dispatch() exactly once before establishing
   // TLS. The durable budget was ALREADY spent by OfflineVoiceCycle::stage;
@@ -61,11 +80,24 @@ bool K151HttpChannel::post_once(
   return !body.empty();
 }
 
+bool K151ReplyCodec::response_text(std::span<const uint8_t> bytes, std::string& out) {
+  if (!agent_.attached()) return K151VoiceDecoder::response_text(bytes, out);
+  AgentReply reply;
+  const auto now_us = esp_timer_get_time();
+  if (now_us < 0 || !K151VoiceDecoder::agent_reply(bytes, reply)) return false;
+  auto speech = agent_.accept(reply, static_cast<uint64_t>(now_us / 1000));
+  agent::wipe(reply.speech);
+  agent::wipe(reply.note);
+  if (!speech) return false;
+  out = std::move(*speech);
+  return true;
+}
+
 K151VoiceApiAdapter::K151VoiceApiAdapter(
     const K151WifiTimePort& network,
     const std::atomic_bool& consent, const std::atomic_bool& local_owner,
     const std::atomic_bool& stop)
-    : http_(network, consent, local_owner, stop),
+    : http_(network, consent, local_owner, stop, agent_), codec_(agent_),
       binding_(http_, codec_, []() {
         return static_cast<uint64_t>(esp_timer_get_time() / 1000);
       }, stop, consent, network.admission_flag()) {}

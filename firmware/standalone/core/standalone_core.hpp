@@ -281,7 +281,18 @@ class Session {
     cooldown(now);
     return true;
   }
-  void stop() { ++epoch_; state_ = State::stopped; deadline_ = 0; }
+  void stop() { ++epoch_; state_ = State::stopped; deadline_ = 0; cloud_failed_ = false; }
+  // Only an unanswered cloud stage may return to a new wake word. STOP, clock
+  // rollback, budget storage and playback faults never set this flag.
+  bool cloud_failed() const { return state_ == State::error && cloud_failed_; }
+  bool recover_cloud_failure(uint64_t now) {
+    if (!cloud_failed()) return false;
+    cloud_failed_ = false;
+    last_ms_ = std::max(last_ms_, now);
+    state_ = State::cooldown;
+    deadline_ = safe_add(last_ms_, 2500); // Long enough to read the notice.
+    return true;
+  }
   bool resume(uint64_t now) {
     if (state_ != State::stopped || now < last_ms_) return false;
     ++epoch_;
@@ -303,11 +314,17 @@ class Session {
     if (state_ == State::ready && now >= deadline_) { cooldown(now); return false; }
     if ((state_ == State::record || state_ == State::transcribe ||
          state_ == State::think || state_ == State::synthesize ||
-         state_ == State::play) && now >= deadline_) { fail(); return false; }
+         state_ == State::play) && now >= deadline_) {
+      const bool cloud = state_ == State::transcribe || state_ == State::think ||
+                         state_ == State::synthesize;
+      fail();
+      cloud_failed_ = cloud;
+      return false;
+    }
     if (state_ == State::cooldown && now >= deadline_) state_ = State::wake_wait;
     return true;
   }
-  void fail() { ++epoch_; state_ = State::error; deadline_ = 0; }
+  void fail() { ++epoch_; state_ = State::error; deadline_ = 0; cloud_failed_ = false; }
   void cooldown(uint64_t now) { state_ = State::cooldown; deadline_ = safe_add(now, 500); }
   void stage(State new_state, uint64_t now) {
     state_ = new_state;
@@ -316,7 +333,7 @@ class Session {
   }
   bool advance(uint64_t now, uint64_t epoch, State from, State to, bool okay) {
     if (!check(now) || !matches(epoch, from)) return false;
-    if (!okay) { fail(); return false; }
+    if (!okay) { fail(); cloud_failed_ = true; return false; }
     stage(to, now);
     return true;
   }
@@ -324,6 +341,7 @@ class Session {
   bool configured_ = false;
   bool wake_source_ready_ = false;
   bool cloud_enabled_ = false;
+  bool cloud_failed_ = false;
   uint64_t epoch_ = 0;
   uint64_t last_ms_ = 0;
   uint64_t deadline_ = 0;

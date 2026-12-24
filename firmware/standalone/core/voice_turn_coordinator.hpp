@@ -12,7 +12,7 @@
 
 namespace stackchan::standalone {
 
-enum class VoiceTurnStep { inactive, waiting_for_speech, recording, answered, no_speech, aborted };
+enum class VoiceTurnStep { inactive, waiting_for_speech, recording, answered, no_speech, aborted, failed };
 
 // Orchestrates an ALREADY-approved and initialized audio guard after a wake
 // event. The device transport and real speech models are separate tasks.
@@ -91,7 +91,7 @@ class VoiceTurnCoordinator final {
       active_ = false; // No more microphone reads while cloud stages run.
       const bool okay = entry_.answer_captured(capture_, epoch_, now_ms,
                                                 unix_seconds, models, live_readiness);
-      if (!okay) return abort();
+      if (!okay) return recoverable(live_readiness, now_ms) ? VoiceTurnStep::failed : abort();
       return VoiceTurnStep::answered;
     }
     return speech_started_ ? VoiceTurnStep::recording :
@@ -99,6 +99,9 @@ class VoiceTurnCoordinator final {
   }
 
   VoiceTurnStep cancel() { return abort(); }
+  // Off by default. The continuous owner loop may drop one unanswered question
+  // and wait for a new wake word. Nothing is resent and no budget is refunded.
+  void recover_cloud_failures(bool enabled) { recover_cloud_ = enabled; }
   bool faulted() const { return faulted_; }
   bool active() const { return active_; }
   bool has_question_audio() const { return !capture_.audio().empty(); }
@@ -107,6 +110,17 @@ class VoiceTurnCoordinator final {
   }
 
  private:
+  bool recoverable(const std::function<bool()>& live_readiness, uint64_t now_ms) {
+    if (!recover_cloud_ || !session_.cloud_failed() || ledger_.fatal() ||
+        audio_.state() != AudioState::idle || !audio_allowed() ||
+        (live_readiness && !live_readiness()) || !session_.recover_cloud_failure(now_ms))
+      return false;
+    ledger_.cancel_permit();
+    speech_started_ = false;
+    epoch_ = 0;
+    return true;
+  }
+
   bool audio_allowed() const {
     return !stop_.load() && consent_.load() && !speaker_busy_.load();
   }
@@ -136,6 +150,7 @@ class VoiceTurnCoordinator final {
   bool active_ = false;
   bool speech_started_ = false;
   bool faulted_ = false;
+  bool recover_cloud_ = false;
 };
 
 } // namespace stackchan::standalone
