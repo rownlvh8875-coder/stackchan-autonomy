@@ -18,7 +18,7 @@ PAID_VOICE, FOLLOW_UP = 1, 2
 def build_sector(
     *,
     mac: bytes,
-    ssid: str,
+    ssid: bytes,
     password: str,
     api_key: str,
     speech_model: str,
@@ -27,7 +27,7 @@ def build_sector(
     turns_per_minute: int,
 ) -> bytes:
     """Refuse what the robot would refuse. Errors never contain the values."""
-    name, secret, key = ssid.encode(), password.encode(), api_key.encode()
+    name, secret, key = ssid, password.encode(), api_key.encode()
     if len(mac) != 6 or not any(mac):
         raise ValueError("the board address is missing")
     if not 1 <= len(name) <= 32 or any(b < 0x20 or b == 0x7F for b in name):

@@ -14,7 +14,7 @@ SPEC.loader.exec_module(settings)
 
 VALUES = {
     "mac": bytes.fromhex("020000000001"),
-    "ssid": "우리집 2.4G",
+    "ssid": "우리집 2.4G".encode(),
     "password": "synthetic pass",
     "api_key": "synthetic-test-key-0001",
     "speech_model": "gpt-realtime-2.1-mini",
@@ -65,9 +65,9 @@ def test_record_is_the_last_sector_of_the_slot():
     "change",
     [
         {"mac": bytes(6)},
-        {"ssid": ""},
-        {"ssid": "가" * 11},
-        {"ssid": "a\nb"},
+        {"ssid": b""},
+        {"ssid": b"n" * 33},
+        {"ssid": b"a\nb"},
         {"password": "short"},
         {"password": "g" * 64},
         {"password": "비밀번호비밀번호"},

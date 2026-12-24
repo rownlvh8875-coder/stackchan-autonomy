@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import continuous_operator  # noqa: E402
 from continuous_operator import (  # noqa: E402
     _install,
     _restore,
@@ -74,3 +75,70 @@ def test_setup_retry_reboots_the_installed_image_and_reopens_setup(tmp_path, mon
     )
     assert _setup(args, SimpleNamespace(speech_model="gpt-realtime-2.1-mini"), lambda: True, reboot)
     assert calls == ["pair", "reboot", "pair"]
+
+
+SECRET, KEY = "synthetic pass", "synthetic-test-key-0001"
+CONSENT = {
+    "store_settings_unencrypted": True,
+    "turns_per_minute": 6,
+    "follow_up_listening": True,
+    "continuous_paid_voice": True,
+}
+FILES = SimpleNamespace(
+    board_reference=b"K151 board reference\nMAC: 02:00:00:00:00:01\n",
+    speech_model="gpt-realtime-2.1-mini",
+)
+
+
+def _args(tmp_path, wifi=lambda: ("집".encode(), SECRET)):
+    env = tmp_path / ".env"
+    env.write_text(f"OPENAI_API_KEY={KEY}\n", encoding="utf-8")
+    return SimpleNamespace(reuse_openai_env=env, wifi=wifi)
+
+
+def test_installed_settings_need_their_own_approval(tmp_path):
+    pytest.importorskip("dotenv")
+    sector = continuous_operator._settings(_args(tmp_path), FILES, CONSENT)
+    assert len(sector) == 4096 and sector[5] == 3 and sector[7] == 6 and SECRET.encode() in sector
+    assert (
+        continuous_operator._settings(
+            _args(tmp_path), FILES, CONSENT | {"continuous_paid_voice": False}
+        )[5]
+        == 2
+    )
+    for change in (
+        {"store_settings_unencrypted": False},
+        {"store_settings_unencrypted": 1},
+        {"turns_per_minute": None},
+        {"turns_per_minute": 7},
+        {"follow_up_listening": None},
+    ):
+        with pytest.raises(ValueError) as caught:
+            continuous_operator._settings(_args(tmp_path), FILES, CONSENT | change)
+        assert SECRET not in str(caught.value) and KEY not in str(caught.value)
+    with pytest.raises(ValueError):
+        continuous_operator._settings(_args(tmp_path, wifi=lambda: None), FILES, CONSENT)
+
+
+def test_settings_write_touches_only_the_last_slot_sector(capsys):
+    calls = []
+    adapter = SimpleNamespace(
+        chip=object(),
+        _write=lambda at, data: (print(data), calls.append(("write", at, data))),
+        _verify=lambda at, data: calls.append(("verify", at, data)),
+    )
+    sector = b"\x01" * 4096
+    continuous_operator.write_settings(adapter, sector)
+    assert calls == [("write", 0x9FF000, sector), ("verify", 0x9FF000, sector)]
+    assert capsys.readouterr().out == ""
+    for bad in (SimpleNamespace(chip=None), adapter):
+        with pytest.raises(ValueError):
+            continuous_operator.write_settings(bad, sector if bad.chip is None else b"\x01")
+    assert len(calls) == 2
+
+
+def test_installed_settings_flag_needs_a_key_source(tmp_path):
+    common = ["--review-dir", str(tmp_path), "--port", "COM9", "--installed-settings"]
+    for argv in (["--install", *common], ["--restore", *common, "--reuse-openai-env", "x"]):
+        with pytest.raises(SystemExit):
+            continuous_operator.main(argv)

@@ -13,6 +13,7 @@ import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+import device_settings
 from check_trial_budget_snapshot import _pinned_parser, continuous_setup_action
 from paid_trial_binding import PaidTrialPaths, _bind_files, _lock_operator, _read_bounded, _sha256
 from paid_trial_operator import (
@@ -23,6 +24,7 @@ from paid_trial_operator import (
 )
 from paid_trial_rom import _RomPaidTrial
 from paid_trial_sequence import TrialStep
+from scps_saved_setup import load_connected_wifi, load_openai_key
 
 
 def _install(perform, claim):
@@ -72,6 +74,42 @@ def resume_installed_setup(adapter, files, idf_dir: Path, allow_first_budget: bo
         return action
     finally:
         adapter.release_preflight()
+
+
+def write_settings(adapter, sector: bytes) -> None:
+    """Write only the last OTA1 sector on an already bound handle, then read it back."""
+    if len(sector) != device_settings.SECTOR or adapter.chip is None:
+        raise ValueError("settings sector or board handle missing")
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        adapter._write(device_settings.ADDRESS, sector)
+        adapter._verify(device_settings.ADDRESS, sector)
+
+
+def _settings(args, files, consent):
+    """Settings go straight from this process to the robot. Never saved or printed."""
+    if consent.get("store_settings_unencrypted") is not True:
+        raise ValueError("unencrypted robot settings were not approved")
+    turns, follow_up = consent.get("turns_per_minute"), consent.get("follow_up_listening")
+    if type(turns) is not int or type(follow_up) is not bool:
+        raise ValueError("conversation options were not approved")
+    api_key = load_openai_key(args.reuse_openai_env)
+    wifi = args.wifi() if callable(args.wifi) else None
+    if not api_key or not wifi:
+        raise ValueError("local settings unavailable")
+    mac = re.search(
+        r"(?mi)^MAC:\s*((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s*$",
+        files.board_reference.decode("utf-8-sig"),
+    )[1]
+    return device_settings.build_sector(
+        mac=bytes.fromhex(mac.replace(":", "")),
+        ssid=wifi[0],
+        password=wifi[1],
+        api_key=api_key,
+        speech_model=files.speech_model,
+        paid_voice=consent.get("continuous_paid_voice") is True,
+        follow_up=follow_up,
+        turns_per_minute=turns,
+    )
 
 
 def _setup(args, files, present, reboot_installed):
@@ -225,6 +263,7 @@ def _run(args):
                 return False
             _write_claim(restored, header)
             return _wait_for(present, 15, time.monotonic, time.sleep)
+        sector = _settings(args, files, consent) if args.installed_settings else None
         if args.install:
             try:
                 if not _install(perform, claim):
@@ -233,9 +272,20 @@ def _run(args):
                 if not state.exists():
                     adapter.release_preflight()
             _write_claim(installed, header)
+            if sector is not None:
+                write_settings(adapter, sector)
             if not perform(TrialStep.REQUEST_FACTORY_BOOT):
                 return False
             print("상시 운영판을 설치하고 검증했습니다.", flush=True)
+            if sector is not None:
+                return True
+        elif sector is not None:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                adapter._open_bound(files)
+            if not perform(TrialStep.VERIFY_APP):
+                return False
+            write_settings(adapter, sector)
+            return perform(TrialStep.REQUEST_FACTORY_BOOT)
         elif reboot_installed() == "unlock":
             return True
         return _setup(args, files, present, reboot_installed)
@@ -243,7 +293,7 @@ def _run(args):
         adapter.close()
 
 
-def main(argv=None):
+def main(argv=None, wifi=load_connected_wifi):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--install", action="store_true")
@@ -256,7 +306,15 @@ def main(argv=None):
     parser.add_argument("--port", required=True)
     parser.add_argument("--reuse-openai-env", type=Path)
     parser.add_argument("--reuse-connected-wifi", action="store_true")
+    parser.add_argument(
+        "--installed-settings",
+        action="store_true",
+        help="Write approved settings to the robot unencrypted, so it needs no local input",
+    )
     args = parser.parse_args(argv)
+    if args.installed_settings and (args.restore or args.reuse_openai_env is None):
+        parser.error("installed settings need --install or --setup and a local .env")
+    args.wifi = wifi
     if not _interactive_console():
         return 2
     try:
