@@ -113,6 +113,7 @@ class K151CodecPort final {
   bool prepare_i2s_tx();
   bool prepare_codecs();
   bool quiesce_channels();
+  bool cycle_amplifier_supply();
   bool prepare_output_codec();
   bool prepare_input_codec();
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE

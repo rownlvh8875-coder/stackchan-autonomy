@@ -199,6 +199,39 @@ bool K151CodecPort::set_amplifier_reset(bool held) {
          output == desired && allowed();
 }
 
+// The amplifier's 1.8 V logic supply (AXP2101 ALDO1) stays on across restarts,
+// USB replugs and installs while the battery is connected, so whatever the chip
+// holds stays too. Turn it off for 100 ms with RSTN held low, as a cold start
+// would. The other rails keep their bits, and ALDO1 is always turned back on.
+bool K151CodecPort::cycle_amplifier_supply() {
+  constexpr uint8_t kAldo1 = 0x01;
+  constexpr uint8_t kSwitches = k151::kPmicLdoRegisters.front();
+  i2c_device_config_t cfg{};
+  cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  cfg.device_address = k151::kProbeAddresses[k151::index(k151::Device::pmic_axp2101)];
+  cfg.scl_speed_hz = 100000;
+  i2c_master_dev_handle_t pmic = nullptr;
+  if (!input_allowed() || i2c_master_bus_add_device(i2c_bus_, &cfg, &pmic) != ESP_OK) return false;
+  const auto read = [&](uint8_t& value) {
+    return i2c_master_transmit_receive(pmic, &kSwitches, 1, &value, 1, kBoardReadTimeoutMs) == ESP_OK;
+  };
+  const auto set = [&](uint8_t value) {
+    const uint8_t command[]{kSwitches, value};
+    uint8_t seen{};
+    return i2c_master_transmit(pmic, command, sizeof(command), kBoardReadTimeoutMs) == ESP_OK &&
+           read(seen) && seen == value;
+  };
+  uint8_t rails{};
+  bool ready = read(rails) && (rails & kAldo1);
+  if (ready) {
+    const bool off = set(rails & ~kAldo1);
+    if (off) vTaskDelay(pdMS_TO_TICKS(100));
+    ready = (set(rails) || set(rails)) && off;
+  }
+  const bool removed = i2c_master_bus_rm_device(pmic) == ESP_OK;
+  return ready && removed && input_allowed();
+}
+
 bool K151CodecPort::prepare_board() {
   constexpr uint8_t audio_ldo_enable_bits = 0x03; // CoreS3 ALDO1/ALDO2.
   const auto read = [&](uint8_t reg, uint8_t& value) {
@@ -237,6 +270,9 @@ bool K151CodecPort::prepare_board() {
       (microphone_only() || (read(0x11, drive) && (drive & 0x10)));
   reset_controlled_ = gpio && !microphone_only();
   const bool held = gpio && set_amplifier_reset(true);
+#if !defined(STACKCHAN_K151_SPEAKER_PROBE) && !defined(STACKCHAN_K151_AEC_REFERENCE_PROBE)
+  if (held && !microphone_only() && !cycle_amplifier_supply()) return false;
+#endif
   if (!microphone_only()) return held && input_allowed(); // Retain expander for teardown.
   const bool removed = release_board_device();
   if (held && !removed) prepare_stage_ = K151MicWakeStage::board_release;
