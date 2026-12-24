@@ -49,13 +49,32 @@ USB(`K151_END_V1`)로 알린 뒤 다시 켠다. 같은 측정에서 시계 동�
 | 질문 녹음 | 10번 중 8번 시작 |
 | 답변 | **8번 중 0번.** 모두 `No answer. Call me again` |
 
-답이 없는 원인은 아직 확정하지 못했다. 이 판은 듣기, 답, 말하기 중 어디서 실패했는지 알리지 않는다.
-다음 판은 질문이 끝날 때마다 `K151_TURN_V1 <단계> <HTTP> <요청> <전송> <해석> <녹음 ms>`를 USB로 보낸다.
-단계 1은 전사, 2는 답변, 3은 합성, 4는 재생이다. 가운데 세 값은 처음 거절한 소스 줄 번호이고 0이면 거절이 없다.
+### 답이 없던 원인
 
-[OpenAI 전사 문서](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create/)는
-`gpt-transcribe`에 `language` 대신 `languages`를 쓰라고 안내한다. 로봇은 `language`를 보내고 있어 바꿨다.
-11월 27일 한 턴 시험은 `language`로 성공했으므로 이것이 실패 원인이라고 단정하지 않는다.
+`c1c1da3`에 `K151_TURN_V1 <단계> <HTTP> <요청> <전송> <해석> <녹음 ms>` 보고를 넣어 설치하니 질문 6번이 모두
+`1 0 83 173 77`로 끝났다. 전사 요청의 TLS 연결을 여는 줄에서 실패했고, 서버에는 아무것도 보내지 못했다.
+(단계 1은 전사, 2는 답변, 3은 합성, 4는 재생. 가운데 세 값은 처음 거절한 소스 줄 번호다.)
+
+2026-12-24에 PC에서 받은 `api.openai.com`의 인증서 묶음은 `GTS Root R4`(RSA는 `R1`)를 `GlobalSign Root CA`가
+교차 서명한 인증서로 끝난다. 고정한 ESP-IDF 6.1의 루트 묶음에는 GTS 루트는 있지만 `GlobalSign Root CA`는 없다.
+기본 설정은 묶음의 마지막 인증서를 서명한 루트만 찾으므로 연결을 거절한다.
+
+로봇 이미지에 들어간 루트 묶음과 ESP-IDF의 `esp_crt_bundle.c`, mbedTLS 원본을 PC에서 컴파일해 비교했다.
+
+| 인증서 | 기존 설정 | `CROSS_SIGNED_VERIFY` 켬 |
+| --- | --- | --- |
+| 실제 OpenAI 묶음 (ECDSA) | 거절 | 통과 |
+| 실제 OpenAI 묶음 (RSA) | 거절 | 통과 |
+| 교차 서명 인증서를 뺀 묶음 | 통과 | 시험 안 함 |
+| 자체 서명한 가짜 `api.openai.com` | 시험 안 함 | 거절 |
+
+그래서 `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY`를 켜고, 이 설정이 없는 이미지는 검사에서 막는다.
+인증서와 호스트 이름 검증은 그대로다. 11월 27일 시험이 성공한 것은 당시 서버가 교차 서명 인증서를 보내지
+않았기 때문으로 **추정**하며, 당시 묶음을 저장하지 않아 확인할 수 없다.
+
+함께 바꾼 것은 원인과 무관하다. [OpenAI 전사 문서](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create/)대로
+`gpt-transcribe`에 `language` 대신 `languages`를 보내고, 연결 제한을 1.5초에서 6초로 늘렸다. 같은 날 PC에서 보낸
+전사, 답변, 합성 요청은 모두 성공했고 저장한 응답을 로봇의 해석 코드가 끝까지 읽었다.
 
 기존 잠금 코드 방식에서는 `Could not prepare lock key`로 저장이 실패했다. 60만 회 키 계산이
 60초 제한을 넘긴 것으로 추정한다. 계산을 SHA 하드웨어로 옮기고 시간 초과를 따로 표시하게 했다.

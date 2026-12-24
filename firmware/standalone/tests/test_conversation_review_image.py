@@ -136,6 +136,7 @@ def test_review_requires_psram_serial_separation_and_one_ms_scheduler():
             "CONFIG_ESP_CONSOLE_UART_DEFAULT=y",
             "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
             "CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y",
+            "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y",
         )
     )
     verify_sdkconfig(config)

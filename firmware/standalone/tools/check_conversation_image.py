@@ -51,6 +51,7 @@ def verify_sdkconfig(text: str) -> None:
         "CONFIG_ESP_CONSOLE_UART_DEFAULT": "y",
         "CONFIG_ESP_CONSOLE_SECONDARY_NONE": "y",
         "CONFIG_ESP_COREDUMP_ENABLE_TO_NONE": "y",
+        "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY": "y",
     }
     values = dict(line.split("=", 1) for line in text.splitlines() if line.startswith("CONFIG_"))
     for key, value in expected.items():

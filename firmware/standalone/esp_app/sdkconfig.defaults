@@ -12,6 +12,10 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 
 # HTTPS certificate-chain + hostname validation in dormant fixed-host transport.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+# api.openai.com also sends its root cross-signed by GlobalSign Root CA, which the
+# ESP-IDF 6.1 bundle no longer holds. Without this the trusted GTS root in the
+# bundle is never tried and every connection is refused.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 CONFIG_WS_TRANSPORT=y
 
