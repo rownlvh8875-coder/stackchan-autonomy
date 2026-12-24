@@ -140,6 +140,7 @@ READY = """
  이제 직접 말해 보셔도 됩니다. 3분 동안 상태만 기록합니다 (말한 내용은 기록하지 않습니다).
  다 해 보셨으면 이 창은 닫아도 됩니다. 로봇은 노트북 없이 계속 동작합니다.
 """
+TALK_S = 180
 RESULTS = {
     "answered": "통과: 노트북이 부르고 물은 말에 로봇이 GPT 답을 받아 끝까지 말했습니다.",
     "no_wake": "확인 필요: 로봇은 듣고 있지만 노트북 소리로 부른 말에는 반응하지 않았습니다.",
@@ -218,7 +219,7 @@ def child_watch():
                 check.result = "no_voices"
             if check.result:
                 decide(check.result)
-        return talk_from[0] is not None and now - talk_from[0] > 180
+        return talk_from[0] is not None and now - talk_from[0] > TALK_S
 
     write()
     follow(windows_port(PORT), 600, on_change, give_up=tick)

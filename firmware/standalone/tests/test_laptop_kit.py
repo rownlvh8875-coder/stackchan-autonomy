@@ -174,3 +174,64 @@ def test_speech_lines_need_both_voices(tmp_path):
     assert speech.make_lines(tmp_path, run=run)
     script = __import__("base64").b64decode(commands[0][-1]).decode("utf-16-le")
     assert "{{" not in script and "GetInstalledVoices" in script
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        # The first installed robot: listening, then dark after 0.2 s.
+        ([(0, "1 0"), (0, "4 2"), (0.2, "END")], "stopped"),
+        ([(0, "4 2"), (0.6, "4 17"), (0.1, "4 3"), (0.2, "4 15"), (0.2, "4 8")], "answered"),
+        ([(0, "4 13")], "not_ready"),
+    ],
+)
+def test_watch_judges_the_real_robot(kit, monkeypatch, script, expected):
+    import json
+    import types
+
+    shutil.copy(KIT / "speech_check.py", kit.HERE)
+    import run_report
+
+    speech = importlib.import_module("speech_check")
+    monkeypatch.setattr(speech, "LISTEN_FIRST_S", 0.3)
+    monkeypatch.setattr(speech, "make_lines", lambda _: True)
+    monkeypatch.setattr(kit, "TALK_S", 0.2)
+    played = []
+    sound = types.SimpleNamespace(
+        PlaySound=lambda path, _: played.append(Path(path).name), SND_FILENAME=1, SND_ASYNC=2
+    )
+    monkeypatch.setitem(sys.modules, "winsound", sound)
+    clock, real_sleep, lines = kit.time.monotonic, kit.time.sleep, list(script)
+    limit = 120 if expected == "not_ready" else 0
+
+    class Port:
+        due = None
+
+        def read(self, _):  # Returns often, like the real port's short timeout.
+            real_sleep(0.02)
+            if self.due is None and lines:
+                self.due = clock() + lines[0][0]
+            if self.due is None or clock() < self.due:
+                return b""
+            self.due, (_, line) = None, lines.pop(0)
+            if line == "END":
+                return b"\nK151_END_V1 1 0 88 41 0 0 0 201 0 150000 120000\n"
+            return f"\nK151_RUN_V1 {line}\n".encode()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(run_report, "windows_port", lambda _: Port)
+    if limit:  # Move only the installer's own clock past its start limit.
+        begin = clock()
+        fake = types.SimpleNamespace(monotonic=lambda: begin + (clock() - begin) * 400)
+        monkeypatch.setattr(kit, "time", types.SimpleNamespace(**vars(fake), sleep=kit.time.sleep))
+    kit.REVIEW.mkdir()
+    with pytest.raises(SystemExit) as done:
+        kit.child_watch()
+    result = json.loads((kit.REVIEW / "watch.json").read_text())
+    assert result["result"] == expected
+    assert (done.value.code == 0) == (expected == "answered")
+    assert played == (["wake.wav", "question.wav"] if expected == "answered" else [])
+    if expected == "stopped":
+        assert any(state.startswith("ended 1 0 88 41") for _, state in result["seen"])
