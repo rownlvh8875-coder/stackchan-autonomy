@@ -294,10 +294,16 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
         if (speaker_clock_us<2709 || mode=="conversation_audio_persistent_uvls") bytes[0] |= 0x40;
       }
       // Low supply and boost over-current together, as seen on the robot.
-      if (mode=="conversation_audio_supply_recovers" && power==0x42 && speaker_clock_us<30'000) {
+      if ((mode=="conversation_audio_boost_settles" && power==0x42 && speaker_clock_us<9'000) ||
+          (mode=="conversation_audio_supply_recovers" && power==0x42 && speaker_clock_us<30'000)) {
         assert(amp_registers[0x05][1] & 0x10);
         bytes[0] |= 0x48;
       }
+      if (mode=="conversation_audio_overcurrent_stays" && power==0x42) bytes[0] |= 0x48;
+      // Once the output is enabled, the same over-current stops it at once.
+      if (mode=="conversation_audio_overcurrent_enabled" && power==0x40) bytes[0] |= 0x08;
+      // Any other fault still stops at the first reading.
+      if (mode=="conversation_audio_overtemperature" && power==0x42) bytes[1] |= 0x02;
       if (second_reply && power == 0x42 && tx.enabled) {
         if (mode == "conversation_audio_second_uvls") {
           assert(speaker_unmutes == 1 && (amp_registers[0x05][1] & 0x10));
@@ -1581,7 +1587,8 @@ int main(int argc,char** argv) {
     }
 
     const bool two_turns = mode.starts_with("conversation_audio_second_");
-    const bool recovers = mode == "conversation_audio_supply_recovers";
+    const bool recovers = mode == "conversation_audio_supply_recovers" ||
+                          mode == "conversation_audio_boost_settles";
     const bool should_play = mode == "conversation_audio_transient_uvls" || two_turns || recovers;
     assert(audio.playback_begin() == should_play);
     const auto startup = port.speaker_startup();
@@ -1592,8 +1599,18 @@ int main(int argc,char** argv) {
         assert(startup.stage == Stage::wait_clock &&
                startup.clock_wait_exit == K151ClockWaitExit::protection_active);
         assert(startup.settling_uvls_us >= 0 && startup.clock_ready_after_uvls_us == -1);
-        assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 5);
+        assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 2);
         assert(!port.shutdown()); // The original protection fault remains latched.
+      } else if (mode == "conversation_audio_overcurrent_stays") {
+        assert(startup.stage == Stage::wait_clock && startup.protection_flags == 0x4800);
+        assert(!port.shutdown());
+      } else if (mode == "conversation_audio_overcurrent_enabled") {
+        assert(startup.stage == Stage::wait_switching && startup.protection_flags == 0x0800);
+        assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 1);
+        assert(!port.shutdown());
+      } else if (mode == "conversation_audio_overtemperature") {
+        assert(startup.stage == Stage::wait_clock && startup.protection_flags == 0x0002);
+        assert(!port.shutdown());
       } else {
         assert(startup.stage == Stage::admission);
         assert(port.shutdown());
@@ -1603,7 +1620,9 @@ int main(int argc,char** argv) {
     }
 
     assert(startup.stage == Stage::none && !rx.enabled && tx.enabled);
-    if (recovers) assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 2);
+    if (recovers)
+      assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] ==
+             (mode == "conversation_audio_supply_recovers" ? 2 : 1));
     if (!two_turns && !recovers)
       assert(startup.settling_uvls_us == 570 && startup.clock_ready_after_uvls_us >= 2000);
     assert(sink.play_pcm24k(reply, static_cast<uint64_t>(speaker_clock_us / 1000)).complete);

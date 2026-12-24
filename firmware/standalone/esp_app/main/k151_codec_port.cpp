@@ -763,17 +763,21 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
   speaker_startup_ = out_control_.start_aw88298_low_volume(
       allowed, esp_timer_get_time, [] { vTaskDelay(1); }, read_voltage, read_followup);
 #else
-  // The supply indicator cleared after up to 1.7 ms in the bench trials. With the
-  // radio busy it may take longer. The amplifier stays powered down until then.
-  // Any other protection flag stops the attempt at once. The amplifier then goes
+  // The robot reads low supply and boost over-current here with a full battery,
+  // before AMPPD is released, and the datasheet (Table 2) starts the boost
+  // converter only then. Wait up to 20 ms for both to clear, as long as the Linux
+  // driver of the related AW88395 polls its status. The output is enabled only
+  // after a clear reading, and any flag after that stops it at once.
+  // Any other protection flag stops the attempt at once. The amplifier goes
   // back to verified standby and rests before the next one, so a supply that
   // sagged under its first charge can recover. The output was never enabled.
-  constexpr int kStartAttempts = 5;
+  constexpr int kStartAttempts = 2;
   constexpr int kSupplyRestMs = 60;
   for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
     TurnTrace::set(TurnTrace::Part::amp_tries, static_cast<uint32_t>(attempt));
     speaker_startup_ = out_control_.start_aw88298_low_volume(
-        allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000);
+        allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000,
+        aw88298_protection::undervoltage | aw88298_protection::boost_overcurrent);
     if (speaker_startup_.stage != Stage::wait_clock ||
         speaker_startup_.clock_wait_exit != K151ClockWaitExit::protection_active ||
         attempt == kStartAttempts)
