@@ -40,6 +40,21 @@ constexpr std::array<char, kOwnerCodeLength> mock_code{
     '0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F'};
 bool unlock_busy = false;
 
+bool installed_case() { return scenario.starts_with("installed_"); }
+struct MockInstalled final : DeviceProvisionPort {
+  unsigned loads = 0;
+  ProvisionLoad load(RuntimeSecrets& secrets, DeviceSettings& settings) override {
+    assert(++loads == 1 && view && !head && !usb);
+    if (!installed_case()) return ProvisionLoad::absent;
+    if (scenario == "installed_damaged") return ProvisionLoad::damaged;
+    if (scenario == "installed_stop") stopped = true;
+    constexpr std::array<uint8_t, 4> ssid{'t','e','s','t'};
+    settings = {scenario != "installed_unpaid", true, 6};
+    assert(secrets.provision(ssid, "synthetic-password", "synthetic-unit-test-token", true,
+                             SpeechModel::realtime_mini));
+    return ProvisionLoad::loaded;
+  }
+};
 struct MockUnlock final : OwnerUnlockPort {
   explicit MockUnlock(SavedOwnerCredentials& saved) : saved(saved) {}
   SavedOwnerCredentials& saved;
@@ -116,7 +131,7 @@ bool K151SetupLvgl::attach(K151LcdPanel&, bool verified, bool lock, bool local) 
 }
 bool K151SetupLvgl::present_model_check() { return false; } // Owned by the conversation harness.
 bool K151SetupLvgl::approve_unlocked_voice() {
-  assert(direct_unlock_case() && ready_page && view && !usb);
+  assert((direct_unlock_case() || installed_case()) && ready_page && view && !usb);
   return !stopped;
 }
 bool K151SetupLvgl::begin_head_setup(bool save_after_pairing) {
@@ -148,7 +163,15 @@ K151SetupLvgl::UnlockChoice K151SetupLvgl::poll_unlock() {
   if (scenario == "unlock_stop") stopped = true;
   return UnlockChoice::waiting;
 }
+bool K151SetupLvgl::present_installed_setup() {
+  assert(installed_case() && view && !head && !usb);
+  return ready_page = scenario != "installed_frame_failed";
+}
 bool K151SetupLvgl::present_unlock_failure(UnlockFailure failure) {
+  if (installed_case()) {
+    assert(failure == UnlockFailure::installed_settings && view && !ready_page);
+    return failed_frame = true;
+  }
   assert(continuous_enrollment() && accepted_frame && !usb && lcd && view);
   assert(failure == UnlockFailure::key_preparation);
   failed_frame = true;
@@ -285,6 +308,7 @@ int main(int argc, char* argv[]) {
   MockOwnerCipher cipher;
   SavedOwnerCredentials saved(records, cipher);
   MockUnlock unlock(saved);
+  MockInstalled installed;
   if (unlock_case() && !unlock_enroll()) {
     RuntimeSecrets previous;
     constexpr std::array<uint8_t, 4> ssid{'t', 'e', 's', 't'};
@@ -306,8 +330,41 @@ int main(int argc, char* argv[]) {
   };
   const auto started = session.start(scenario != "wrong_board", scenario != "unverified_lcd",
                                      saved_pairing ? &saved : nullptr,
-                                     unlock_case() ? &unlock : nullptr, observe_startup,
-                                     direct_unlock_case() || continuous_enrollment());
+                                     unlock_case() || installed_case() ? &unlock : nullptr, observe_startup,
+                                     direct_unlock_case() || continuous_enrollment() || installed_case(),
+                                     continuous_enrollment() || installed_case() ? &installed : nullptr);
+  if (installed_case()) {
+    using Step = K151OwnerSession::Step;
+    const bool bad = scenario == "installed_damaged" || scenario == "installed_unpaid";
+    const bool refused = scenario == "installed_frame_failed" || scenario == "installed_stop";
+    assert(installed.loads == 1 && started == !refused && !unlock.reads);
+    assert(session.installed_settings().has_value() == (!bad && !refused));
+    if (refused) {
+      assert(!i2c && !lvgl && !session.handoff());
+      return 0;
+    }
+    if (bad) {
+      assert(failed_frame && session.poll() == Step::unlock_failed && !session.handoff());
+      assert(!session.request_voice_review(true, true, true));
+      ms += 30'000;
+      assert(session.poll() == Step::fault && !i2c && !lcd);
+      return 0;
+    }
+    assert(session.poll() == Step::ready && session.selected_speech_model() == SpeechModel::realtime_mini);
+    assert(!session.request_voice_review(false, true, true) && !session.handoff());
+    const bool first = scenario != "installed_existing_budget";
+    assert(session.request_voice_review(true, true, first) && session.poll() == Step::voice_ready);
+    const auto handoff = session.handoff();
+    assert(handoff && handoff->setup.ready() && handoff->paid_consent && handoff->budget_writes);
+    assert(handoff->allow_first_budget == first && !handoff->save_after_setup);
+    assert(handoff->installed_settings && handoff->installed_settings->turns_per_minute == 6);
+    assert(!touches && !receive_calls && !voice_prompt_at && !records.commits && !records.reads);
+    stopped = true; // The screen STOP still revokes everything at once.
+    assert(session.poll() == Step::stopped && !handoff->paid_consent && !handoff->setup.ready());
+    assert(session.shutdown() && !i2c && !lvgl);
+    return 0;
+  }
+  assert(installed.loads == unsigned(continuous_enrollment()));
   using Startup = K151OwnerSession::StartupStage;
   if (direct_unlock_case()) {
     assert(started && i2c && !head && !usb && unlock.reads == 1);

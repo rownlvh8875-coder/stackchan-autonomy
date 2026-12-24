@@ -35,9 +35,11 @@ class K151VoiceRuntime final {
   bool start(VoiceModelConfig models, std::span<const uint8_t> model_pack);
   // Call before start, after NVS and the budget are ready. The store must
   // outlive this object. Paid trials keep the single-question behavior.
-  bool enable_agent(AtomicKv& notes);
+  bool enable_agent(AtomicKv& notes, bool follow_up = false);
   NativeVoiceStep poll();
   uint32_t budget_wait_seconds() const { return loop_.budget_wait_seconds(); }
+  RobotFace face() const { return api_.face(); }
+  std::optional<K151VoiceStatus> last_status() const { return last_status_; }
   bool finish_trial();
   void stop();
   bool board_release_verified() const {
@@ -80,6 +82,7 @@ class K151VoiceRuntime final {
   NativeVoiceLoop loop_;
   VoiceModelConfig models_;
   std::span<const uint8_t> model_pack_;
+  bool follow_up_open_ = false;
   Phase phase_ = Phase::cold;
 };
 

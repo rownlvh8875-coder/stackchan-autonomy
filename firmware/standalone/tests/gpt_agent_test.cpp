@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Offline agent state, notes storage and turn recovery. No network or device.
+#include "alarm_chime.hpp"
 #include "gpt_agent.hpp"
 #include "standalone_core.hpp"
 
@@ -179,6 +180,65 @@ static void notes() {
   assert(!agent::decode_notes(wire));
 }
 
+static void extras() {
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  assert(!a.conversation_open() && !a.timer_due(~0ULL));
+  auto body = ask(a, "안녕");
+  assert(has(body, R"("timer")") && has(body, R"("surprised")") && !has(body, "부르는 말 없이"));
+  auto r = say("3분 뒤에 알려 드릴게요.");
+  r.face = RobotFace::happy;
+  r.timer = AgentTimerAction::set;
+  r.timer_seconds = 180;
+  assert(a.accept(r, 10'000) && a.face() == RobotFace::happy && a.conversation_open());
+  a.question_opened(true);
+  body = ask(a, "얼마나 남았어?", 70'000);
+  assert(has(body, "진행 중인 타이머: 120초 남음") && has(body, "부르는 말 없이"));
+  // Speech that was not for the robot gets no answer and closes the window.
+  auto ignored = say("");
+  ignored.end_conversation = true;
+  assert(!a.accept(ignored, 70'000) && !a.conversation_open());
+  assert(!a.timer_due(189'999) && a.timer_due(190'000) && !a.timer_due(190'001));
+
+  a.question_opened(false);
+  assert(!has(ask(a, "타이머 취소", 200'000), "부르는 말 없이"));
+  r.timer = AgentTimerAction::cancel;
+  assert(a.accept(r, 200'000) == "지금 맞춰진 타이머가 없어요.");
+  r.timer = AgentTimerAction::set;
+  for (const uint32_t bad : {0U, 4U, 43'201U}) {
+    r.timer_seconds = bad;
+    (void)ask(a, "타이머", 200'000);
+    assert(a.accept(r, 200'000) == "타이머는 5초에서 12시간 사이로 맞출 수 있어요.");
+    assert(!a.timer_due(~0ULL));
+  }
+  r.timer_seconds = 60;
+  (void)ask(a, "1분", 200'000);
+  assert(a.accept(r, 200'000));
+  r.timer_seconds = 5;
+  (void)ask(a, "아니 5초", 201'000);
+  assert(a.accept(r, 201'000) && a.timer_due(206'000) && !a.timer_due(270'000)); // Replaced.
+  (void)ask(a, "5초", 300'000);
+  assert(a.accept(r, 300'000) && a.conversation_open());
+  a.drop_unheard_turn();
+  assert(!a.conversation_open());
+  a.end_session();
+  assert(!a.timer_due(~0ULL));
+
+  const auto chime = alarm_chime();
+  assert(chime.size() == 57'600 && chime.front() == 0 && chime.back() == 0);
+  assert(std::ranges::all_of(chime, [](int v) { return v <= kAlarmPeak && v >= -kAlarmPeak; }));
+  assert(std::ranges::any_of(chime, [](int v) { return v > kAlarmPeak / 2; }));
+
+  // The owner's rate choice changes only the one-minute window.
+  auto ledger = BudgetLedger::fresh();
+  const auto save = [](auto) { return true; };
+  for (int i = 0; i < 6; ++i) assert(ledger.reserve(kNow + i, true, save, 6));
+  assert(!ledger.reserve(kNow + 6, true, save, 6) && ledger.wait_seconds(kNow + 6, 6) == 54U);
+  for (int i = 6; i < 30; ++i) assert(ledger.reserve(kNow + 10 * i, true, save, 6));
+  assert(!ledger.reserve(kNow + 1000, true, save, 6)); // Hourly limit
+}
+
 static void recovery() {
   const auto thinking = [] {
     Session s;
@@ -217,6 +277,7 @@ int main() {
   speech_cleanup();
   context();
   notes();
+  extras();
   recovery();
   std::cout << "GPT agent offline PASS\n";
 }

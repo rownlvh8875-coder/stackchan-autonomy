@@ -25,6 +25,8 @@ class QuestionCapture final {
   static constexpr size_t kEndFrames = 25; // 500ms below the energy threshold
   static constexpr size_t kInitialQuietFrames = kEndFrames;
   static constexpr uint32_t kDefaultMinRms = 300;
+  // Below the session's 8 s recording deadline, with room for scheduling.
+  static constexpr size_t kLongQuestionSamples = 370 * kFrame;
   enum class Start { immediate, after_quiet };
   using Buffer = std::unique_ptr<int16_t[], void (*)(int16_t*)>;
   // Return exactly kMaxSamples with their matching deleter, or an empty buffer.
@@ -49,6 +51,11 @@ class QuestionCapture final {
     return static_cast<bool>(samples_);
   }
 
+  // Off by default. The conversation loop answers what it heard so far instead
+  // of treating a long question as a fault. The session deadline bounds the
+  // wait before speech, so those frames do not count against the question.
+  void answer_long_questions(bool enabled) { answer_long_ = enabled; }
+
   CaptureResult push(std::span<const int16_t> pcm, bool stop,
                      bool speaker_active) {
     // A late STOP/playback signal must invalidate even a completed capture.
@@ -57,7 +64,7 @@ class QuestionCapture final {
     if (state_ == CaptureResult::ready || state_ == CaptureResult::rejected)
       return state_;
     if (pcm.size() != kFrame || min_rms_ == 0) return reject();
-    if (++frames_seen_ > kMaxFrames) return reject();
+    if ((started_ || !answer_long_) && ++frames_seen_ > kMaxFrames) return reject();
     uint64_t sum_sq = 0;
     for (const int16_t value : pcm) {
       const int64_t sample = value;
@@ -95,6 +102,7 @@ class QuestionCapture final {
       if (used_ == 0) return reject();
       state_ = CaptureResult::ready;
     }
+    if (answer_long_ && used_ >= kLongQuestionSamples) state_ = CaptureResult::ready;
     return state_;
   }
 
@@ -135,6 +143,7 @@ class QuestionCapture final {
   size_t consecutive_voice_ = 0;
   size_t consecutive_silence_ = 0;
   bool started_ = false;
+  bool answer_long_ = false;
   CaptureResult state_;
 };
 

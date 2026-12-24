@@ -28,6 +28,7 @@ K151VoiceBootstrap::K151VoiceBootstrap(
                          reboot_trial) {
   reviewed_first_budget_ = handoff.allow_first_budget;
   save_after_setup_ = handoff.save_after_setup;
+  installed_settings_ = handoff.installed_settings;
   first_trial_budget_ = std::move(first_trial_budget);
 }
 
@@ -44,7 +45,8 @@ K151VoiceBootstrap::K151VoiceBootstrap(K151LocalOwnerSetup& setup, K151LcdPanel&
       voice_(ledger_, network_, setup.owner_, paid_consent, budget_writes, setup.stop_,
              evidence_, board_bus_,
              [this](K151VoiceStatus status) {
-               return !view_ || view_->present_voice_status(status, voice_.budget_wait_seconds());
+               return !view_ || view_->present_voice_status(status, voice_.budget_wait_seconds(),
+                                                             voice_.face());
              }) {}
 
 K151VoiceBootstrap::~K151VoiceBootstrap() {
@@ -143,7 +145,10 @@ bool K151VoiceBootstrap::start(VoiceModelConfig models, std::span<const uint8_t>
     stop_after_failure();
     return false;
   }
-  const bool agent_ready = one_paid_turn_ || reboot_trial_ || voice_.enable_agent(storage_);
+  const auto options = installed_settings_.value_or(DeviceSettings{});
+  const bool agent_ready = one_paid_turn_ || reboot_trial_ ||
+      (ledger_.set_turns_per_minute(options.turns_per_minute) &&
+       voice_.enable_agent(storage_, options.follow_up));
   if (agent_ready && authorized() && voice_.start(std::move(models), pack)) return true;
   // Voice has not adopted the Wi-Fi port. Keep a status frame only after cleanup.
   if (network_.shutdown()) stop_after_failure();

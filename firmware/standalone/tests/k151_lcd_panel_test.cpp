@@ -40,6 +40,9 @@ esp_lcd_panel_io_t lcd_io;
 lv_display_t display{};
 lv_obj_t screen, root;
 std::array<lv_obj_t, 3> labels;
+std::array<lv_obj_t, 3> face_parts;
+unsigned face_live = 0;
+std::array<std::array<int32_t, 4>, 3> face_boxes{}; // Width, height, x, y.
 std::array<lv_obj_t, 37> unlock_labels;
 std::array<std::string_view, unlock_labels.size()> unlock_captions;
 unsigned unlock_label_count = 0;
@@ -496,6 +499,10 @@ extern "C" void lv_display_delete(lv_display_t* disp) {
   lv_open = false;
 }
 extern "C" lv_obj_t* lv_obj_create(lv_obj_t* parent) {
+  if (parent == &root) {
+    assert(scenario == "review_voice_status" && face_live < face_parts.size());
+    return &face_parts[face_live++];
+  }
   assert(parent == &screen && lv_open && !label_count);
   return &root;
 }
@@ -515,12 +522,32 @@ extern "C" void lv_obj_delete(lv_obj_t* object) {
     --unlock_label_count;
     return;
   }
+  if (object >= face_parts.data() && object < face_parts.data() + face_parts.size()) {
+    assert(face_live);
+    --face_live;
+    return;
+  }
   assert(object == &root && lv_open);
   label_count = 0;
 }
-extern "C" void lv_obj_set_size(lv_obj_t* obj, int32_t, int32_t) { assert(obj == &root); }
+extern "C" void lv_obj_set_size(lv_obj_t* obj, int32_t width, int32_t height) {
+  if (obj == &root) return;
+  const auto index = obj - face_parts.data();
+  assert(index >= 0 && index < 3 && width > 0 && height > 0);
+  face_boxes[index][0] = width;
+  face_boxes[index][1] = height;
+}
+extern "C" lv_color_t lv_color_hex(uint32_t value) { return {value}; }
+extern "C" void lv_obj_set_style_bg_color(lv_obj_t*, lv_color_t, unsigned) {}
+extern "C" void lv_obj_set_style_border_width(lv_obj_t*, int32_t, unsigned) {}
+extern "C" void lv_obj_set_style_radius(lv_obj_t*, int32_t, unsigned) {}
 extern "C" void lv_obj_center(lv_obj_t* obj) { assert(obj == &root); }
-extern "C" void lv_obj_align(lv_obj_t*, lv_align_t, int32_t, int32_t) {}
+extern "C" void lv_obj_align(lv_obj_t* obj, lv_align_t, int32_t x, int32_t y) {
+  if (obj < face_parts.data() || obj >= face_parts.data() + face_parts.size()) return;
+  auto& box = face_boxes[obj - face_parts.data()];
+  box[2] = x;
+  box[3] = y;
+}
 extern "C" void lv_obj_set_style_text_font(lv_obj_t* obj, const lv_font_t* font, unsigned) {
   assert(obj == &labels[1] && font);
 }
@@ -757,6 +784,27 @@ int main(int argc, char** argv) {
             assert(captions[1] == "No question captured");
             assert(setup.present_voice_status(Status::awaiting_quiet));
             assert(captions[1] == "Wait for quiet");
+            const auto before_face = acknowledged_stripes;
+            std::vector<std::array<std::array<int32_t, 4>, 3>> drawn;
+            for (const auto face : {RobotFace::neutral, RobotFace::happy, RobotFace::sad,
+                                    RobotFace::surprised, RobotFace::thinking}) {
+              const auto stripe_count = acknowledged_stripes;
+              assert(setup.present_voice_status(Status::playing, 0, face) && face_live == 3);
+              assert(acknowledged_stripes == stripe_count + 24 && captions[1].empty());
+              assert(captions[2] == "Tap the screen to stop");
+              for (const auto& [w, h, x, y] : face_boxes) // Inside the 300 x 180 root, above the caption.
+                assert(std::abs(x) + w / 2 < 145 && y - h / 2 > -80 && y + h / 2 < 45);
+              assert(std::ranges::find(drawn, face_boxes) == drawn.end());
+              drawn.push_back(face_boxes);
+              // Leaving the face restores the whole text screen once.
+              assert(setup.present_voice_status(Status::returning) && !face_live);
+              assert(acknowledged_stripes == stripe_count + 48 && captions[0] == "STACKCHAN VOICE");
+              assert(captions[1] == "Returning to standby");
+            }
+            assert(acknowledged_stripes == before_face + 5 * 48);
+            assert(setup.present_voice_status(Status::follow_up) && captions[1] == "Listening. Go on");
+            assert(setup.present_voice_status(Status::alarm) && captions[1] == "Timer done");
+            assert(transmitted_rows == 150);
             assert(setup.present_voice_status(Status::budget_wait, 60));
             assert(captions[1] == "Turn limit. Wait 60s");
             const auto frames = acknowledged_stripes;

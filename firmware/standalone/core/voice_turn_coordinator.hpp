@@ -101,7 +101,11 @@ class VoiceTurnCoordinator final {
   VoiceTurnStep cancel() { return abort(); }
   // Off by default. The continuous owner loop may drop one unanswered question
   // and wait for a new wake word. Nothing is resent and no budget is refunded.
-  void recover_cloud_failures(bool enabled) { recover_cloud_ = enabled; }
+  // A question at the length limit is answered as heard so far.
+  void recover_cloud_failures(bool enabled) {
+    recover_cloud_ = enabled;
+    capture_.answer_long_questions(enabled);
+  }
   bool faulted() const { return faulted_; }
   bool active() const { return active_; }
   bool has_question_audio() const { return !capture_.audio().empty(); }

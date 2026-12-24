@@ -39,7 +39,12 @@ class K151OwnerSession final {
   // and outlive the session. With no provider, use the existing RAM-only path.
   bool start(bool exact_board_verified, bool physical_lcd_verified,
              SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr,
-             SetupStartupObserver observe_startup = {}, bool continuous_setup = false);
+             SetupStartupObserver observe_startup = {}, bool continuous_setup = false,
+             DeviceProvisionPort* provision = nullptr);
+  // Valid only when this boot used settings installed over USB.
+  std::optional<DeviceSettings> installed_settings() const {
+    return provisioned_ ? std::optional(settings_) : std::nullopt;
+  }
   StartupStage startup_stage() const { return startup_stage_; }
   HeadInitEvidence head_init_evidence(bool released) const;
   std::optional<scpswire::SetupFailure> early_setup_failure() const { return early_setup_failure_; }
@@ -92,6 +97,8 @@ class K151OwnerSession final {
   bool continuous_setup_ = false;
   bool direct_unlock_ = false;
   bool unlock_enrolling_ = false;
+  bool provisioned_ = false;
+  DeviceSettings settings_{};
   bool allow_first_budget_ = false;
   bool one_paid_turn_ = false;
   bool bus_release_unverified_ = false;

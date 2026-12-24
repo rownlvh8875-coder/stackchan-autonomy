@@ -245,13 +245,24 @@ bool K151VoiceDecoder::agent_reply(std::span<const uint8_t> raw, AgentReply& rep
  const cJSON* end = get(turn.get(), "end_conversation");
  const cJSON* note = get(memory, "text");
  const cJSON* number = get(memory, "number");
+ const cJSON* timer = get(turn.get(), "timer");
+ const cJSON* seconds = get(timer, "seconds");
+ const auto timer_action = string_value(get(timer, "action"));
+ const auto face = robot_face(string_value(get(turn.get(), "face")));
  const auto action = string_value(get(memory, "action"));
  if (!turn || !cJSON_IsString(get(turn.get(), "speech")) || !cJSON_IsBool(end) ||
-     !cJSON_IsString(note) || !cJSON_IsNumber(number)) return false;
+     !cJSON_IsString(note) || !cJSON_IsNumber(number) || !cJSON_IsNumber(seconds) || !face)
+  return false;
  if (action == "remember") reply.action = AgentMemoryAction::remember;
  else if (action == "forget") reply.action = AgentMemoryAction::forget;
  else if (action == "forget_all") reply.action = AgentMemoryAction::forget_all;
  else if (action != "none") return false;
+ if (timer_action == "set") reply.timer = AgentTimerAction::set;
+ else if (timer_action == "cancel") reply.timer = AgentTimerAction::cancel;
+ else if (timer_action != "none") return false;
+ if (seconds->valuedouble >= 1 && seconds->valuedouble <= double(agent::kMaxTimerSeconds))
+  reply.timer_seconds = static_cast<uint32_t>(seconds->valuedouble);
+ reply.face = *face;
  reply.speech = std::string(string_value(get(turn.get(), "speech")));
  reply.note = std::string(string_value(note));
  if (number->valuedouble >= 1 && number->valuedouble <= double(agent::kMaxNotes) &&

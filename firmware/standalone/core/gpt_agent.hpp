@@ -6,6 +6,7 @@
 #include "audio_wipe.hpp"
 #include "openai_http_wire.hpp"
 #include "persistent_store.hpp"
+#include "robot_face.hpp"
 
 #include <array>
 #include <cstdint>
@@ -20,6 +21,7 @@
 namespace stackchan::standalone {
 
 enum class AgentMemoryAction : uint8_t { none, remember, forget, forget_all };
+enum class AgentTimerAction : uint8_t { none, set, cancel };
 
 // Decoded from the model's strict JSON output. Every field is untrusted input.
 struct AgentReply {
@@ -27,6 +29,9 @@ struct AgentReply {
   AgentMemoryAction action = AgentMemoryAction::none;
   std::string note;
   unsigned note_number = 0; // One-based position in the notes sent to the model.
+  RobotFace face = RobotFace::neutral;
+  AgentTimerAction timer = AgentTimerAction::none;
+  uint32_t timer_seconds = 0;
   bool end_conversation = false;
 };
 
@@ -43,6 +48,7 @@ inline constexpr size_t kMaxNotesBytes = 900;
 inline constexpr size_t kMaxBodyBytes = httpwire::kMaxPreparedJsonBytes;
 inline constexpr unsigned kMaxOutputTokens = 1200;
 inline constexpr unsigned kMaxToolCalls = 2;
+inline constexpr uint32_t kMinTimerSeconds = 5, kMaxTimerSeconds = 12U * 3600U;
 inline constexpr std::string_view kNotesKey = "agent_notes";
 
 struct Point { uint32_t value = 0; size_t length = 0; };
@@ -225,13 +231,17 @@ class GptAgent final {
         R"("search_context_size":"low","user_location":{"type":"approximate","country":"KR",)"
         R"("timezone":"Asia/Seoul"}}],"text":{"format":{"type":"json_schema",)"
         R"("name":"stackchan_turn","strict":true,"schema":{"type":"object",)"
-        R"("additionalProperties":false,"required":["speech","memory","end_conversation"],)"
-        R"("properties":{"speech":{"type":"string"},"memory":{"type":"object",)"
+        R"("additionalProperties":false,"required":["speech","face","memory","timer","end_conversation"],)"
+        R"("properties":{"speech":{"type":"string"},"face":{"type":"string",)"
+        R"("enum":["neutral","happy","sad","surprised","thinking"]},"memory":{"type":"object",)"
         R"("additionalProperties":false,"required":["action","text","number"],"properties":{)"
         R"("action":{"type":"string","enum":["none","remember","forget","forget_all"]},)"
         R"("text":{"type":"string"},"number":{"type":"integer"}}},)"
+        R"("timer":{"type":"object","additionalProperties":false,"required":["action","seconds"],)"
+        R"("properties":{"action":{"type":"string","enum":["none","set","cancel"]},)"
+        R"("seconds":{"type":"integer"}}},)"
         R"("end_conversation":{"type":"boolean"}}}}},"instructions":)" +
-        json_quote(instructions(unix_seconds)) + ",\"input\":[";
+        json_quote(instructions(now_ms, unix_seconds)) + ",\"input\":[";
     for (const auto& turn : history_) {
       body += message("user", turn.first) + ",";
       body += message("assistant", turn.second) + ",";
@@ -245,10 +255,15 @@ class GptAgent final {
   // Apply the requested local action first, so the robot never claims to have
   // stored something that did not reach verified storage.
   std::optional<std::string> accept(const AgentReply& reply, uint64_t now_ms) {
+    open_ = false;
+    face_ = reply.face;
     if (question_.empty()) return std::nullopt;
     std::string speech = agent::speakable(reply.speech, agent::kMaxSpokenChars);
     if (reply.action != AgentMemoryAction::none) {
       const auto refused = apply(reply);
+      if (!refused.empty()) speech = std::string(refused);
+    } else if (!speech.empty() && reply.timer != AgentTimerAction::none) {
+      const auto refused = apply_timer(reply, now_ms);
       if (!refused.empty()) speech = std::string(refused);
     }
     if (speech.empty()) {
@@ -265,11 +280,26 @@ class GptAgent final {
     }
     agent::wipe(question_);
     last_ms_ = now_ms;
+    open_ = !reply.end_conversation;
     return speech;
   }
 
+  RobotFace face() const { return face_; }
+  // The last answer was ready and the owner did not end the conversation.
+  bool conversation_open() const { return open_; }
+  // True when the microphone reopened by itself after an answer.
+  void question_opened(bool follow_up) { follow_up_ = follow_up; }
+  // One timer in RAM. Reports a due timer once.
+  bool timer_due(uint64_t now_ms) {
+    if (!timer_at_ms_ || now_ms < *timer_at_ms_) return false;
+    timer_at_ms_.reset();
+    return true;
+  }
+
+
   // The owner never heard this answer, so later turns must not refer to it.
   void drop_unheard_turn() {
+    open_ = false;
     if (history_.empty()) return;
     agent::wipe(history_.back().first);
     agent::wipe(history_.back().second);
@@ -278,6 +308,8 @@ class GptAgent final {
 
   void end_session() {
     forget_history();
+    timer_at_ms_.reset();
+    open_ = follow_up_ = false;
     agent::wipe(question_);
     for (auto& note : notes_) agent::wipe(note);
     notes_.clear();
@@ -290,7 +322,7 @@ class GptAgent final {
     return "{\"role\":\"" + std::string(role) + "\",\"content\":" + httpwire::json_quote(text) + "}";
   }
 
-  std::string instructions(uint64_t unix_seconds) const {
+  std::string instructions(uint64_t now_ms, uint64_t unix_seconds) const {
     std::string text =
         "너는 책상 위의 작은 AI 로봇 스택챈이다. 한국어 존댓말로 친근하고 정확하게 돕는다.\n"
         "speech는 스피커로 읽힌다. 두 문장, 90자 이내로 핵심부터 말하고 목록, 기호, 링크, 이모지를 "
@@ -302,9 +334,18 @@ class GptAgent final {
         "사용자가 기억해 달라고 직접 말할 때만 memory.action을 remember로 하고 text에 60자 이내 한 문장을 "
         "넣는다. 메모 하나를 지워 달라면 forget과 메모 번호 number, 모두 지워 달라면 forget_all을 쓴다. "
         "그 밖에는 none, 빈 text, number 0이다. 비밀번호, 카드번호, 주민등록번호는 저장하지 않는다.\n"
+        "타이머를 부탁받으면 timer.action을 set, seconds를 5에서 43200 사이 초로 하고, 취소는 cancel로 한다. "
+        "그 밖에는 none, 0이다. 타이머는 하나뿐이고 새로 맞추면 바뀐다.\n"
+        "face는 답의 분위기에 맞는 표정이다.\n"
         "사용자가 대화를 끝내거나 새로 시작하자고 하면 end_conversation을 true로 한다.\n"
-        "움직이기, 사진, 알람, 전화, 기기 제어는 아직 할 수 없다. 했다고 말하지 않는다.\n"
+        "움직이기, 사진, 전화, 기기 제어는 아직 할 수 없다. 했다고 말하지 않는다.\n"
         "한국 현재 시각: " + agent::korea_time(unix_seconds) + "\n";
+    if (follow_up_)
+      text += "이번 말은 부르는 말 없이 바로 이어 들은 것이다. 너에게 한 말이 아닌 게 분명하면 "
+              "speech를 빈 문자열로, end_conversation을 true로 한다.\n";
+    if (timer_at_ms_)
+      text += "진행 중인 타이머: " +
+              std::to_string((*timer_at_ms_ - std::min(now_ms, *timer_at_ms_)) / 1000U) + "초 남음\n";
     if (!notes_ok_) return text + "저장된 메모: 읽을 수 없음";
     if (notes_.empty()) return text + "저장된 메모: 없음";
     text += "저장된 메모:";
@@ -335,6 +376,18 @@ class GptAgent final {
     if (next.size() > agent::kMaxNotes || agent::encode_notes(next).size() > agent::kMaxNotesBytes)
       return "메모가 가득 찼어요. 먼저 하나를 지워 주세요.";
     return save(next) ? "" : "메모를 저장하지 못했어요.";
+  }
+
+  std::string_view apply_timer(const AgentReply& reply, uint64_t now_ms) {
+    if (reply.timer == AgentTimerAction::cancel) {
+      const bool running = timer_at_ms_.has_value();
+      timer_at_ms_.reset();
+      return running ? "" : "지금 맞춰진 타이머가 없어요.";
+    }
+    if (reply.timer_seconds < agent::kMinTimerSeconds || reply.timer_seconds > agent::kMaxTimerSeconds)
+      return "타이머는 5초에서 12시간 사이로 맞출 수 있어요.";
+    timer_at_ms_ = now_ms + reply.timer_seconds * 1000ULL;
+    return "";
   }
 
   bool save(const std::vector<std::string>& next) {
@@ -368,6 +421,10 @@ class GptAgent final {
   std::deque<std::pair<std::string, std::string>> history_;
   std::string question_;
   uint64_t last_ms_ = 0;
+  std::optional<uint64_t> timer_at_ms_;
+  RobotFace face_ = RobotFace::neutral;
+  bool open_ = false;
+  bool follow_up_ = false;
 };
 
 } // namespace stackchan::standalone

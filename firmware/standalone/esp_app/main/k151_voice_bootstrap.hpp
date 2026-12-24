@@ -43,6 +43,7 @@ class K151VoiceBootstrap final {
              bool allow_first_budget);
   bool start(VoiceModelConfig models, std::span<const uint8_t> model_pack);
   NativeVoiceStep poll();
+  std::optional<K151VoiceStatus> voice_status() const { return voice_.last_status(); }
   void stop();
   bool board_release_verified() const {
     return !display_stop_owned_ && voice_.board_release_verified();
@@ -83,6 +84,7 @@ class K151VoiceBootstrap final {
   bool display_stop_owned_ = false;
   bool show_failed_trial_ = false;
   bool show_failed_setup_ = false;
+  std::optional<DeviceSettings> installed_settings_;
   std::optional<bool> reviewed_first_budget_;
   SavedOwnerCredentials* save_after_setup_ = nullptr;
 };

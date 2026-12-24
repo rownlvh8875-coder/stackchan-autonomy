@@ -67,6 +67,8 @@ class K151VoiceApiAdapter final {
   // Continuous owner loop only. Notes use the caller's guarded NVS port.
   void enable_agent(AtomicKv& notes) { agent_.attach(notes); }
   void end_agent_session() { agent_.end_session(); }
+  GptAgent& agent() { return agent_; }
+  RobotFace face() const { return agent_.face(); }
  private:
   GptAgent agent_;
   K151HttpChannel http_;

@@ -6,6 +6,7 @@ struct lv_obj_t;
 struct lv_display_t;
 struct lv_event_t;
 struct lv_font_t {};
+struct lv_color_t { uint32_t value; };
 inline constexpr unsigned LV_PART_MAIN = 0;
 struct lv_area_t { int32_t x1, y1, x2, y2; };
 enum lv_color_format_t { LV_COLOR_FORMAT_RGB565 };
@@ -42,5 +43,9 @@ void lv_obj_center(lv_obj_t*);
 void lv_obj_align(lv_obj_t*, lv_align_t, int32_t, int32_t);
 void lv_label_set_text(lv_obj_t*, const char*);
 void lv_label_set_text_static(lv_obj_t*, const char*);
+lv_color_t lv_color_hex(uint32_t);
+void lv_obj_set_style_bg_color(lv_obj_t*, lv_color_t, unsigned);
+void lv_obj_set_style_border_width(lv_obj_t*, int32_t, unsigned);
+void lv_obj_set_style_radius(lv_obj_t*, int32_t, unsigned);
 void lv_obj_set_style_text_font(lv_obj_t*, const lv_font_t*, unsigned);
 }

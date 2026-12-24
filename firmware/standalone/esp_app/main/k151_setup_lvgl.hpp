@@ -5,6 +5,7 @@
 #include "setup_screen_model.hpp"
 #include "k151_voice_status.hpp"
 #include "owner_unlock.hpp"
+#include "robot_face.hpp"
 #include <atomic>
 #include <optional>
 #include <string_view>
@@ -37,7 +38,8 @@ class K151SetupLvgl final {
   bool detach(bool lvgl_lock_held);
   bool attached() const;
   // Pinned LVGL owner only, following voice approval and STOP input handoff.
-  bool present_voice_status(K151VoiceStatus status, uint32_t wait_seconds = 0);
+  bool present_voice_status(K151VoiceStatus status, uint32_t wait_seconds = 0,
+                            RobotFace face = RobotFace::neutral);
   bool present_voice_failure();
   bool present_owner_storage_status(K151OwnerStorageStatus status);
 
@@ -49,10 +51,14 @@ class K151SetupLvgl final {
   bool begin_head_setup(bool save_after_pairing);
   bool present_head_setup_phase(TouchConsentPhase phase);
   bool present_saved_setup();
+  bool present_installed_setup();
+  bool present_face(RobotFace face, const char* caption);
+  void hide_face();
   bool present_model_check();
   enum class UnlockScreen : uint8_t { enter, enroll, deriving, enroll_deriving };
   enum class UnlockFailure : uint8_t {
-    input_timeout, key_preparation, canceled, voice_approval_timeout
+    input_timeout, key_preparation, canceled, voice_approval_timeout, key_timeout,
+    installed_settings
   };
   enum class UnlockChoice : uint8_t { waiting, confirm, cancel, fault };
   bool present_unlock(UnlockScreen screen, const OwnerCode* generated = nullptr);
@@ -78,6 +84,8 @@ class K151SetupLvgl final {
   lv_obj_t* title_ = nullptr;
   lv_obj_t* first_ = nullptr;
   lv_obj_t* second_ = nullptr;
+  std::array<lv_obj_t*, 3> face_{}; // Left eye, right eye, mouth.
+  bool face_visible_ = false;
   uint64_t last_review_ms_ = 0;
   uint64_t hold_since_ms_ = 0;
   ReviewPhase review_ = ReviewPhase::idle;

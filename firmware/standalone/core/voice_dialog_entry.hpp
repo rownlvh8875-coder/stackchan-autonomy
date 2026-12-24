@@ -28,9 +28,11 @@ class VoiceDialogEntry {
     ledger_.cancel_permit();
     return session_.wake(now_ms);
   }
-  std::optional<uint64_t> confirmed_builtin_wake(uint64_t now_ms,bool model_ready) {
+  // question_window_ms is longer only when an answered turn stays open.
+  std::optional<uint64_t> confirmed_builtin_wake(uint64_t now_ms,bool model_ready,
+                                                 uint64_t question_window_ms=5000) {
     if (!wake_allowed() || !model_ready) return std::nullopt;
-    auto epoch=session_.wake(now_ms);
+    auto epoch=session_.wake(now_ms,question_window_ms);
     if (!epoch || !ledger_.admit_builtin_wake(*epoch,consent_.load(),model_ready)) {
       ledger_.cancel_permit();session_.stop();return std::nullopt;
     }

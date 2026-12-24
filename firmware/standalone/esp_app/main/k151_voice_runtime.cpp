@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "k151_voice_runtime.hpp"
 
+#include "alarm_chime.hpp"
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
@@ -84,11 +85,22 @@ bool K151VoiceRuntime::publish_status(K151VoiceStatus status) const {
   return true;
 }
 
-bool K151VoiceRuntime::enable_agent(AtomicKv& notes) {
+bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
   if (phase_ != Phase::cold || !authorized()) return false;
   api_.enable_agent(notes);
   turn_.recover_cloud_failures(true);
-  return true;
+  NativeVoiceLoop::Extras extras;
+  if (follow_up) extras.follow_up_wanted = [this] { return api_.agent().conversation_open(); };
+  extras.question_opened = [this](bool opened) {
+    follow_up_open_ = opened;
+    api_.agent().question_opened(opened);
+  };
+  extras.alarm_due = [this](uint64_t now) { return api_.agent().timer_due(now); };
+  extras.play_alarm = [this](uint64_t now) {
+    return publish_status(K151VoiceStatus::alarm) &&
+           speaker_.play_pcm24k(alarm_chime(), now).complete;
+  };
+  return loop_.configure(std::move(extras));
 }
 
 bool K151VoiceRuntime::start(VoiceModelConfig models, std::span<const uint8_t> model_pack) {
@@ -148,11 +160,13 @@ NativeVoiceStep K151VoiceRuntime::poll() {
         case NativeVoiceStep::listening: shown = publish_status(K151VoiceStatus::listening); break;
         case NativeVoiceStep::budget_wait: shown = publish_status(K151VoiceStatus::budget_wait); break;
         case NativeVoiceStep::questioning:
-          shown = publish_status(turn_.awaiting_quiet() ? K151VoiceStatus::awaiting_quiet :
-              session_.state() == State::record ? K151VoiceStatus::recording : K151VoiceStatus::question);
+          shown = publish_status(session_.state() == State::record ? K151VoiceStatus::recording :
+              follow_up_open_ ? K151VoiceStatus::follow_up :
+              turn_.awaiting_quiet() ? K151VoiceStatus::awaiting_quiet : K151VoiceStatus::question);
           break;
         case NativeVoiceStep::turn_failed: shown = publish_status(K151VoiceStatus::turn_failed); break;
         case NativeVoiceStep::answered: shown = publish_status(K151VoiceStatus::returning); break;
+        case NativeVoiceStep::alarm: shown = true; break;
         case NativeVoiceStep::cooldown:
           shown = publish_status(
               last_status_ == K151VoiceStatus::turn_failed ? K151VoiceStatus::turn_failed :

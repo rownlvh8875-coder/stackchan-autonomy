@@ -42,10 +42,11 @@ bool K151OwnerSession::on_owner_task() const {
 
 bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verified,
                              SavedOwnerCredentials* saved, OwnerUnlockPort* unlock,
-                             SetupStartupObserver observe_startup, bool continuous_setup) {
+                             SetupStartupObserver observe_startup, bool continuous_setup,
+                             DeviceProvisionPort* provision) {
   if (task_) return false;
   startup_stage_ = StartupStage::preconditions;
-  if ((saved && unlock) || (continuous_setup && !unlock) || stop_.load() || !exact_board_verified || !physical_lcd_verified ||
+  if ((saved && unlock) || (continuous_setup && !unlock) || (provision && !continuous_setup) || stop_.load() || !exact_board_verified || !physical_lcd_verified ||
       !kSeparateUartConsole || !K151InstallHold::device_activation_allowed() ||
       lv_is_initialized()) return false;
   startup_stage_ = StartupStage::owner_task;
@@ -71,6 +72,36 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
   if (!panel_.start(bus_, true)) return abort();
   startup_stage_ = StartupStage::view;
   if (!view_.attach(panel_, physical_lcd_verified, true, true)) return abort();
+  if (provision) {
+    // The owner installed these settings and the paid-voice choice over USB.
+    // No head sensor, pairing, lock code or review touch is used on this path.
+    const auto now_us = esp_timer_get_time();
+    if (now_us < 0) return abort(Failure::clock_invalid);
+    const auto now = static_cast<uint64_t>(now_us / 1000);
+    owner_.store(true);
+    setup_input_.store(true);
+    const auto loaded = setup_.restore_provisioned(*provision, settings_, now);
+    if (stop_.load()) return abort();
+    if (loaded != ProvisionLoad::absent) {
+      last_sample_ms_ = unlock_started_ms_ = now;
+      startup_stage_ = StartupStage::ready;
+      if (loaded == ProvisionLoad::loaded && settings_.paid_voice) {
+        if (!view_.present_installed_setup()) return abort();
+        provisioned_ = restored_setup_ = direct_unlock_ = true;
+        step_ = Step::ready;
+        return true;
+      }
+      owner_.store(false);
+      setup_input_.store(false);
+      setup_.stop();
+      if (!view_.present_unlock_failure(K151SetupLvgl::UnlockFailure::installed_settings))
+        return abort();
+      step_ = Step::unlock_failed;
+      return true;
+    }
+    owner_.store(false);
+    setup_input_.store(false);
+  }
   if (continuous_setup_) {
     const auto present = unlock->inspect();
     if (present == ReadCode::failure || stop_.load()) return abort(Failure::owner_storage);
@@ -142,12 +173,13 @@ bool K151OwnerSession::request_voice_review(bool paid_scope_approved, bool budge
     return false;
   }
   const auto now = static_cast<uint64_t>(now_us / 1000);
-  const bool first_budget_allowed = allow_first_budget && !restored_setup_;
+  const bool first_budget_allowed = allow_first_budget && (provisioned_ || !restored_setup_);
   if (continuous_setup_ && direct_unlock_ && restored_setup_ && !one_paid_turn && !reboot_trial) {
     if (!view_.approve_unlocked_voice()) {
       (void)abort_setup();
       return false;
     }
+    allow_first_budget_ = first_budget_allowed; // Creates a missing budget only.
     paid_consent_.store(true);
     budget_writes_.store(true);
     step_ = Step::voice_ready;
@@ -320,7 +352,7 @@ K151OwnerSession::Step K151OwnerSession::poll_unlock(uint64_t now) {
   using Failure = K151SetupLvgl::UnlockFailure;
   if (!direct_unlock_ && !owner_.load()) return abort_setup();
   if (now - unlock_started_ms_ >= (deriving ? kUnlockDeriveTimeoutMs : kUnlockInputTimeoutMs))
-    return fail_unlock(deriving ? Failure::key_preparation : Failure::input_timeout, now);
+    return fail_unlock(deriving ? Failure::key_timeout : Failure::input_timeout, now);
   const auto choice = view_.poll_unlock();
   if (choice == Choice::cancel) {
     if (continuous_setup_ && unlock_enrolling_) return fail_unlock(Failure::canceled, now);
@@ -379,7 +411,7 @@ std::optional<K151VoiceHandoff> K151OwnerSession::handoff() {
   handoff_taken_ = true;
   return K151VoiceHandoff{setup_, panel_, view_, bus_, paid_consent_, budget_writes_,
                          allow_first_budget_, one_paid_turn_,
-                         restored_setup_ ? nullptr : saved_};
+                         restored_setup_ ? nullptr : saved_, installed_settings()};
 }
 
 bool K151OwnerSession::shutdown() {

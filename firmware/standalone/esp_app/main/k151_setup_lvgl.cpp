@@ -113,6 +113,7 @@ bool K151SetupLvgl::present_saved_setup() {
 
 bool K151SetupLvgl::present_model_check() {
   if (!attached() || stop_.load()) return false;
+  hide_face();
   lv_label_set_text(title_, "VOICE ON HOLD");
   lv_obj_set_style_text_font(first_, &k151_model_check_font, LV_PART_MAIN);
   lv_label_set_text_static(first_, "모델 확인 필요");
@@ -213,6 +214,17 @@ bool K151SetupLvgl::finish_unlock(bool restored) {
   return panel_->present_now() && !stop_.load();
 }
 
+bool K151SetupLvgl::present_installed_setup() {
+  if (!attached() || panel_->stop_input_handed_off_ || review_ != ReviewPhase::idle ||
+      sas_visible_ || stop_.load()) return false;
+  lv_label_set_text_static(title_, "STACKCHAN");
+  lv_label_set_text_static(first_, "Starting");
+  lv_label_set_text_static(second_, "Tap the screen to stop");
+  if (!panel_->present_now() || stop_.load()) return false;
+  review_ = ReviewPhase::closed;
+  return true;
+}
+
 bool K151SetupLvgl::present_unlock_failure(UnlockFailure failure) {
   clear_unlock();
   if (!attached() || stop_.load()) return false;
@@ -220,12 +232,15 @@ bool K151SetupLvgl::present_unlock_failure(UnlockFailure failure) {
   switch (failure) {
     case UnlockFailure::input_timeout: detail = "Saved tap timed out"; break;
     case UnlockFailure::key_preparation: detail = "Could not prepare lock key"; break;
+    case UnlockFailure::key_timeout: detail = "Lock key took too long"; break;
     case UnlockFailure::canceled: detail = "Setup canceled"; break;
     case UnlockFailure::voice_approval_timeout: detail = "Voice approval timed out"; break;
+    case UnlockFailure::installed_settings: detail = "Installed settings unreadable"; break;
   }
   lv_label_set_text_static(title_, "SETUP NOT SAVED");
   lv_label_set_text_static(first_, detail);
-  lv_label_set_text_static(second_, "Restart for setup");
+  lv_label_set_text_static(second_, failure == UnlockFailure::installed_settings
+      ? "Run the PC installer again" : "Restart for setup");
   return panel_->present_now() && !stop_.load();
 }
 
@@ -294,7 +309,54 @@ bool K151SetupLvgl::approve_unlocked_voice() {
   return voice_approved_;
 }
 
-bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_seconds) {
+void K151SetupLvgl::hide_face() {
+  for (auto*& part : face_) {
+    if (part) lv_obj_delete(part);
+    part = nullptr;
+  }
+  face_visible_ = false;
+}
+
+bool K151SetupLvgl::present_face(RobotFace face, const char* caption) {
+  // Width, height, x and y of the left eye, then the mouth. The right eye
+  // mirrors the left one. All positions are relative to the root's center.
+  struct Shape { int16_t eye_w, eye_h, eye_y, mouth_w, mouth_h, mouth_y, shift; };
+  constexpr std::array<Shape, kRobotFaceNames.size()> shapes{{
+      {30, 30, -42, 70, 8, 14, 0},    // neutral
+      {42, 12, -42, 84, 30, 14, 0},   // happy
+      {24, 24, -30, 44, 6, 26, 0},    // sad
+      {42, 42, -42, 32, 32, 20, 0},   // surprised
+      {30, 12, -50, 30, 6, 14, 18},   // thinking
+  }};
+  const auto index = static_cast<size_t>(face);
+  if (index >= shapes.size() || !root_) return false;
+  hide_face();
+  const auto& shape = shapes[index];
+  for (auto*& part : face_) {
+    part = lv_obj_create(root_);
+    if (!part) {
+      hide_face();
+      return false;
+    }
+    lv_obj_set_style_bg_color(part, lv_color_hex(0x202020), LV_PART_MAIN);
+    lv_obj_set_style_border_width(part, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(part, 21, LV_PART_MAIN);
+  }
+  lv_obj_set_size(face_[0], shape.eye_w, shape.eye_h);
+  lv_obj_set_size(face_[1], shape.eye_w, shape.eye_h);
+  lv_obj_set_size(face_[2], shape.mouth_w, shape.mouth_h);
+  lv_obj_align(face_[0], LV_ALIGN_CENTER, -62 + shape.shift, shape.eye_y);
+  lv_obj_align(face_[1], LV_ALIGN_CENTER, 62 + shape.shift, shape.eye_y);
+  lv_obj_align(face_[2], LV_ALIGN_CENTER, shape.shift, shape.mouth_y);
+  lv_label_set_text_static(title_, "");
+  lv_label_set_text_static(first_, "");
+  lv_label_set_text_static(second_, caption);
+  face_visible_ = true;
+  return true;
+}
+
+bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_seconds,
+                                         RobotFace face) {
   if (!voice_approved_ || !attached() || !panel_->stop_input_handed_off_) return false;
   if ((status == K151VoiceStatus::budget_wait) != (wait_seconds != 0) || wait_seconds > 86400)
     return false;
@@ -324,6 +386,8 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_s
     case K151VoiceStatus::recording: text = "Recording question"; break;
     case K151VoiceStatus::no_question: text = "No question captured"; break;
     case K151VoiceStatus::turn_failed: text = "No answer. Call me again"; break;
+    case K151VoiceStatus::follow_up: text = "Listening. Go on"; break;
+    case K151VoiceStatus::alarm: text = "Timer done"; break;
   }
   if (!text) return false;
   const bool first = !voice_status_;
@@ -333,8 +397,22 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_s
     lv_label_set_text(title_, "STACKCHAN VOICE");
     lv_label_set_text(second_, "Tap the screen to stop");
   }
-  lv_label_set_text_static(first_, text);
-  if (!(first ? panel_->present_now() : panel_->present_voice_status_rows()) || stop_.load())
+  // Draw a face only while no microphone deadline is running: a full frame
+  // takes longer than the centered status band.
+  const bool speaking = status == K151VoiceStatus::playing;
+  const bool leaving_face = face_visible_ && !speaking;
+  if (leaving_face) {
+    hide_face();
+    lv_label_set_text_static(title_, "STACKCHAN VOICE");
+    lv_label_set_text_static(second_, "Tap the screen to stop");
+  }
+  if (speaking) {
+    if (!present_face(face, "Tap the screen to stop")) return false;
+  } else {
+    lv_label_set_text_static(first_, text);
+  }
+  if (!(first || speaking || leaving_face ? panel_->present_now()
+                                          : panel_->present_voice_status_rows()) || stop_.load())
     return false;
   voice_status_ = status;
   displayed_wait_seconds_ = wait_seconds;
@@ -360,6 +438,8 @@ bool K151SetupLvgl::present_voice_failure() {
   if (!voice_status_ || !voice_approved_ || !attached() || !panel_->stop_input_handed_off_)
     return false;
   // The audio/network owners are closed. Keep the last acknowledged status line.
+  if (face_visible_) lv_label_set_text_static(first_, "Playing AI voice");
+  hide_face();
   lv_label_set_text_static(title_, "VOICE TRIAL STOPPED");
   lv_label_set_text_static(second_, "Note the last stage");
   return panel_->present_now() && !stop_.load();
@@ -428,6 +508,8 @@ bool K151SetupLvgl::detach(bool lvgl_lock_held) {
   }
   if (root_ && panel_ && panel_->display()) lv_obj_delete(root_);
   root_ = title_ = first_ = second_ = nullptr;
+  face_.fill(nullptr); // Deleted with their parent.
+  face_visible_ = false;
   panel_ = nullptr;
   sas_visible_ = false;
   review_ = ReviewPhase::closed;

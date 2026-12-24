@@ -31,7 +31,8 @@ class K151ConversationOwner final {
 
   bool start(K151AudioBoardEvidence evidence, bool physical_lcd_verified,
              SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr,
-             SetupStartupObserver observe_startup = {}, bool continuous_setup = false);
+             SetupStartupObserver observe_startup = {}, bool continuous_setup = false,
+             DeviceProvisionPort* provision = nullptr);
   // The caller supplies the reviewed deployment scope and a static app-flash
   // asset. The owner-approved setup supplies the speech model, and the robot's
   // separate local review must also pass.
@@ -46,6 +47,11 @@ class K151ConversationOwner final {
   }
   HeadInitEvidence head_init_evidence(bool released) const {
     return setup_.head_init_evidence(released);
+  }
+  // This boot used settings installed over USB, so no local input is needed.
+  bool installed_setup() const { return setup_.installed_settings().has_value(); }
+  std::optional<K151VoiceStatus> voice_status() const {
+    return voice_ ? voice_->voice_status() : std::nullopt;
   }
   static const char* compiled_link_marker();
 

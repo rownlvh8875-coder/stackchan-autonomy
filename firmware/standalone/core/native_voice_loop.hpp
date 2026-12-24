@@ -11,11 +11,26 @@
 namespace stackchan::standalone {
 enum class NativeVoiceStep {
   listening, questioning, answered, cooldown, stopped, waiting_network, trial_standby, reboot_ready,
-  model_check, budget_wait, turn_failed
+  model_check, budget_wait, turn_failed, alarm
 };
 
 class NativeVoiceLoop final {
  public:
+  static constexpr uint64_t kFollowUpWindowMs = 8000;
+  static constexpr unsigned kMaxFollowUps = 8;
+  // All optional. Each call runs on the audio owner task.
+  struct Extras {
+    std::function<bool()> follow_up_wanted;    // After an answered turn.
+    std::function<void(bool)> question_opened; // True without a wake word.
+    std::function<bool(uint64_t)> alarm_due;   // Consumes a due local alarm.
+    std::function<bool(uint64_t)> play_alarm;  // Guarded local sound.
+  };
+  // Continuous owner loop only, before the first poll.
+  bool configure(Extras extras) {
+    if (started_ || faulted_) return false;
+    extras_ = std::move(extras);
+    return true;
+  }
   NativeVoiceLoop(Session& session, PersistentGuard& ledger,
                   NativeWakeController& wake, VoiceTurnCoordinator& turn,
                   AudioGuard& audio, NativeWakePort& model,
@@ -42,7 +57,11 @@ class NativeVoiceLoop final {
       if (wake_.active()) return cancel();
       const auto result = turn_.poll(now_ms, unix_seconds, models,
                                      [this] { return live_ready(); });
-      if (result == VoiceTurnStep::answered) return NativeVoiceStep::answered;
+      if (result == VoiceTurnStep::answered) {
+        follow_up_ = follow_ups_ < kMaxFollowUps && extras_.follow_up_wanted &&
+                     extras_.follow_up_wanted();
+        return NativeVoiceStep::answered;
+      }
       if (result == VoiceTurnStep::no_speech) return NativeVoiceStep::cooldown;
       if (result == VoiceTurnStep::failed) return NativeVoiceStep::turn_failed;
       if (result == VoiceTurnStep::aborted || result == VoiceTurnStep::inactive)
@@ -51,6 +70,11 @@ class NativeVoiceLoop final {
     }
     if (session_.state() == State::cooldown) return NativeVoiceStep::cooldown;
     if (session_.state() != State::wake_wait) return cancel();
+    if (extras_.alarm_due && extras_.alarm_due(now_ms)) {
+      if (!wake_.pause() || !extras_.play_alarm || !extras_.play_alarm(now_ms) || !live_ready())
+        return cancel();
+      return NativeVoiceStep::alarm;
+    }
     if (!wake_.active()) {
       // Check before opening a new mic stream, including on a restored boot.
       // Never hold an old question, permit or wake event across this pause.
@@ -58,10 +82,17 @@ class NativeVoiceLoop final {
       if (!wait || unix_seconds < last_wait_epoch_) return cancel();
       wait_seconds_ = *wait;
       if (wait_seconds_) {
+        follow_up_ = false; // Never open a microphone late for an old answer.
         last_wait_epoch_ = unix_seconds;
         return NativeVoiceStep::budget_wait;
       }
       last_wait_epoch_ = 0;
+      if (std::exchange(follow_up_, false)) {
+        const auto epoch = wake_.follow_up(now_ms, kFollowUpWindowMs);
+        ++follow_ups_;
+        if (!epoch || !open_question(*epoch, now_ms, true)) return cancel();
+        return NativeVoiceStep::questioning;
+      }
       if (!wake_.begin(now_ms) || !live_ready()) return cancel();
     }
     if (ledger_.paid_trial_spent()) {
@@ -72,10 +103,8 @@ class NativeVoiceLoop final {
     const auto event = wake_.poll(now_ms);
     if (!live_ready()) return cancel();
     if (event.step == NativeWakeStep::detected) {
-      if (!event.epoch ||
-          !turn_.arm(*event.epoch, now_ms, QuestionCapture::Start::after_quiet) ||
-          !live_ready())
-        return cancel();
+      follow_ups_ = 0;
+      if (!event.epoch || !open_question(*event.epoch, now_ms, false)) return cancel();
       return NativeVoiceStep::questioning;
     }
     if (event.step != NativeWakeStep::listening) return cancel();
@@ -99,6 +128,10 @@ class NativeVoiceLoop final {
   }
 
  private:
+  bool open_question(uint64_t epoch, uint64_t now_ms, bool follow_up) {
+    if (extras_.question_opened) extras_.question_opened(follow_up);
+    return turn_.arm(epoch, now_ms, QuestionCapture::Start::after_quiet) && live_ready();
+  }
   void quiesce() {
     faulted_ = true; // No implicit resume, retry, or re-use of a pending epoch.
     (void)wake_.cancel();
@@ -121,5 +154,8 @@ class NativeVoiceLoop final {
   uint32_t wait_seconds_ = 0;
   uint64_t last_wait_epoch_ = 0;
   bool reported_trial_standby_ = false;
+  Extras extras_;
+  bool follow_up_ = false;
+  unsigned follow_ups_ = 0;
 };
 } // namespace stackchan::standalone

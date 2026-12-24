@@ -174,20 +174,21 @@ class BudgetLedger {
 
   // Read-only. The Nth most recent event determines when a window of N
   // reservations has room again. All windows must have room at the same time.
-  std::optional<uint32_t> wait_seconds(uint64_t now) const {
+  std::optional<uint32_t> wait_seconds(uint64_t now, size_t per_minute = 2) const {
     if (faulted_ || now < 1'600'000'000ULL || now < last_) return std::nullopt;
     const auto remaining = [&](size_t limit, uint32_t window) -> uint32_t {
       if (events_.size() < limit) return 0;
       const auto age = now - events_[events_.size() - limit];
       return age >= window ? 0 : window - static_cast<uint32_t>(age);
     };
-    return std::max({remaining(2, 60), remaining(30, 3600), remaining(100, 86400)});
+    return std::max({remaining(std::max<size_t>(per_minute, 1), 60), remaining(30, 3600), remaining(100, 86400)});
   }
 
   using Commit = std::function<bool(std::span<const uint8_t>)>;
-  bool reserve(uint64_t epoch_seconds, bool trusted_clock, const Commit& persist) {
+  bool reserve(uint64_t epoch_seconds, bool trusted_clock, const Commit& persist,
+               size_t per_minute = 2) {
     // A valid SNTP epoch is a caller precondition; time rollback fails closed.
-    if (!trusted_clock || !persist || wait_seconds(epoch_seconds) != 0) return false;
+    if (!trusted_clock || !persist || wait_seconds(epoch_seconds, per_minute) != 0) return false;
     std::vector<uint64_t> recent;
     for (const uint64_t t : events_) {
       if (epoch_seconds - t < 86400) recent.push_back(t);
@@ -244,11 +245,11 @@ class Session {
   bool cloud_enabled() const { return cloud_enabled_; }
   uint64_t epoch() const { return epoch_; }
 
-  std::optional<uint64_t> wake(uint64_t now) {
+  std::optional<uint64_t> wake(uint64_t now, uint64_t question_window_ms = 5000) {
     if (!check(now) || state_ != State::wake_wait) return std::nullopt;
     ++epoch_;
     state_ = State::ready;
-    deadline_ = safe_add(now, 5000);
+    deadline_ = safe_add(now, question_window_ms);
     return epoch_;
   }
   bool speech_started(uint64_t now, uint64_t epoch) {

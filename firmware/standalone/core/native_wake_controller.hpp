@@ -47,6 +47,25 @@ class NativeWakeController final {
     if(!epoch)return fail();
     active_=false;return {NativeWakeStep::detected,epoch};
   }
+  // Continue an answered conversation without a second wake word. The caller
+  // bounds how often this may follow one real detection.
+  std::optional<uint64_t> follow_up(uint64_t now_ms,uint64_t window_ms) {
+    if(active_ || faulted_)return std::nullopt;
+    session_.tick(now_ms);
+    if(!entry_.wake_allowed() || !model_.ready() || audio_.state()!=AudioState::idle)
+      return std::nullopt;
+    return entry_.confirmed_builtin_wake(now_ms,model_.ready(),window_ms);
+  }
+  // Close the wake microphone cleanly so a local sound can play. begin()
+  // opens a new stream afterwards.
+  bool pause() {
+    if(faulted_)return false;
+    if(!active_)return true;
+    if(!same_session() || !audio_.capture_end() || !model_.reset()) {
+      (void)fail();return false;
+    }
+    input_.clear();active_=false;return true;
+  }
   NativeWakeEvent cancel() {
     if(active_)return fail();
     input_.clear();return {faulted_?NativeWakeStep::rejected:NativeWakeStep::inactive,{}};

@@ -5,6 +5,7 @@
 #include "k151_owner_credential_cipher.hpp"
 #include "k151_owner_hmac.hpp"
 #include "k151_owner_code.hpp"
+#include "k151_device_provision.hpp"
 #include "k151_display_stop.hpp"
 #include "nvs_port.hpp"
 #include "k151_scps_usb.hpp"
@@ -23,12 +24,14 @@
 #include <esp_partition.h>
 #include <esp_psram.h>
 #include <esp_secure_boot.h>
+#include <esp_attr.h>
+#include <esp_system.h>
+#include <esp_timer.h>
 #include <psa/crypto.h>
 #include <utility>
 
-#ifdef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
 #include <cstdio>
-#else
+#ifndef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
 extern const std::uint8_t model_start[] asm("_binary_srmodels_bin_start");
 extern const std::uint8_t model_end[] asm("_binary_srmodels_bin_end");
 #endif
@@ -136,7 +139,61 @@ void report_early_setup_failure(scpswire::SetupFailure failure) {
   if (frame) report_terminal_usb(frame->data(), frame->size());
 }
 
-bool run_conversation(const K151AdmittedConversation& approval) {
+// Fixed status numbers only, so the PC can confirm the robot is running
+// without anyone reading its screen. Never settings, speech or answers.
+class RunReport final {
+ public:
+  ~RunReport() { stop(); }
+  void start() {
+    usb_serial_jtag_driver_config_t config{};
+    config.rx_buffer_size = 128;
+    config.tx_buffer_size = 512;
+    running_ = !usb_serial_jtag_is_driver_installed() &&
+               usb_serial_jtag_driver_install(&config) == ESP_OK;
+  }
+  void update(K151ConversationOwner::Phase phase, std::optional<K151VoiceStatus> status) {
+    const auto now = esp_timer_get_time();
+    const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
+    if (!running_ || (stage == stage_ && shown == shown_ && now - sent_us_ < 2'000'000)) return;
+    stage_ = stage;
+    shown_ = shown;
+    sent_us_ = now;
+    char line[48];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_RUN_V1 %u %u\n", stage, shown);
+    // Zero wait: without a reader the driver buffer fills and lines are lost.
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
+  void stop() {
+    if (std::exchange(running_, false)) (void)usb_serial_jtag_driver_uninstall();
+  }
+
+ private:
+  bool running_ = false;
+  unsigned stage_ = ~0U, shown_ = ~0U;
+  int64_t sent_us_ = 0;
+};
+
+// Survives a software restart, not a power cycle. Only slows repeated starts.
+constexpr std::uint32_t kRestartMagic = 0x53435253;
+RTC_NOINIT_ATTR std::uint32_t restart_magic;
+RTC_NOINIT_ATTR std::uint32_t restart_count;
+
+// A lost Wi-Fi link or time sync ends the session. With installed settings the
+// robot starts again by itself. A restart never sends a question. The physical
+// STOP keeps the robot off until power is cycled.
+[[noreturn]] void restart_after_failure() {
+  if (restart_magic != kRestartMagic) restart_count = 0;
+  restart_magic = kRestartMagic;
+  const auto count = restart_count;
+  if (restart_count < 1000) ++restart_count;
+  const unsigned wait_seconds = count < 3 ? 5 : count < 10 ? 60 : 300;
+  ESP_LOGW(kTag, "K151 session ended; restarting in %u s", wait_seconds);
+  vTaskDelay(pdMS_TO_TICKS(wait_seconds * 1000));
+  esp_restart();
+}
+
+bool run_conversation(const K151AdmittedConversation& approval,
+                      std::span<const std::uint8_t, 32> board) {
   SetupStartupObserver observe_startup;
 #ifdef STACKCHAN_K151_REBOOT_SETUP_EVIDENCE
   if (approval.mode != K151ConversationBuildMode::reboot_trial || !approval.reboot_trial_id)
@@ -164,15 +221,21 @@ bool run_conversation(const K151AdmittedConversation& approval) {
   auto& owner = K151ConversationOwner::instance();
   const bool continuous_setup = approval.mode == K151ConversationBuildMode::continuous &&
                                 approval.reversible_owner_unlock;
+  static K151DeviceProvision provision(board);
   if (!owner.start(approval.audio, approval.physical_lcd_verified, saved, unlock,
-                   std::move(observe_startup), continuous_setup)) {
+                   std::move(observe_startup), continuous_setup,
+                   continuous_setup ? &provision : nullptr)) {
     // A startup fault can be reported only after the setup hardware is released.
     return owner.shutdown() && owner.early_setup_failure().has_value();
   }
 
   using Phase = K151ConversationOwner::Phase;
+  RunReport report;
+  if (owner.installed_setup()) report.start();
   for (;;) {
     const auto progress = owner.poll();
+    report.update(progress.phase, owner.voice_status());
+    if (progress.voice == NativeVoiceStep::listening) restart_count = 0;
     if (progress.phase != Phase::setup) entropy.finish();
     if (progress.phase == Phase::cloud_off) {
       const auto mode = approval.mode == K151ConversationBuildMode::one_paid_turn
@@ -280,11 +343,12 @@ extern "C" void app_main() {
   if (const auto* marker = k151_local_policy_b_marker()) ESP_LOGI(kTag, "%s", marker);
 #endif
   armed = true;
-  const bool released = run_conversation(*approval);
+  const bool released = run_conversation(*approval, facts.factory_identity_sha256);
   armed = false;
   if (released) {
     const auto& owner = K151ConversationOwner::instance();
     const auto failure = owner.early_setup_failure();
+    if (owner.installed_setup() && !K151DisplayStop::flag().load()) restart_after_failure();
     if (failure && !K151DisplayStop::flag().load()) {
       if (approval->mode == K151ConversationBuildMode::continuous &&
           approval->reversible_owner_unlock) {

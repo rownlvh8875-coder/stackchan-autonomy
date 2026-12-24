@@ -57,7 +57,9 @@ def _reply(text, *, extra=(), status="completed"):
 GOOD = json.dumps(
     {
         "speech": "맑아요.",
+        "face": "happy",
         "memory": {"action": "none", "text": "", "number": 0},
+        "timer": {"action": "none", "seconds": 0},
         "end_conversation": False,
     }
 )

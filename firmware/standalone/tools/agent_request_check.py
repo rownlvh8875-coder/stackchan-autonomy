@@ -17,6 +17,8 @@ URL = "https://api.openai.com/v1/responses"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "agent_request.json"
 MAX_REPLY_BYTES = 256 * 1024  # Same bound as the robot.
 ACTIONS = {"none", "remember", "forget", "forget_all"}
+FACES = {"neutral", "happy", "sad", "surprised", "thinking"}
+TIMERS = {"none", "set", "cancel"}
 
 
 def build_request(question: str, now: str | None = None) -> bytes:
@@ -48,13 +50,16 @@ def check_reply(raw: bytes) -> dict:
     if len(messages) != 1 or any(p["type"] != "output_text" for p in messages[0]["content"]):
         raise ValueError("expected one final text message")
     turn = json.loads("".join(part["text"] for part in messages[0]["content"]))
-    memory = turn["memory"]
+    memory, timer = turn["memory"], turn["timer"]
     if (
         not isinstance(turn["speech"], str)
         or not turn["speech"].strip()
         or memory["action"] not in ACTIONS
         or not isinstance(memory["text"], str)
         or not isinstance(memory["number"], int)
+        or turn["face"] not in FACES
+        or timer["action"] not in TIMERS
+        or not isinstance(timer["seconds"], int)
         or not isinstance(turn["end_conversation"], bool)
     ):
         raise ValueError("the structured answer does not match the robot's schema")
@@ -63,6 +68,8 @@ def check_reply(raw: bytes) -> dict:
         "speech": turn["speech"],
         "speech_chars": len(turn["speech"]),
         "memory_action": memory["action"],
+        "face": turn["face"],
+        "timer": [timer["action"], timer["seconds"]],
         "web_searches": searches,
         "reply_bytes": len(raw),
         "input_tokens": usage.get("input_tokens"),
