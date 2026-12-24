@@ -209,6 +209,11 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
     amp_boost = {0x66, 0x73};
     return ESP_CODEC_DEV_OK;
   }
+  if (out && !write && reg >= 0x12 && reg <= 0x14) {
+    assert(conversation_audio() && (amp_registers[0x05][1] & 0x10));
+    bytes[0] = bytes[1] = 0;
+    return ESP_CODEC_DEV_OK;
+  }
   if (out && (reg == 0x61 || (reg == 0x06 && conversation_audio() && speaker_starting))) {
     auto& stored = reg == 0x61 ? amp_boost : amp_format;
     if (write) stored = {bytes[0], bytes[1]};

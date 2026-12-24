@@ -435,6 +435,7 @@ bool K151CodecPort::prepare_output_codec() {
   gpio_if_ = audio_codec_new_gpio();
   if (!out_ctrl_ || !gpio_if_ || !out_control_.attach(out_ctrl_) ||
       !out_control_.aw88298_standby_verified(before_codec_init) || !input_allowed()) return false;
+  amp_after_reset_ = out_control_.aw88298_word(0x01);
 
   aw88298_codec_cfg_t out_cfg = {};
   out_cfg.ctrl_if = out_control_.interface();
@@ -452,6 +453,7 @@ bool K151CodecPort::prepare_output_codec() {
   aec_setup_stage_ = "amplifier_standby_after_init";
 #endif
   if (!out_control_.aw88298_standby_verified(after_codec_init) || !input_allowed()) return false;
+  amp_after_init_ = out_control_.aw88298_word(0x01);
 
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
   aec_setup_stage_ = "amplifier_device";
@@ -778,10 +780,18 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
   constexpr int kSupplyRestMs = 60;
   TurnTrace::set(TurnTrace::Part::amp_standby, out_control_.aw88298_word(0x01));
   TurnTrace::set(TurnTrace::Part::amp_boost, out_control_.aw88298_word(0x61));
+  TurnTrace::set(TurnTrace::Part::amp_after_reset, amp_after_reset_);
+  TurnTrace::set(TurnTrace::Part::amp_after_init, amp_after_init_);
   for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
     TurnTrace::set(TurnTrace::Part::amp_tries, static_cast<uint32_t>(attempt));
     speaker_startup_ = out_control_.start_aw88298_low_volume(
         allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000, kSettling);
+    if (speaker_startup_.stage == Stage::wait_clock) {
+      // Still muted and powered down here. These registers can only be read.
+      TurnTrace::set(TurnTrace::Part::amp_vdd, out_control_.aw88298_word(0x12));
+      TurnTrace::set(TurnTrace::Part::amp_temp, out_control_.aw88298_word(0x13));
+      TurnTrace::set(TurnTrace::Part::amp_pvdd, out_control_.aw88298_word(0x14));
+    }
     if (attempt == 1)
       TurnTrace::set(TurnTrace::Part::amp_first_flags, speaker_startup_.protection_flags);
     if (speaker_startup_.stage != Stage::wait_clock ||

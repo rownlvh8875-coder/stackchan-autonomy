@@ -164,6 +164,7 @@ class K151CodecPort final {
 #endif
 #endif
   K151SpeakerStartupDiagnostic speaker_startup_{K151SpeakerStartupStage::audio_guard};
+  uint32_t amp_after_reset_ = 0, amp_after_init_ = 0; // SYSST, for the turn report.
   K151SpeakerCleanupStage speaker_cleanup_stage_ = K151SpeakerCleanupStage::none;
 #ifdef STACKCHAN_K151_SPEAKER_STOP_PROBE
   bool speaker_stop_reset_latch_verified_ = false;
