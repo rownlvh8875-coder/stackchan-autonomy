@@ -2,7 +2,7 @@
 
 상시 대화판(`continuous`)의 GPT 단계를 한 문장 질의응답에서 에이전트로 바꿨다.
 노트북 없이 로봇이 직접 OpenAI Responses API를 호출한다. 2026-12-24에 PC에서 같은 형식의
-요청에 GPT가 답하는 것은 확인했다. **실물 로봇에서 대화한 것은 아직 확인하지 않았다.**
+요청에 GPT가 답하는 것은 확인했다(타이머 요청 1건, 3.2초, 입력 5,004·출력 83토큰). **실물 로봇에서 대화한 것은 아직 확인하지 않았다.**
 
 | 기능 | 동작 | 한계 |
 | --- | --- | --- |
@@ -87,6 +87,9 @@ uv run --frozen python firmware/standalone/tools/agent_request_check.py "내일 
 
 `AGENT_REQUEST_OK`와 30초 이내 응답을 확인한다. `AGENT_REQUEST_REJECTED`면 표시된 `param`이
 원인이다. 이 도구는 키를 출력하지 않는다.
+
+노트북에서 빌드와 설치를 한 번에 하는 스크립트는
+[노트북 설치 도구](../firmware/standalone/tools/laptop_kit/README.ko.md)에 있다.
 
 ## 실물 확인 순서
 
