@@ -81,7 +81,8 @@ inline std::vector<uint8_t> speech_wav(std::span<const int16_t> pcm24k) {
       if (difference >= step) { code |= 4; difference -= step; change += step; }
       if (difference >= step >> 1) { code |= 2; difference -= step >> 1; change += step >> 1; }
       if (difference >= step >> 2) { code |= 1; change += step >> 2; }
-      predicted = std::clamp(code & 8 ? predicted - change : predicted + change, -32768, 32767);
+      predicted = std::clamp<int32_t>(code & 8 ? predicted - change : predicted + change,
+                                      -32768, 32767);
       index = std::clamp<int32_t>(index + kStepChange[code & 7], 0, 88);
       if (i % 2 == 1) low = code;
       else out.push_back(static_cast<uint8_t>(low | code << 4));
