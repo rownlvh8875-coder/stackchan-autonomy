@@ -21,12 +21,14 @@ class TurnTrace final {
   // number that tells one question from the next, and the loudest 20 ms of it.
   // Last come echo requests to the home router, sent, answered and mean time,
   // while waiting before the question and while it was handled, and then the
-  // K151SpeakerStartupDiagnostic of the answer.
+  // K151SpeakerStartupDiagnostic of the answer and how often it was tried. The
+  // power chip readings are taken just before the amplifier starts.
   enum class Part : uint8_t { stage, http, request, transport, bridge, audio_ms, tls, mbedtls,
     cert, sock, lookup_ms, connect_ms, connected, heap_free, heap_largest, signal, attempts, sent, turn, level,
     idle_sent, idle_got, idle_ms, busy_sent, busy_got, busy_ms,
-    amp_stage, amp_exit, amp_flags, amp_settle_us };
-  static constexpr std::size_t kParts = 30;
+    amp_stage, amp_exit, amp_flags, amp_settle_us, amp_tries,
+    power_status, system_mv, battery_mv, usb_mv, battery_percent };
+  static constexpr std::size_t kParts = 36;
 
   static void begin(uint32_t audio_ms, uint32_t level = 0) {
     const auto next = turn() + 1;

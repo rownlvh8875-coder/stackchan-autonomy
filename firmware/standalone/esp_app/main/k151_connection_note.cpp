@@ -3,6 +3,7 @@
 
 #include "turn_trace.hpp"
 #include <algorithm>
+#include <driver/i2c_master.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 #include <esp_tls.h>
@@ -10,6 +11,7 @@
 #include <esp_netif.h>
 #include <lwip/netdb.h>
 #include <ping/ping_sock.h>
+#include <array>
 #include <atomic>
 #include <utility>
 
@@ -28,6 +30,32 @@ void on_echo(esp_ping_handle_t session, void*) {
   echo_ms += took;
 }
 void on_lost(esp_ping_handle_t, void*) { ++echo_sent; }
+
+// Reads only. AXP2101 ADC values are high byte first, 1 mV per step.
+void note_power() {
+  i2c_master_bus_handle_t bus = nullptr;
+  for (int port = 0; port < I2C_NUM_MAX && !bus; ++port)
+    if (i2c_master_get_bus_handle(static_cast<i2c_port_num_t>(port), &bus) != ESP_OK) bus = nullptr;
+  i2c_master_dev_handle_t chip = nullptr;
+  i2c_device_config_t config{};
+  config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  config.device_address = 0x34;
+  config.scl_speed_hz = 100000;
+  if (!bus || i2c_master_bus_add_device(bus, &config, &chip) != ESP_OK) return;
+  const auto read = [&](uint8_t reg, unsigned bytes) -> uint32_t {
+    std::array<uint8_t, 2> data{};
+    if (i2c_master_transmit_receive(chip, &reg, 1, data.data(), bytes, 10) != ESP_OK) return 0;
+    return bytes == 1 ? data[0] : (static_cast<uint32_t>(data[0]) << 8 | data[1]) & 0x3fffU;
+  };
+  if (read(0x03, 1) == 0x4a) {
+    TurnTrace::set(Part::power_status, read(0x00, 1) << 8 | read(0x01, 1));
+    TurnTrace::set(Part::battery_mv, read(0x34, 2));
+    TurnTrace::set(Part::usb_mv, read(0x38, 2));
+    TurnTrace::set(Part::system_mv, read(0x3a, 2));
+    TurnTrace::set(Part::battery_percent, read(0xa4, 1));
+  }
+  (void)i2c_master_bus_rm_device(chip);
+}
 
 void take_link(Part sent, Part got, Part mean) {
   const auto answers = echo_got.exchange(0);
@@ -64,6 +92,7 @@ void start_link_probe() {
 
 void pause_link_probe() {
   if (probe && !paused.exchange(true)) (void)esp_ping_stop(probe);
+  note_power();
 }
 
 void note_link_after_turn() { take_link(Part::busy_sent, Part::busy_got, Part::busy_ms); }

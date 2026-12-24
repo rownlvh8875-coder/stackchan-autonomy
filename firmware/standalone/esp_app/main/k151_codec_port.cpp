@@ -765,8 +765,23 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
 #else
   // The supply indicator cleared after up to 1.7 ms in the bench trials. With the
   // radio busy it may take longer. The amplifier stays powered down until then.
-  speaker_startup_ = out_control_.start_aw88298_low_volume(
-      allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000);
+  // Any other protection flag stops the attempt at once. The amplifier then goes
+  // back to verified standby and rests before the next one, so a supply that
+  // sagged under its first charge can recover. The output was never enabled.
+  constexpr int kStartAttempts = 5;
+  constexpr int kSupplyRestMs = 60;
+  for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
+    TurnTrace::set(TurnTrace::Part::amp_tries, static_cast<uint32_t>(attempt));
+    speaker_startup_ = out_control_.start_aw88298_low_volume(
+        allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000);
+    if (speaker_startup_.stage != Stage::wait_clock ||
+        speaker_startup_.clock_wait_exit != K151ClockWaitExit::protection_active ||
+        attempt == kStartAttempts)
+      break;
+    if (!out_control_.request_aw88298_standby()) break;
+    for (int rest = 0; rest < kSupplyRestMs && allowed(); ++rest) vTaskDelay(pdMS_TO_TICKS(1));
+    if (!allowed() || !out_control_.aw88298_standby_verified()) break;
+  }
 #endif
   TurnTrace::set(TurnTrace::Part::amp_stage, static_cast<uint32_t>(speaker_startup_.stage));
   TurnTrace::set(TurnTrace::Part::amp_exit, static_cast<uint32_t>(speaker_startup_.clock_wait_exit));

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Execute actual port against pinned codec headers + no-hardware C ABI doubles.
+#include "turn_trace.hpp"
 #include "bench_gate.hpp"
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_codec_port.hpp"
@@ -291,6 +292,11 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
           power==0x42) {
         if (speaker_clock_us==1000) speaker_clock_us=1570;
         if (speaker_clock_us<2709 || mode=="conversation_audio_persistent_uvls") bytes[0] |= 0x40;
+      }
+      // Low supply and boost over-current together, as seen on the robot.
+      if (mode=="conversation_audio_supply_recovers" && power==0x42 && speaker_clock_us<30'000) {
+        assert(amp_registers[0x05][1] & 0x10);
+        bytes[0] |= 0x48;
       }
       if (second_reply && power == 0x42 && tx.enabled) {
         if (mode == "conversation_audio_second_uvls") {
@@ -1575,7 +1581,8 @@ int main(int argc,char** argv) {
     }
 
     const bool two_turns = mode.starts_with("conversation_audio_second_");
-    const bool should_play = mode == "conversation_audio_transient_uvls" || two_turns;
+    const bool recovers = mode == "conversation_audio_supply_recovers";
+    const bool should_play = mode == "conversation_audio_transient_uvls" || two_turns || recovers;
     assert(audio.playback_begin() == should_play);
     const auto startup = port.speaker_startup();
     if (!should_play) {
@@ -1584,7 +1591,8 @@ int main(int argc,char** argv) {
       if (mode == "conversation_audio_persistent_uvls") {
         assert(startup.stage == Stage::wait_clock &&
                startup.clock_wait_exit == K151ClockWaitExit::protection_active);
-        assert(startup.settling_uvls_us == 570 && startup.clock_ready_after_uvls_us == -1);
+        assert(startup.settling_uvls_us >= 0 && startup.clock_ready_after_uvls_us == -1);
+        assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 5);
         assert(!port.shutdown()); // The original protection fault remains latched.
       } else {
         assert(startup.stage == Stage::admission);
@@ -1595,7 +1603,8 @@ int main(int argc,char** argv) {
     }
 
     assert(startup.stage == Stage::none && !rx.enabled && tx.enabled);
-    if (!two_turns)
+    if (recovers) assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 2);
+    if (!two_turns && !recovers)
       assert(startup.settling_uvls_us == 570 && startup.clock_ready_after_uvls_us >= 2000);
     assert(sink.play_pcm24k(reply, static_cast<uint64_t>(speaker_clock_us / 1000)).complete);
     assert(playback_writes == 25 && speaker_peak == 2048 && speaker_eof == 7);

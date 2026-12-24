@@ -395,6 +395,7 @@ def conversation_audio_binary(tmp_path_factory):
     [
         "transient_uvls",
         "persistent_uvls",
+        "supply_recovers",
         "unarmed",
         "stop_during_reply",
         "second_clean",
