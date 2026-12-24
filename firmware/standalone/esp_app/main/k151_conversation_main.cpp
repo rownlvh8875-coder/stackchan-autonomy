@@ -9,6 +9,7 @@
 #include "k151_display_stop.hpp"
 #include "end_trace.hpp"
 #include "turn_trace.hpp"
+#include "k151_connection_note.hpp"
 #include "nvs_port.hpp"
 #include "k151_scps_usb.hpp"
 #include "audio_wipe.hpp"
@@ -151,7 +152,7 @@ class RunReport final {
   void start() {
     usb_serial_jtag_driver_config_t config{};
     config.rx_buffer_size = 128;
-    config.tx_buffer_size = 512;
+    config.tx_buffer_size = 1024;
     running_ = !usb_serial_jtag_is_driver_installed() &&
                usb_serial_jtag_driver_install(&config) == ESP_OK;
   }
@@ -164,6 +165,8 @@ class RunReport final {
     shown_ = shown;
     sent_us_ = now;
     // Repeated with every line: the port may be away when a question ends.
+    if (status == K151VoiceStatus::listening) start_link_probe();
+    if (const auto turn = TurnTrace::turn(); turn != std::exchange(turn_, turn)) note_link_after_turn();
     if (TurnTrace::turn() != 0) report_turn();
     char line[48];
     const int size = std::snprintf(line, sizeof(line), "\nK151_RUN_V1 %u %u\n", stage, shown);
@@ -177,7 +180,7 @@ class RunReport final {
  private:
   // The latest question: how far it got and where it first failed.
   static void report_turn() {
-    char line[256] = "\nK151_TURN_V2";
+    char line[320] = "\nK151_TURN_V2";
     size_t used = std::strlen(line);
     for (const auto value : TurnTrace::read()) {
       const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));
@@ -190,6 +193,7 @@ class RunReport final {
 
   bool running_ = false;
   unsigned stage_ = ~0U, shown_ = ~0U;
+  std::uint32_t turn_ = 0;
   int64_t sent_us_ = 0;
 };
 

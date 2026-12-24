@@ -27,6 +27,14 @@ class QuestionCapture final {
   static constexpr uint32_t kDefaultMinRms = 300;
   // Below the session's 8 s recording deadline, with room for scheduling.
   static constexpr size_t kLongQuestionSamples = 370 * kFrame;
+  // Conversation mode only. A click or one loud syllable must not close the
+  // question: wait for this much voice, or this much recording in total.
+  static constexpr size_t kMinVoicedFrames = 15; // 300 ms
+  static constexpr size_t kMaxSparseSamples = 150 * kFrame; // 3 s
+  // Speech must stand out from the quiet just before it, but a calm room does
+  // not need the full default level.
+  static constexpr uint32_t kLowestMinRms = 120;
+  static constexpr uint32_t kSpeechOverNoise = 4;
   enum class Start { immediate, after_quiet };
   using Buffer = std::unique_ptr<int16_t[], void (*)(int16_t*)>;
   // Return exactly kMaxSamples with their matching deleter, or an empty buffer.
@@ -70,13 +78,21 @@ class QuestionCapture final {
       const int64_t sample = value;
       sum_sq += static_cast<uint64_t>(sample * sample);
     }
-    const bool voiced = sum_sq / kFrame >=
-        static_cast<uint64_t>(min_rms_) * min_rms_;
+    const uint64_t power = sum_sq / kFrame;
+    const bool voiced = power >= speech_power_;
     if (state_ == CaptureResult::awaiting_quiet) {
       // Discard transition input. The qualifying quiet frames count against
       // the same capture limit and are never retained as part of a question.
-      if (voiced) quiet_frames_ = 0;
-      else if (++quiet_frames_ == kInitialQuietFrames) state_ = CaptureResult::listening;
+      if (voiced) {
+        quiet_frames_ = 0;
+        noise_ = 0;
+      } else {
+        noise_ += power;
+        if (++quiet_frames_ == kInitialQuietFrames) {
+          state_ = CaptureResult::listening;
+          if (answer_long_) adapt_to_noise();
+        }
+      }
       return state_;
     }
     if (!started_ && !voiced) {
@@ -90,12 +106,16 @@ class QuestionCapture final {
     if (!started_) {
       if (++consecutive_voice_ < kStartFrames) return CaptureResult::listening;
       started_ = true;
+      voiced_frames_ = kStartFrames;
       state_ = CaptureResult::speech_started;
       return state_;
     }
     if (voiced) {
       consecutive_silence_ = 0;
-    } else if (++consecutive_silence_ >= kEndFrames) {
+      ++voiced_frames_;
+    } else if (++consecutive_silence_ >= kEndFrames &&
+               (!answer_long_ || voiced_frames_ >= kMinVoicedFrames ||
+                used_ >= kMaxSparseSamples)) {
       constexpr size_t tail = kEndFrames * kFrame;
       wipe_pcm(used_samples().last(tail));
       used_ -= tail;
@@ -120,6 +140,9 @@ class QuestionCapture final {
     wipe_pcm(used_samples());
     samples_.reset();
     used_ = frames_seen_ = quiet_frames_ = consecutive_voice_ = consecutive_silence_ = 0;
+    voiced_frames_ = 0;
+    noise_ = 0;
+    speech_power_ = static_cast<uint64_t>(min_rms_) * min_rms_;
     started_ = false;
     state_ = initial_state();
   }
@@ -133,7 +156,14 @@ class QuestionCapture final {
     state_ = CaptureResult::rejected;
     return state_;
   }
+  void adapt_to_noise() {
+    constexpr auto lowest = static_cast<uint64_t>(kLowestMinRms) * kLowestMinRms;
+    const uint64_t wanted = noise_ / kInitialQuietFrames * kSpeechOverNoise * kSpeechOverNoise;
+    speech_power_ = std::min(speech_power_, std::max(wanted, lowest));
+  }
   uint32_t min_rms_;
+  uint64_t speech_power_ = static_cast<uint64_t>(min_rms_) * min_rms_;
+  uint64_t noise_ = 0;
   Allocator allocate_;
   Start start_;
   Buffer samples_{nullptr, nullptr};
@@ -142,6 +172,7 @@ class QuestionCapture final {
   size_t quiet_frames_ = 0;
   size_t consecutive_voice_ = 0;
   size_t consecutive_silence_ = 0;
+  size_t voiced_frames_ = 0;
   bool started_ = false;
   bool answer_long_ = false;
   CaptureResult state_;

@@ -721,7 +721,7 @@ bool K151CodecPort::capture_mono_24k(std::span<int16_t> pcm) {
   const int onset = QuestionCapture::kInitialQuietFrames;
   const bool question_capture = mic_opens == 2 ||
       (continuous_conversation() && mic_opens == (installed_conversation() ? 3 : 4));
-  const bool question_frame = question_capture && frame >= onset && frame < onset + 4 &&
+  const bool question_frame = question_capture && frame >= onset && frame < onset + int(QuestionCapture::kMinVoicedFrames) &&
       scenario != "bootstrap_conversation_combined_before_no_question";
   const int16_t level = mic_opens == 2 ? 2000 : 2400;
   std::fill(pcm.begin(), pcm.end(), question_frame ? level : 0);
@@ -848,7 +848,7 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
       assert(ledger && ledger->count() == static_cast<size_t>(plays + failed_turns + 1 + already_charged));
       assert(nvs_commits == plays + failed_turns + 2 - already_charged + combined_after());
     }
-    assert(req.pcm24k.size() == 4 * QuestionCapture::kFrame);
+    assert(req.pcm24k.size() == QuestionCapture::kMinVoicedFrames * QuestionCapture::kFrame);
     for (int16_t sample : req.pcm24k) assert(sample == (plays + failed_turns == 0 ? 2000 : 2400));
   }
   // Exactly one prepared agent request per turn, with the previous turn only

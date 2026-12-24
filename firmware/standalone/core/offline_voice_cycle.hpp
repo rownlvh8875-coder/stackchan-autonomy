@@ -191,7 +191,7 @@ class OfflineVoiceCycle final {
       return false;
     }
 
-    TurnTrace::begin(static_cast<uint32_t>(question_pcm24k.size() / 24U));
+    TurnTrace::begin(static_cast<uint32_t>(question_pcm24k.size() / 24U), loudest_rms(question_pcm24k));
     const uint64_t epoch = session_.epoch();
     if (!ledger_.reserve(unix_seconds, time_.load(), consent_.load(), epoch)) {
       (void)session_.recorded(monotonic_ms, epoch, true, false, time_.load());
@@ -258,6 +258,19 @@ class OfflineVoiceCycle final {
   bool cloud_allowed() const {
     return (!readiness_ || readiness_()) && !stop_.load() && consent_.load() &&
            session_.cloud_enabled();
+  }
+
+  static uint32_t loudest_rms(std::span<const int16_t> pcm) {
+    constexpr size_t frame = 480;
+    uint64_t loudest = 0;
+    for (; pcm.size() >= frame; pcm = pcm.subspan(frame)) {
+      uint64_t sum = 0;
+      for (const int64_t sample : pcm.first(frame)) sum += static_cast<uint64_t>(sample * sample);
+      loudest = std::max(loudest, sum / frame);
+    }
+    uint32_t root = 0;
+    while (static_cast<uint64_t>(root + 1) * (root + 1) <= loudest) ++root;
+    return root;
   }
 
   static uint64_t add_deadline(uint64_t now) {

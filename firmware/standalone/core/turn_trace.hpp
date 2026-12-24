@@ -17,17 +17,21 @@ class TurnTrace final {
   // describe the latest connection: ESP-TLS error, mbedTLS error, certificate
   // flags, socket errno, name lookup and connect time, whether TLS was up, free
   // and largest internal heap before connecting, Wi-Fi signal in -dBm, how many
-  // times the connection was tried, body bytes sent (received for speech), and a
-  // number that tells one question from the next.
+  // times the connection was tried, body bytes sent (received for speech), a
+  // number that tells one question from the next, and the loudest 20 ms of it.
+  // Last come echo requests to the home router, sent, answered and mean time,
+  // while waiting before the question and while it was handled.
   enum class Part : uint8_t { stage, http, request, transport, bridge, audio_ms, tls, mbedtls,
-    cert, sock, lookup_ms, connect_ms, connected, heap_free, heap_largest, signal, attempts, sent, turn };
-  static constexpr std::size_t kParts = 19;
+    cert, sock, lookup_ms, connect_ms, connected, heap_free, heap_largest, signal, attempts, sent, turn, level,
+    idle_sent, idle_got, idle_ms, busy_sent, busy_got, busy_ms };
+  static constexpr std::size_t kParts = 26;
 
-  static void begin(uint32_t audio_ms) {
+  static void begin(uint32_t audio_ms, uint32_t level = 0) {
     const auto next = turn() + 1;
     for (auto& part : values_) part.store(0);
     set(Part::turn, next);
     values_[static_cast<std::size_t>(Part::audio_ms)].store(audio_ms);
+    set(Part::level, level);
   }
   static void set(Part part, uint32_t value) {
     values_[static_cast<std::size_t>(part)].store(value);

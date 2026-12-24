@@ -38,6 +38,42 @@ int main() {
   std::array<int16_t, QuestionCapture::kFrame> speech{}, silence{};
   speech.fill(2000);
   {
+    // Conversation mode: quiet speech in a calm room starts a question, and a
+    // single click does not end it.
+    std::array<int16_t, QuestionCapture::kFrame> murmur{}, hum{}, soft{};
+    murmur.fill(20);
+    hum.fill(60);
+    soft.fill(160);
+    const auto open = [](QuestionCapture& cap, const auto& room) {
+      cap.answer_long_questions(true);
+      cap.reset(QuestionCapture::Start::after_quiet);
+      for (size_t i = 0; i < QuestionCapture::kInitialQuietFrames; ++i)
+        assert(cap.status() == CaptureResult::awaiting_quiet && cap.push(room, false, false) != CaptureResult::rejected);
+      assert(cap.status() == CaptureResult::listening);
+    };
+    QuestionCapture cap;
+    open(cap, murmur);
+    for (int i = 0; i < 3; ++i) (void)cap.push(soft, false, false);
+    assert(cap.status() == CaptureResult::speech_started);
+    for (size_t i = 0; i < 2 * QuestionCapture::kEndFrames; ++i)
+      assert(cap.push(murmur, false, false) == CaptureResult::speech_started);
+    for (size_t i = 3; i < QuestionCapture::kMinVoicedFrames; ++i) (void)cap.push(soft, false, false);
+    for (size_t i = 0; i < QuestionCapture::kEndFrames; ++i) (void)cap.push(murmur, false, false);
+    assert(cap.status() == CaptureResult::ready);
+    // Only a click: closed after three seconds, so the turn cannot hang.
+    open(cap, murmur);
+    for (int i = 0; i < 3; ++i) (void)cap.push(soft, false, false);
+    size_t waited = 3;
+    while (cap.push(murmur, false, false) == CaptureResult::speech_started) ++waited;
+    assert(cap.status() == CaptureResult::ready && waited + 1 == QuestionCapture::kMaxSparseSamples / QuestionCapture::kFrame);
+    // In a noisier room the same soft sound stays below the raised level, and the
+    // next question starts from the default level again.
+    open(cap, hum);
+    for (int i = 0; i < 9; ++i) assert(cap.push(soft, false, false) == CaptureResult::listening);
+    cap.reset(QuestionCapture::Start::immediate);
+    for (int i = 0; i < 9; ++i) assert(cap.push(soft, false, false) == CaptureResult::listening);
+  }
+  {
     QuestionCapture cap;
     for (int i = 0; i < 4; ++i)
       assert(cap.push(silence, false, false) == CaptureResult::listening);

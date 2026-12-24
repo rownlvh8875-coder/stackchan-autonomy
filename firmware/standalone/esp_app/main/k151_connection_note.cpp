@@ -7,11 +7,58 @@
 #include <esp_timer.h>
 #include <esp_tls.h>
 #include <esp_wifi.h>
+#include <esp_netif.h>
 #include <lwip/netdb.h>
+#include <ping/ping_sock.h>
+#include <atomic>
 #include <utility>
 
 namespace stackchan::standalone {
 using Part = TurnTrace::Part;
+namespace {
+std::atomic<uint32_t> echo_sent{0}, echo_got{0}, echo_ms{0};
+esp_ping_handle_t probe = nullptr;
+
+void on_echo(esp_ping_handle_t session, void*) {
+  uint32_t took = 0;
+  (void)esp_ping_get_profile(session, ESP_PING_PROF_TIMEGAP, &took, sizeof(took));
+  ++echo_sent;
+  ++echo_got;
+  echo_ms += took;
+}
+void on_lost(esp_ping_handle_t, void*) { ++echo_sent; }
+
+void take_link(Part sent, Part got, Part mean) {
+  const auto answers = echo_got.exchange(0);
+  const auto total = echo_ms.exchange(0);
+  TurnTrace::set(sent, echo_sent.exchange(0));
+  TurnTrace::set(got, answers);
+  TurnTrace::set(mean, answers ? total / answers : 0);
+}
+} // namespace
+
+void start_link_probe() {
+  if (probe) return;
+  esp_netif_ip_info_t address{};
+  const auto station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+  if (!station || esp_netif_get_ip_info(station, &address) != ESP_OK || address.gw.addr == 0) return;
+  esp_ping_config_t config = ESP_PING_DEFAULT_CONFIG();
+  config.count = ESP_PING_COUNT_INFINITE;
+  config.interval_ms = 500;
+  config.timeout_ms = 900;
+  config.target_addr.type = IPADDR_TYPE_V4;
+  config.target_addr.u_addr.ip4.addr = address.gw.addr;
+  esp_ping_callbacks_t callbacks{};
+  callbacks.on_ping_success = on_echo;
+  callbacks.on_ping_timeout = on_lost;
+  if (esp_ping_new_session(&config, &callbacks, &probe) != ESP_OK) {
+    probe = nullptr;
+    return;
+  }
+  (void)esp_ping_start(probe);
+}
+
+void note_link_after_turn() { take_link(Part::busy_sent, Part::busy_got, Part::busy_ms); }
 
 uint32_t elapsed_ms_since(int64_t start_us) {
   return static_cast<uint32_t>(
@@ -21,6 +68,8 @@ uint32_t elapsed_ms_since(int64_t start_us) {
 void prepare_connection(const char* host) {
   for (const auto part : {Part::tls, Part::mbedtls, Part::cert, Part::sock, Part::connect_ms,
                           Part::connected, Part::attempts, Part::sent}) TurnTrace::set(part, 0);
+  if (TurnTrace::read()[static_cast<std::size_t>(Part::stage)] == 1)
+    take_link(Part::idle_sent, Part::idle_got, Part::idle_ms);
   multi_heap_info_t heap{};
   heap_caps_get_info(&heap, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   TurnTrace::set(Part::heap_free, static_cast<uint32_t>(heap.total_free_bytes));

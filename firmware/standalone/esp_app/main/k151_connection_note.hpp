@@ -12,4 +12,10 @@ void prepare_connection(const char* host);
 // Takes the transport's ESP-TLS error handle, or null.
 void note_connection_error(void* handle);
 uint32_t elapsed_ms_since(int64_t start_us);
+
+// Small echo requests to the home router, twice a second, to tell a bad radio link
+// from a slow internet. Safe to call repeatedly; does nothing once running.
+void start_link_probe();
+// Stores the echo results since the last call in the busy_* parts.
+void note_link_after_turn();
 } // namespace stackchan::standalone
