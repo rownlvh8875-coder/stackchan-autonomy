@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "k151_board_setup.hpp"
 
+#include "board_evidence.hpp"
 #include "k151_board_bus.hpp"
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
