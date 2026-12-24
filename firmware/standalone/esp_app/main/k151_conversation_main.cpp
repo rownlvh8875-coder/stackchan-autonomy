@@ -159,6 +159,13 @@ class RunReport final {
     const auto now = esp_timer_get_time();
     const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
     const bool changed = stage != stage_ || shown != shown_;
+    const auto trace = TurnTrace::read();
+    const auto turn = trace[std::size_t(TurnTrace::Part::turn)];
+    if (running_ && turn != turn_ && trace[std::size_t(TurnTrace::Part::usb_quiet)] != 0) {
+      stop(); // The driver stays mute after its pins left the bus.
+      start();
+    }
+    turn_ = turn;
     if (!running_ || (!changed && now - sent_us_ < 2'000'000)) return;
     stage_ = stage;
     shown_ = shown;
@@ -190,6 +197,7 @@ class RunReport final {
 
   bool running_ = false;
   unsigned stage_ = ~0U, shown_ = ~0U;
+  std::uint32_t turn_ = 0;
   int64_t sent_us_ = 0;
 };
 
