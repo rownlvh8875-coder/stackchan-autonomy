@@ -141,6 +141,7 @@ READY = """
  다 해 보셨으면 이 창은 닫아도 됩니다. 로봇은 노트북 없이 계속 동작합니다.
 """
 TALK_S = 180
+APPROVED_BY = "owner answered y in the local console"
 RESULTS = {
     "answered": "통과: 노트북이 부르고 물은 말에 로봇이 GPT 답을 받아 끝까지 말했습니다.",
     "no_wake": "확인 필요: 로봇은 듣고 있지만 노트북 소리로 부른 말에는 반응하지 않았습니다.",
@@ -351,7 +352,7 @@ def install():
                 "turns_per_minute": 6,
                 "follow_up_listening": True,
                 "approved_at": answered,
-                "approved_by": "owner answered y in the local console",
+                "approved_by": APPROVED_BY,
             },
             indent=2,
         ),
