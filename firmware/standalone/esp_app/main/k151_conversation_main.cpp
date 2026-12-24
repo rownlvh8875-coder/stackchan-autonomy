@@ -34,6 +34,7 @@
 #include <utility>
 
 #include <cstdio>
+#include <cstring>
 #ifndef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
 extern const std::uint8_t model_start[] asm("_binary_srmodels_bin_start");
 extern const std::uint8_t model_end[] asm("_binary_srmodels_bin_end");
@@ -176,12 +177,15 @@ class RunReport final {
  private:
   // Once per finished question: how far it got and where it first failed.
   static void report_turn() {
-    const auto turn = TurnTrace::read();
-    char line[96];
-    const int size = std::snprintf(line, sizeof(line), "\nK151_TURN_V1 %u %u %u %u %u %u\n",
-        unsigned(turn[0]), unsigned(turn[1]), unsigned(turn[2]), unsigned(turn[3]),
-        unsigned(turn[4]), unsigned(turn[5]));
-    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+    char line[208] = "\nK151_TURN_V2";
+    size_t used = std::strlen(line);
+    for (const auto value : TurnTrace::read()) {
+      const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));
+      if (size <= 0 || size_t(size) + 2 > sizeof(line) - used) return;
+      used += size_t(size);
+    }
+    line[used++] = '\n';
+    (void)usb_serial_jtag_write_bytes(line, used, 0);
   }
 
   bool running_ = false;

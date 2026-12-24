@@ -7,7 +7,7 @@ LINE = re.compile(rb"K151_RUN_V1 (\d{1,2}) (\d{1,2})\r?\n")
 # Released, STOP touched, then EndTrace::Part values, free and lowest internal heap.
 END = re.compile(rb"K151_END_V1((?: \d{1,10}){11})\r?\n")
 # TurnTrace::Part values of the question that just ended.
-TURN = re.compile(rb"K151_TURN_V1((?: \d{1,10}){6})\r?\n")
+TURN = re.compile(rb"K151_TURN_V2((?: \d{1,10}){16})\r?\n")
 # K151VoiceStatus in k151_voice_status.hpp, in order. Zero means no status yet.
 STATUS = (
     "connecting listening question transcribing generating synthesizing playing returning "
@@ -47,7 +47,7 @@ def follow(
                     if port is None:
                         sleep(0.5)
                         continue
-                buffer = (buffer + port.read(64))[-512:]
+                buffer = (buffer + port.read(64))[-1024:]
             except OSError:
                 if port is not None:
                     port.close()

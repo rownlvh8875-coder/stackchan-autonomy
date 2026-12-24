@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "k151_realtime_speech.hpp"
+#include "k151_connection_note.hpp"
 
 #include "audio_wipe.hpp"
 #include "k151_voice_decode.hpp"
@@ -152,7 +153,12 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
   Socket socket;
   if (!configure(socket, key, path.c_str()) || !live_time(gate, request.started_ms) || !spend_dispatch() ||
       !live_time(gate, request.started_ms)) return refused();
+  prepare_connection(kHost);
+  const auto connecting = esp_timer_get_time();
   const int connected = esp_transport_connect(socket.ws, kHost, 443, kConnectTimeoutMs);
+  TurnTrace::set(TurnTrace::Part::connect_ms, elapsed_ms_since(connecting));
+  TurnTrace::set(TurnTrace::Part::connected, connected == 0);
+  if (connected != 0) note_connection_error(esp_transport_get_error_handle(socket.tls));
   const int upgrade_status = esp_transport_ws_get_upgrade_request_status(socket.ws);
   TurnTrace::set(TurnTrace::Part::http, static_cast<uint32_t>(std::max(upgrade_status, 0)));
   if (!live_time(gate, request.started_ms)) return refused();

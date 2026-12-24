@@ -73,6 +73,7 @@ def _build_runtime(folder, cjson=None):
         realtime_sources = [
             str(APP / "k151_voice_decode.cpp"),
             str(APP / "k151_realtime_speech.cpp"),
+            str(BASE / "tests/connection_note_stub.cpp"),
             library,
         ]
     result = subprocess.run(

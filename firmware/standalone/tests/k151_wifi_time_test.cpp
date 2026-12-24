@@ -83,6 +83,7 @@ static void lost_time_replies() {
   const std::array<uint8_t, 3> ssid{'l', 'a', 'b'};
   K151WifiTimePort port;
   assert(port.start(true, true, ssid, "lab-passphrase", "fixture-only-token", stop));
+  assert(wifi_sleep_mode == WIFI_PS_NONE);
   emit(WIFI_EVENT, WIFI_EVENT_STA_START);
   assert(port.poll(stop));
   now_us += 60'000'000; // No time request before an address exists.

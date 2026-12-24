@@ -56,6 +56,9 @@ inline esp_err_t esp_wifi_set_storage(int) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_mode(int) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_config(int, const wifi_config_t*) { return ESP_OK; }
 inline esp_err_t esp_wifi_start() { return ESP_OK; }
+inline constexpr int WIFI_PS_NONE = 0;
+inline int wifi_sleep_mode = -1;
+inline esp_err_t esp_wifi_set_ps(int mode) { wifi_sleep_mode = mode; return ESP_OK; }
 inline esp_err_t esp_wifi_connect() { return ESP_OK; }
 inline esp_err_t esp_wifi_stop() { return ESP_OK; }
 inline esp_err_t esp_wifi_deinit() { return ESP_OK; }

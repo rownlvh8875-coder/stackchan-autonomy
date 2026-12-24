@@ -2,6 +2,7 @@
 // Fixed-host TLS, no redirect/retry, per-stage deadline and capped reply.
 // Compile-only: app_main never calls post_once or starts a network stack.
 #include "k151_https_voice.hpp"
+#include "k151_connection_note.hpp"
 #include "live_io_gate.hpp"
 #include "turn_trace.hpp"
 #include <algorithm>
@@ -43,6 +44,8 @@ bool iequals(const char* a,const char* b){
  }
 }
 esp_err_t on_header(esp_http_client_event_t* e){
+ if(e&&e->event_id==HTTP_EVENT_ERROR)note_connection_error(e->data);
+ if(e&&e->event_id==HTTP_EVENT_ON_CONNECTED)TurnTrace::set(TurnTrace::Part::connected,1);
  if(!e||e->event_id!=HTTP_EVENT_ON_HEADER||!e->user_data||
     !iequals(e->header_key,"content-type"))return ESP_OK;
  auto* h=static_cast<Headers*>(e->user_data);
@@ -168,8 +171,12 @@ bool K151HttpsVoicePort::post_once(
     esp_http_client_set_header(c.ptr,"Accept",
       req.endpoint==httpwire::Endpoint::speech?
         "application/octet-stream":"application/json")!=ESP_OK)return refused();
- if(!gate.allowed(static_cast<uint64_t>(monotonic_ms()))||
-    esp_http_client_open(c.ptr,static_cast<int>(size))!=ESP_OK||
+ prepare_connection(kHost);
+ if(!gate.allowed(static_cast<uint64_t>(monotonic_ms())))return refused();
+ const auto connecting=esp_timer_get_time();
+ const bool opened=esp_http_client_open(c.ptr,static_cast<int>(size))==ESP_OK;
+ TurnTrace::set(TurnTrace::Part::connect_ms,elapsed_ms_since(connecting));
+ if(!opened||
     esp_http_client_set_timeout_ms(c.ptr,kIoTimeoutMs)!=ESP_OK)return refused();
  if(multipart){
   if(!send_exact(c.ptr,multipart->prefix.data(),multipart->prefix.size(),gate)||

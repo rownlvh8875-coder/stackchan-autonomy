@@ -8,7 +8,7 @@
 
 struct esp_http_client;
 using esp_http_client_handle_t = esp_http_client*;
-enum esp_http_client_event_id_t { HTTP_EVENT_ON_HEADER };
+enum esp_http_client_event_id_t { HTTP_EVENT_ERROR, HTTP_EVENT_ON_CONNECTED, HTTP_EVENT_ON_HEADER };
 enum esp_http_client_method_t { HTTP_METHOD_POST };
 enum esp_http_client_transport_t { HTTP_TRANSPORT_OVER_SSL };
 
@@ -17,6 +17,7 @@ struct esp_http_client_event_t {
   void* user_data;
   const char* header_key;
   const char* header_value;
+  void* data = nullptr;
 };
 
 struct esp_http_client_config_t {

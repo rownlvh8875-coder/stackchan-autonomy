@@ -134,6 +134,9 @@ bool K151WifiTimePort::start(bool explicit_owner, bool physical_mode_verified,
   sntp_initialized_ = true;
   if (physical_stop.load()) return fail();
   if (esp_wifi_start() != ESP_OK) return fail();
+  // The default modem sleep between beacons lost the first packets after a quiet
+  // wait. The robot is awake all the time anyway to hear its name.
+  if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK) return fail();
   wifi_started_ = true;
   active_ = true;
   return true;

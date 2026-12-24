@@ -13,9 +13,13 @@ namespace stackchan::standalone {
 class TurnTrace final {
  public:
   // Stage: 1 transcribe, 2 respond, 3 synthesize, 4 play. The others hold the
-  // first refusing source line of each layer, or 0.
-  enum class Part : uint8_t { stage, http, request, transport, bridge, audio_ms };
-  static constexpr std::size_t kParts = 6;
+  // first refusing source line of each layer, or 0. From tls on, the values
+  // describe the latest connection: ESP-TLS error, mbedTLS error, certificate
+  // flags, socket errno, name lookup and connect time, whether TLS was up, free
+  // and largest internal heap before connecting, and Wi-Fi signal in -dBm.
+  enum class Part : uint8_t { stage, http, request, transport, bridge, audio_ms, tls, mbedtls,
+    cert, sock, lookup_ms, connect_ms, connected, heap_free, heap_largest, signal };
+  static constexpr std::size_t kParts = 16;
 
   static void begin(uint32_t audio_ms) {
     for (auto& part : values_) part.store(0);
