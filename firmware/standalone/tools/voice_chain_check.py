@@ -8,6 +8,7 @@ Raw server replies are saved so that the robot's own decoders can read them back
 import argparse
 import asyncio
 import json
+import struct
 import sys
 import time
 import urllib.error
@@ -42,16 +43,146 @@ def pcm24k(path: Path) -> bytes:
     return out.tobytes()
 
 
-def transcription_request(pcm: bytes, fixture: Path = STT_FIXTURE) -> bytes:
-    size = len(pcm)
-    head = b"RIFF" + (size + 36).to_bytes(4, "little") + b"WAVEfmt "
-    head += b"".join(
-        value.to_bytes(width, "little")
-        for value, width in ((16, 4), (1, 2), (1, 2), (RATE, 4), (2 * RATE, 4), (2, 2), (16, 2))
+STEPS = [
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    16,
+    17,
+    19,
+    21,
+    23,
+    25,
+    28,
+    31,
+    34,
+    37,
+    41,
+    45,
+    50,
+    55,
+    60,
+    66,
+    73,
+    80,
+    88,
+    97,
+    107,
+    118,
+    130,
+    143,
+    157,
+    173,
+    190,
+    209,
+    230,
+    253,
+    279,
+    307,
+    337,
+    371,
+    408,
+    449,
+    494,
+    544,
+    598,
+    658,
+    724,
+    796,
+    876,
+    963,
+    1060,
+    1166,
+    1282,
+    1411,
+    1552,
+    1707,
+    1878,
+    2066,
+    2272,
+    2499,
+    2749,
+    3024,
+    3327,
+    3660,
+    4026,
+    4428,
+    4871,
+    5358,
+    5894,
+    6484,
+    7132,
+    7845,
+    8630,
+    9493,
+    10442,
+    11487,
+    12635,
+    13899,
+    15289,
+    16818,
+    18500,
+    20350,
+    22385,
+    24623,
+    27086,
+    29794,
+    32767,
+]
+STEP_CHANGE = (-1, -1, -1, -1, 2, 4, 6, 8)
+BLOCK, PER_BLOCK, WAV_RATE = 256, 505, 16000
+
+
+def speech_wav(pcm: bytes) -> bytes:
+    """Mirror of core/speech_wav.hpp: 16 kHz IMA ADPCM."""
+    x = array("h", pcm)
+    last = len(x) - 1
+    # C++ division rounds toward zero.
+    y = [int((x[max(i - 1, 0)] + 2 * x[i] + x[min(i + 1, last)]) / 4) for i in range(len(x))]
+    y.append(y[-1])
+    count = len(x) * 2 // 3
+    low = [
+        int((y[n * 3 // 2] + y[n * 3 // 2 + 1]) / 2) if n % 2 else y[n * 3 // 2]
+        for n in range(count)
+    ]
+    blocks = -(-count // PER_BLOCK)
+    low += [0] * (blocks * PER_BLOCK - count)
+    out, index = bytearray(), 0
+    for first in range(0, len(low), PER_BLOCK):
+        predicted, codes = low[first], []
+        out += struct.pack("<hH", predicted, index)
+        for value in low[first + 1 : first + PER_BLOCK]:
+            step, difference, code = STEPS[index], value - predicted, 0
+            if difference < 0:
+                code, difference = 8, -difference
+            change = step >> 3
+            for bit, size in ((4, step), (2, step >> 1), (1, step >> 2)):
+                if difference >= size:
+                    code |= bit
+                    difference -= size
+                    change += size
+            predicted = max(-32768, min(32767, predicted + (-change if code & 8 else change)))
+            index = max(0, min(88, index + STEP_CHANGE[code & 7]))
+            codes.append(code)
+        out += bytes(codes[i] | codes[i + 1] << 4 for i in range(0, len(codes), 2))
+    head = b"RIFF" + struct.pack("<I", len(out) + 52) + b"WAVEfmt "
+    head += struct.pack(
+        "<IHHIIHHHH", 20, 0x11, 1, WAV_RATE, WAV_RATE * BLOCK // PER_BLOCK, BLOCK, 4, 2, PER_BLOCK
     )
+    head += (
+        b"fact" + struct.pack("<II", 4, blocks * PER_BLOCK) + b"data" + struct.pack("<I", len(out))
+    )
+    return head + bytes(out)
+
+
+def transcription_request(pcm: bytes, fixture: Path = STT_FIXTURE) -> bytes:
     parts = json.loads(fixture.read_text(encoding="utf-8"))
-    head += b"data" + size.to_bytes(4, "little")
-    return parts["prefix"].encode() + head + pcm + parts["suffix"].encode()
+    return parts["prefix"].encode() + speech_wav(pcm) + parts["suffix"].encode()
 
 
 def speech_request(text: str) -> str:

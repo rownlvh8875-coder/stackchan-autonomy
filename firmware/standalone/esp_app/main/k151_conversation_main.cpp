@@ -163,8 +163,8 @@ class RunReport final {
     stage_ = stage;
     shown_ = shown;
     sent_us_ = now;
-    if (changed && (status == K151VoiceStatus::turn_failed || status == K151VoiceStatus::returning))
-      report_turn();
+    // Repeated with every line: the port may be away when a question ends.
+    if (TurnTrace::turn() != 0) report_turn();
     char line[48];
     const int size = std::snprintf(line, sizeof(line), "\nK151_RUN_V1 %u %u\n", stage, shown);
     // Zero wait: without a reader the driver buffer fills and lines are lost.
@@ -175,9 +175,9 @@ class RunReport final {
   }
 
  private:
-  // Once per finished question: how far it got and where it first failed.
+  // The latest question: how far it got and where it first failed.
   static void report_turn() {
-    char line[224] = "\nK151_TURN_V2";
+    char line[256] = "\nK151_TURN_V2";
     size_t used = std::strlen(line);
     for (const auto value : TurnTrace::read()) {
       const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));

@@ -7,7 +7,7 @@ LINE = re.compile(rb"K151_RUN_V1 (\d{1,2}) (\d{1,2})\r?\n")
 # Released, STOP touched, then EndTrace::Part values, free and lowest internal heap.
 END = re.compile(rb"K151_END_V1((?: \d{1,10}){11})\r?\n")
 # TurnTrace::Part values of the question that just ended.
-TURN = re.compile(rb"K151_TURN_V2((?: \d{1,10}){17})\r?\n")
+TURN = re.compile(rb"K151_TURN_V2((?: \d{1,10}){20})\r?\n")
 # K151VoiceStatus in k151_voice_status.hpp, in order. Zero means no status yet.
 STATUS = (
     "connecting listening question transcribing generating synthesizing playing returning "
@@ -39,6 +39,7 @@ def follow(
     The USB port disappears whenever the robot restarts, so it is reopened.
     """
     deadline, port, last, buffer = clock() + seconds, None, None, b""
+    turn = None
     try:
         while clock() < deadline and not give_up():
             try:
@@ -57,9 +58,14 @@ def follow(
             while b"\n" in buffer.lstrip(b"\r\n"):
                 line, _, buffer = buffer.lstrip(b"\r\n").partition(b"\n")
                 state = parse(line + b"\n")
-                if state and state != last:
-                    if not state.startswith("turn "):
-                        last = state
+                if state and state.startswith("turn "):
+                    if state == turn:
+                        continue
+                    turn = state
+                    if on_change(state):
+                        return state
+                elif state and state != last:
+                    last = state
                     if on_change(state):
                         return state
         return last

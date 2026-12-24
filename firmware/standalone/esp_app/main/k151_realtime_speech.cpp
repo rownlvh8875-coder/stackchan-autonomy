@@ -112,6 +112,7 @@ class ReceiveBuffer {
       continuation_ = !esp_transport_ws_get_fin_flag(socket.ws);
     }
     if (length > frame_left_) return false;
+    TurnTrace::add(TurnTrace::Part::sent, static_cast<uint32_t>(length));
     if (message_.capacity() == 0) message_.reserve(K151RealtimeSpeechExchange::kMaxEventBytes);
     message_.insert(message_.end(), chunk_.begin(), chunk_.begin() + length);
     frame_left_ -= length;
@@ -156,6 +157,7 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
       !live_time(gate, request.started_ms)) return refused();
   // Nothing is asked of the model before the upgrade is accepted, so a connection
   // that got no answer at all may be tried again.
+  const RadioQuiet quiet(TurnTrace::turn() % 2 == 1);
   prepare_connection(kHost);
   int connected = -1;
   for (int attempt = 0; attempt < kConnectAttempts && connected != 0; ++attempt) {

@@ -3,6 +3,8 @@
 // Compile-only: app_main never calls post_once or starts a network stack.
 #include "k151_https_voice.hpp"
 #include "k151_connection_note.hpp"
+#include "audio_wipe.hpp"
+#include "speech_wav.hpp"
 #include "live_io_gate.hpp"
 #include "turn_trace.hpp"
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace stackchan::standalone {
 namespace {
@@ -80,25 +83,7 @@ bool send_exact(esp_http_client_handle_t c,const char* buf,size_t n,
   if(sent==0)continue;
   if(sent<0||sent>want)return false;
   at+=static_cast<size_t>(sent);
- }
- return true;
-}
-bool send_pcm(esp_http_client_handle_t c,std::span<const int16_t> samples,
-              LiveIoGate& gate){
- std::array<char,1024> block{};
- size_t at=0;
- while(at<samples.size()){
-  if(!gate.allowed(static_cast<uint64_t>(monotonic_ms())))return false;
-  const size_t count=std::min(block.size()/2,samples.size()-at);
-  for(size_t i=0;i<count;++i){
-   const auto v=static_cast<uint16_t>(samples[at+i]);
-   block[2*i]=static_cast<char>(v&0xffU);
-   block[2*i+1]=static_cast<char>(v>>8);
-  }
-  const bool success=send_exact(c,block.data(),count*2,gate);
-  std::fill(block.begin(),block.end(),'\0');
-  if(!success)return false;
-  at+=count;
+  TurnTrace::add(TurnTrace::Part::sent,static_cast<uint32_t>(sent));
  }
  return true;
 }
@@ -119,10 +104,17 @@ bool K151HttpsVoicePort::post_once(
     req.prepared_json.size()>httpwire::kMaxPreparedJsonBytes))return refused();
  std::string body;
  std::optional<httpwire::MultipartPlan> multipart;
+ std::vector<uint8_t> audio;
+ struct WipeAudio {
+  std::vector<uint8_t>& bytes;
+  ~WipeAudio(){wipe_audio_bytes(bytes);}
+ } wipe_audio{audio};
  switch(req.endpoint){
   case httpwire::Endpoint::transcription:
    if(!req.text.empty()||!req.voice.empty())return refused();
-   multipart=httpwire::transcription_body(req.model,req.pcm24k.size());
+   if(req.pcm24k.size()>httpwire::kMaxRecordFrames)return refused();
+   audio=speech_wav(req.pcm24k);
+   multipart=httpwire::transcription_body(req.model,audio.size());
    if(!multipart)return refused();
    break;
   case httpwire::Endpoint::responses:{
@@ -178,6 +170,7 @@ bool K151HttpsVoicePort::post_once(
     esp_http_client_set_header(c.ptr,"Accept",
       req.endpoint==httpwire::Endpoint::speech?
         "application/octet-stream":"application/json")!=ESP_OK)return refused();
+ const RadioQuiet quiet(TurnTrace::turn()%2==1);
  // Only a connection that never came up is tried again. Nothing of the request
  // has left the robot by then, so it cannot be charged twice.
  prepare_connection(kHost);
@@ -194,9 +187,7 @@ bool K151HttpsVoicePort::post_once(
  if(!opened||esp_http_client_set_timeout_ms(c.ptr,kIoTimeoutMs)!=ESP_OK)return refused();
  if(multipart){
   if(!send_exact(c.ptr,multipart->prefix.data(),multipart->prefix.size(),gate)||
-     !send_exact(c.ptr,reinterpret_cast<const char*>(multipart->wav.data()),
-                 multipart->wav.size(),gate)||
-     !send_pcm(c.ptr,req.pcm24k,gate)||
+     !send_exact(c.ptr,reinterpret_cast<const char*>(audio.data()),audio.size(),gate)||
      !send_exact(c.ptr,multipart->suffix.data(),multipart->suffix.size(),gate))
     return refused();
  }else if(!send_exact(c.ptr,body.data(),body.size(),gate))return refused();
