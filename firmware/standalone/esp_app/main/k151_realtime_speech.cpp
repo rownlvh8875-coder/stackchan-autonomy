@@ -19,7 +19,7 @@ bool refused(uint32_t line = __builtin_LINE()) {
 }
 constexpr char kHost[] = "api.openai.com";
 constexpr char kUpgradePathPrefix[] = "/v1/realtime?model=";
-constexpr int kConnectTimeoutMs = 1500;
+constexpr int kConnectTimeoutMs = 6000; // Long enough for one lost first packet.
 constexpr int kReadTimeoutMs = 250;
 constexpr int kWriteTimeoutMs = 1500;
 

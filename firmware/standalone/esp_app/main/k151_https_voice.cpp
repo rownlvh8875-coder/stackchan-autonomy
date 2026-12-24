@@ -25,6 +25,9 @@ bool refused(uint32_t line = __builtin_LINE()) {
 }
 constexpr char kHost[]="api.openai.com";
 constexpr int64_t kStageMs=30000;
+// lwIP resends a lost first packet only after 1.5 s, so connecting needs longer
+// than a single read or write. The stage deadline still bounds the whole request.
+constexpr int kConnectTimeoutMs=6000;
 constexpr int kIoTimeoutMs=1500;
 constexpr std::time_t kEarliestTrustedEpoch=1700000000;
 
@@ -149,7 +152,7 @@ bool K151HttpsVoicePort::post_once(
  cfg.disable_auto_redirect=true;
  cfg.max_authorization_retries=-1;
  cfg.keep_alive_enable=false;
- cfg.timeout_ms=kIoTimeoutMs;
+ cfg.timeout_ms=kConnectTimeoutMs;
  cfg.event_handler=on_header;
  cfg.user_data=&headers;
  Client c{esp_http_client_init(&cfg)};
@@ -166,7 +169,8 @@ bool K151HttpsVoicePort::post_once(
       req.endpoint==httpwire::Endpoint::speech?
         "application/octet-stream":"application/json")!=ESP_OK)return refused();
  if(!gate.allowed(static_cast<uint64_t>(monotonic_ms()))||
-    esp_http_client_open(c.ptr,static_cast<int>(size))!=ESP_OK)return refused();
+    esp_http_client_open(c.ptr,static_cast<int>(size))!=ESP_OK||
+    esp_http_client_set_timeout_ms(c.ptr,kIoTimeoutMs)!=ESP_OK)return refused();
  if(multipart){
   if(!send_exact(c.ptr,multipart->prefix.data(),multipart->prefix.size(),gate)||
      !send_exact(c.ptr,reinterpret_cast<const char*>(multipart->wav.data()),

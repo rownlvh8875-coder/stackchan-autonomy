@@ -950,7 +950,7 @@ extern "C" esp_err_t esp_transport_ws_set_config(esp_transport_handle_t ws,
 extern "C" int esp_transport_connect(esp_transport_handle_t ws, const char* host, int port,
                                      int timeout) {
   assert(ws == &ws_socket && std::string_view(host) == "api.openai.com" && port == 443);
-  assert(timeout == 1500 && !setup_usb && !mic_open && !amp_open && !speech_connected);
+  assert(timeout == 6000 && !setup_usb && !mic_open && !amp_open && !speech_connected);
   assert(calls == 3 * plays + failed_calls + 2);
   ++calls;
   speech_connected = true;

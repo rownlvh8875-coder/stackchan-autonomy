@@ -39,7 +39,7 @@ extern "C" int64_t esp_timer_get_time() { return (1000 + elapsed_ms) * 1000; }
 extern "C" esp_err_t esp_crt_bundle_attach(void*) { return ESP_OK; }
 
 extern "C" esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t* config) {
-  assert(config->method == HTTP_METHOD_POST && config->timeout_ms == 1500);
+  assert(config->method == HTTP_METHOD_POST && config->timeout_ms == 6000);
   assert(config->crt_bundle_attach == esp_crt_bundle_attach && config->disable_auto_redirect);
   assert(std::string_view(config->host) == "api.openai.com");
   assert(std::string_view(config->path) == "/v1/responses");
@@ -53,6 +53,11 @@ extern "C" esp_err_t esp_http_client_open(esp_http_client_handle_t h, int size) 
   assert(h == &client && permits == 1 && size > 0 && !opens++);
   return ESP_OK;
 }
+extern "C" esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t h, int timeout) {
+  assert(h == &client && opens == 1 && writes == 0 && timeout == 1500);
+  h->config.timeout_ms = timeout;
+  return ESP_OK;
+}
 extern "C" int esp_http_client_write(esp_http_client_handle_t h, const char* data, int size) {
   assert(h == &client && size > 0 && opens == 1 && !writes++);
   assert(std::string_view(data, size).find("synthetic question") != std::string_view::npos);
@@ -60,6 +65,7 @@ extern "C" int esp_http_client_write(esp_http_client_handle_t h, const char* dat
 }
 extern "C" int64_t esp_http_client_fetch_headers(esp_http_client_handle_t h) {
   assert(h == &client && writes == 1 && !stopped && elapsed_ms < 30000);
+  assert(h->config.timeout_ms == 1500); // STOP is checked at least this often.
   if (++headers == 1) {
     esp_http_client_event_t event{HTTP_EVENT_ON_HEADER, h->config.user_data, "content-type",
                                   "application/json"};

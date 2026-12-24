@@ -88,7 +88,7 @@ extern "C" esp_err_t esp_transport_ws_set_auth(esp_transport_handle_t t, const c
   return ESP_OK;
 }
 extern "C" int esp_transport_connect(esp_transport_handle_t t, const char* host, int port, int timeout) {
-  assert(t == &ws && port == 443 && timeout == 1500 && spends == 1 && authorized);
+  assert(t == &ws && port == 443 && timeout == 6000 && spends == 1 && authorized);
   assert(std::string_view(host) == "api.openai.com" && !connects++);
   return scenario == Case::missing_model || scenario == Case::denied_model ? -1 : 0;
 }
