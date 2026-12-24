@@ -21,6 +21,7 @@ bool refused(uint32_t line = __builtin_LINE()) {
 constexpr char kHost[] = "api.openai.com";
 constexpr char kUpgradePathPrefix[] = "/v1/realtime?model=";
 constexpr int kConnectAttempts = 3;
+constexpr uint32_t kWeakSignal = 70; // -dBm, measured just before the answer request.
 constexpr int kConnectTimeoutMs = 6000; // Long enough for one lost first packet.
 constexpr int kReadTimeoutMs = 250;
 constexpr int kWriteTimeoutMs = 1500;
@@ -146,7 +147,10 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
       request.deadline_ms - request.started_ms > 30000U || !spend_dispatch) return refused();
   LiveIoGate gate(network_ready, consent, stop, request.deadline_ms);
   if (!live_time(gate, request.started_ms)) return refused();
-  auto body = K151RealtimeSpeechExchange::response_request(request.voice, request.text);
+  // Telephone-quality audio is a sixth of the size. Use it only where the full
+  // answer would not arrive in time.
+  const bool compact = TurnTrace::read()[std::size_t(TurnTrace::Part::signal)] >= kWeakSignal;
+  auto body = K151RealtimeSpeechExchange::response_request(request.voice, request.text, compact);
   if (!body) return refused();
   WipedBody wipe_body{*body};
   // Retain the fixed prefix in the linked image for offline artifact inspection.
@@ -157,7 +161,6 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
       !live_time(gate, request.started_ms)) return refused();
   // Nothing is asked of the model before the upgrade is accepted, so a connection
   // that got no answer at all may be tried again.
-  const RadioQuiet quiet(TurnTrace::turn() % 2 == 1);
   prepare_connection(kHost);
   int connected = -1;
   for (int attempt = 0; attempt < kConnectAttempts && connected != 0; ++attempt) {
@@ -179,7 +182,7 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
   const auto auth_cleared = esp_transport_ws_set_auth(socket.ws, nullptr);
   if (connected != 0 || upgrade_status != 101 || auth_cleared != ESP_OK) return refused();
 
-  K151RealtimeSpeechExchange exchange;
+  K151RealtimeSpeechExchange exchange(compact);
   ReceiveBuffer receive;
   using State = K151RealtimeSpeechExchange::State;
   while (live_time(gate, request.started_ms) && receive.read(socket, gate, request.started_ms, exchange)) {

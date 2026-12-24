@@ -1,7 +1,7 @@
 """Run one whole robot turn from the PC: speech to text, GPT answer, answer to speech.
 
-Every request is byte-for-byte what the robot sends. One run makes three small
-paid requests. The key is read like agent_request_check.py and is never printed.
+Every request is byte-for-byte what the robot sends. One run makes four small
+paid requests, the last with the compact speech used on a weak link. The key is read like agent_request_check.py and is never printed.
 Raw server replies are saved so that the robot's own decoders can read them back.
 """
 
@@ -185,9 +185,11 @@ def transcription_request(pcm: bytes, fixture: Path = STT_FIXTURE) -> bytes:
     return parts["prefix"].encode() + speech_wav(pcm) + parts["suffix"].encode()
 
 
-def speech_request(text: str) -> str:
+def speech_request(text: str, compact: bool = False) -> str:
     body = json.loads(SPEECH_FIXTURE.read_text(encoding="utf-8"))
     body["response"]["input"][0]["content"][0]["text"] = text
+    if compact:  # What the robot asks for on a weak link.
+        body["response"]["audio"]["output"]["format"] = {"type": "audio/pcmu"}
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -199,7 +201,7 @@ def post(url: str, body: bytes, content_type: str, key: str) -> bytes:
         return response.read(256 * 1024 + 1)
 
 
-async def speak(text: str, key: str, events: Path) -> dict:
+async def speak(text: str, key: str, events: Path, compact: bool = False) -> dict:
     import websockets
 
     url = "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini"
@@ -213,7 +215,7 @@ async def speak(text: str, key: str, events: Path) -> dict:
                 log.write(message + "\n")
                 event = json.loads(message)
                 if event["type"] == "session.created" and not sent:
-                    await socket.send(speech_request(text))
+                    await socket.send(speech_request(text, compact))
                     sent = True
                 elif event["type"] == "response.output_audio.delta":
                     audio += len(event["delta"]) * 3 // 4
@@ -223,7 +225,7 @@ async def speak(text: str, key: str, events: Path) -> dict:
                     status = event["response"]["status"]
                     if status != "completed" or not audio:
                         raise ValueError(f"speech ended as {status}")
-                    return {"audio_seconds": round(audio / 2 / RATE, 1)}
+                    return {"audio_seconds": round(audio / (8000 if compact else 2 * RATE), 1)}
 
 
 def main() -> int:
@@ -256,6 +258,8 @@ def main() -> int:
         stage, started = "synthesize", time.monotonic()
         result |= asyncio.run(speak(answer, key, args.save / "synthesize.jsonl"))
         result["synthesize_s"] = round(time.monotonic() - started, 1)
+        stage, compact = "synthesize_compact", args.save / "synthesize_compact.jsonl"
+        result["compact_seconds"] = asyncio.run(speak(answer, key, compact, True))["audio_seconds"]
     except urllib.error.HTTPError as error:
         detail = json.loads(error.read(65536) or b"{}").get("error") or {}
         result |= {"failed": stage, "http": error.code}

@@ -48,6 +48,10 @@ def test_requests_match_the_firmware(firmware, kind, fixture):
     assert json.loads(firmware(kind)) == json.loads(fixture.read_text(encoding="utf-8"))
 
 
+def test_compact_speech_request_matches_the_firmware(firmware):
+    assert json.loads(firmware("compact")) == json.loads(tool.speech_request("질문", compact=True))
+
+
 def _decode(wav):
     """Independent IMA ADPCM decoder for the upload layout."""
     assert wav[:4] == b"RIFF" and wav[8:16] == b"WAVEfmt "

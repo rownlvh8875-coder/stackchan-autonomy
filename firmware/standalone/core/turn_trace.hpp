@@ -17,11 +17,11 @@ class TurnTrace final {
   // describe the latest connection: ESP-TLS error, mbedTLS error, certificate
   // flags, socket errno, name lookup and connect time, whether TLS was up, free
   // and largest internal heap before connecting, Wi-Fi signal in -dBm, how many
-  // times the connection was tried, body bytes sent (received for speech), whether USB was
-  // silenced meanwhile, and a number that tells one question from the next.
+  // times the connection was tried, body bytes sent (received for speech), and a
+  // number that tells one question from the next.
   enum class Part : uint8_t { stage, http, request, transport, bridge, audio_ms, tls, mbedtls,
-    cert, sock, lookup_ms, connect_ms, connected, heap_free, heap_largest, signal, attempts, sent, usb_quiet, turn };
-  static constexpr std::size_t kParts = 20;
+    cert, sock, lookup_ms, connect_ms, connected, heap_free, heap_largest, signal, attempts, sent, turn };
+  static constexpr std::size_t kParts = 19;
 
   static void begin(uint32_t audio_ms) {
     const auto next = turn() + 1;

@@ -9,8 +9,9 @@
 using namespace stackchan::standalone;
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
-  if (std::string_view(argv[1]) == "speech") {
-    const auto body = K151RealtimeSpeechExchange::response_request("marin", "질문");
+  const std::string_view kind(argv[1]);
+  if (kind == "speech" || kind == "compact") {
+    const auto body = K151RealtimeSpeechExchange::response_request("marin", "질문", kind == "compact");
     if (!body) return 1;
     std::cout << *body;
     return 0;

@@ -12,16 +12,4 @@ void prepare_connection(const char* host);
 // Takes the transport's ESP-TLS error handle, or null.
 void note_connection_error(void* handle);
 uint32_t elapsed_ms_since(int64_t start_us);
-// The ESP32-S3 USB pins sit close to the 2.4 GHz radio. While active, the port is
-// off the bus and the PC sees the robot unplugged. Power is not affected.
-class RadioQuiet final {
- public:
-  explicit RadioQuiet(bool active);
-  ~RadioQuiet();
-  RadioQuiet(const RadioQuiet&) = delete;
-  RadioQuiet& operator=(const RadioQuiet&) = delete;
-
- private:
-  bool active_;
-};
 } // namespace stackchan::standalone

@@ -7,7 +7,6 @@
 #include <esp_timer.h>
 #include <esp_tls.h>
 #include <esp_wifi.h>
-#include <hal/usb_serial_jtag_ll.h>
 #include <lwip/netdb.h>
 #include <utility>
 
@@ -17,14 +16,6 @@ using Part = TurnTrace::Part;
 uint32_t elapsed_ms_since(int64_t start_us) {
   return static_cast<uint32_t>(
       std::clamp<int64_t>((esp_timer_get_time() - start_us) / 1000, 0, UINT32_MAX));
-}
-
-RadioQuiet::RadioQuiet(bool active) : active_(active) {
-  TurnTrace::set(Part::usb_quiet, active_);
-  if (active_) usb_serial_jtag_ll_phy_enable_pad(false);
-}
-RadioQuiet::~RadioQuiet() {
-  if (active_) usb_serial_jtag_ll_phy_enable_pad(true);
 }
 
 void prepare_connection(const char* host) {

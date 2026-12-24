@@ -137,6 +137,28 @@ static void realtime_audio_format() {
  assert(terminal_conflict.take_pcm().empty());
 }
 
+static void compact_speech() {
+ using Speech = K151RealtimeSpeechExchange;
+ const auto request = Speech::response_request("marin", "답변", true);
+ assert(request && request->find(R"("format":{"type":"audio/pcmu"},"voice":"marin")") != std::string::npos);
+ constexpr auto session = R"({"type":"session.created","session":{"type":"realtime","audio":{"output":{"format":{"type":"audio/pcm","rate":24000}}}}})";
+ const std::string head = R"({"type":"response.created","response":{"id":"resp_a","status":"in_progress","metadata":{"stackchan":"speech"})";
+ const std::string pcmu = head + R"(,"audio":{"output":{"format":{"type":"audio/pcmu"}}}}})";
+ for (const auto& other : {head + "}}", head + R"(,"audio":{"output":{"format":{"type":"audio/pcm","rate":24000}}}}})"}) {
+  Speech speech(true); // Never play one format as the other.
+  assert(speech.accept(bytes(session)) && speech.begin_response() && !speech.accept(bytes(other)));
+ }
+ Speech speech(true);
+ assert(speech.accept(bytes(session)) && speech.begin_response() && speech.accept(bytes(pcmu)));
+ // Largest negative, largest positive and silence: an odd byte count is fine here.
+ assert(speech.accept(bytes(R"({"type":"response.output_audio.delta","response_id":"resp_a","item_id":"msg_a","output_index":0,"content_index":0,"delta":"AID/"})")));
+ assert(speech.accept(bytes(R"({"type":"response.output_audio.done","response_id":"resp_a","item_id":"msg_a","output_index":0,"content_index":0})")));
+ assert(speech.accept(bytes(R"({"type":"response.done","response":{"id":"resp_a","status":"completed","audio":{"output":{"format":{"type":"audio/pcmu"}}}}})")));
+ std::vector<int16_t> pcm;
+ assert(K151VoiceDecoder::speech_pcm(speech.take_pcm(), pcm));
+ assert((pcm == std::vector<int16_t>{-32124, -10708, 10708, 32124, 21416, 10708, 0, 0, 0}));
+}
+
 static void agent_replies() {
  using stackchan::standalone::AgentReply;
  using stackchan::standalone::AgentMemoryAction;
@@ -176,6 +198,7 @@ static void agent_replies() {
 }
 
 int main(){
+ compact_speech();
  std::string answer;
  assert(K151VoiceDecoder::transcription(bytes(R"({"text":"안녕하세요"})"),answer));
  assert(answer=="안녕하세요");

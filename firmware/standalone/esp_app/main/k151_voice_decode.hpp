@@ -27,13 +27,15 @@ class K151RealtimeSpeechExchange final {
   static constexpr std::size_t kMaxEventBytes = 32 * 1024;
   enum class State { connecting, ready, waiting_response, audio, audio_done, complete, failed };
 
-  K151RealtimeSpeechExchange() = default;
+  // Compact speech arrives as 8 kHz G.711 and is returned as 24 kHz PCM too.
+  explicit K151RealtimeSpeechExchange(bool compact = false) : compact_(compact) {}
   ~K151RealtimeSpeechExchange();
   K151RealtimeSpeechExchange(const K151RealtimeSpeechExchange&) = delete;
   K151RealtimeSpeechExchange& operator=(const K151RealtimeSpeechExchange&) = delete;
 
   static std::optional<std::string> response_request(std::string_view voice,
-                                                     std::string_view answer);
+                                                     std::string_view answer,
+                                                     bool compact = false);
   bool begin_response();
   bool accept(std::span<const uint8_t> message);
   State state() const { return state_; }
@@ -42,6 +44,7 @@ class K151RealtimeSpeechExchange final {
 
  private:
   bool fail();
+  const bool compact_;
   State state_ = State::connecting;
   bool conversation_created_ = false;
   bool session_pcm24k_ = false;

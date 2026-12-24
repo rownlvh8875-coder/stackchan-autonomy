@@ -261,7 +261,7 @@ def start_and_talk(python):
 
 def check_voice_chain(python):
     """Send the robot's three requests from the PC before touching the robot."""
-    print("\n 듣기, 답, 말하기 요청을 로봇과 같은 형식으로 한 번씩 확인합니다.", flush=True)
+    print("\n 듣기, 답, 말하기 요청을 로봇과 같은 형식으로 확인합니다.", flush=True)
     tools()
     from speech_check import make_lines
 
@@ -306,7 +306,7 @@ def install():
 
  1. 와이파이 비밀번호와 OpenAI 키를 로봇 안에 암호 없이 저장합니다.
     로봇을 USB로 읽을 수 있는 사람은 그 값을 볼 수 있습니다.
- 2. 설치 전에 유료 요청을 세 번(듣기, 답, 말하기) 보내 확인하고, 그 뒤에는 부를 때마다 보냅니다.
+ 2. 설치 전에 유료 요청을 네 번(듣기, 답, 말하기 두 가지) 보내 확인하고, 그 뒤에는 부를 때마다 보냅니다.
     한도는 1분 6번(지금 2번), 1시간 30번, 하루 100번입니다.
  3. 대답한 뒤 8초 동안은 부르지 않아도 주변 말을 듣고 OpenAI로 보냅니다.
  4. 로봇의 앱 영역(OTA1)을 바꿉니다. 순정 백업으로 되돌릴 수 있습니다.

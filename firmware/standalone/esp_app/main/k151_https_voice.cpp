@@ -170,7 +170,6 @@ bool K151HttpsVoicePort::post_once(
     esp_http_client_set_header(c.ptr,"Accept",
       req.endpoint==httpwire::Endpoint::speech?
         "application/octet-stream":"application/json")!=ESP_OK)return refused();
- const RadioQuiet quiet(TurnTrace::turn()%2==1);
  // Only a connection that never came up is tried again. Nothing of the request
  // has left the robot by then, so it cannot be charged twice.
  prepare_connection(kHost);

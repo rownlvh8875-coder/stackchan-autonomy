@@ -68,7 +68,7 @@ bool number_is(const cJSON* value, int expected) {
  return cJSON_IsNumber(value) && value->valuedouble == expected;
 }
 
-enum class OutputFormat { absent, pcm24k, invalid };
+enum class OutputFormat { absent, pcm24k, pcmu, invalid };
 
 OutputFormat output_format(const cJSON* object) {
  for (const auto* key : {"audio", "output", "format"}) {
@@ -79,6 +79,7 @@ OutputFormat output_format(const cJSON* object) {
  }
  if (has_string(object, "type", "audio/pcm") && number_is(get(object, "rate"), 24000))
   return OutputFormat::pcm24k;
+ if (has_string(object, "type", "audio/pcmu")) return OutputFormat::pcmu;
  return OutputFormat::invalid;
 }
 
@@ -143,6 +144,29 @@ bool append_base64(std::string_view encoded, std::vector<uint8_t>& pcm) {
   pcm[output++] = static_cast<uint8_t>((c << 6) | d);
  }
  return true;
+}
+
+constexpr size_t kCompactRatio = 6; // One 8 kHz byte becomes three 16-bit samples.
+
+int32_t pcmu_sample(uint8_t code) {
+ const unsigned bits = static_cast<uint8_t>(~code);
+ const int32_t size = static_cast<int32_t>((((bits & 15U) << 3U) + 132U) << ((bits >> 4U) & 7U)) - 132;
+ return bits & 0x80U ? -size : size;
+}
+
+std::vector<uint8_t> expand_pcmu(std::span<const uint8_t> compact) {
+ std::vector<uint8_t> out;
+ out.reserve(compact.size() * kCompactRatio);
+ for (size_t i = 0; i < compact.size(); ++i) {
+  const int32_t here = pcmu_sample(compact[i]);
+  const int32_t next = pcmu_sample(compact[std::min(i + 1, compact.size() - 1)]);
+  for (int32_t third = 0; third < 3; ++third) {
+   const auto value = static_cast<uint16_t>(here + (next - here) * third / 3);
+   out.push_back(static_cast<uint8_t>(value & 0xffU));
+   out.push_back(static_cast<uint8_t>(value >> 8U));
+  }
+ }
+ return out;
 }
 
 bool auxiliary_event(std::string_view type) {
@@ -285,13 +309,15 @@ K151RealtimeSpeechExchange::~K151RealtimeSpeechExchange() {
 }
 
 std::optional<std::string> K151RealtimeSpeechExchange::response_request(
-    std::string_view voice, std::string_view answer) {
+    std::string_view voice, std::string_view answer, bool compact) {
  if (!httpwire::identifier(voice) || !valid_bounded_utf8(answer, 300)) return std::nullopt;
  return R"({"type":"response.create","response":{"conversation":"none",)"
         R"("metadata":{"stackchan":"speech"},"output_modalities":["audio"],)"
         R"("max_output_tokens":750,"tools":[],"tool_choice":"none",)"
         R"("instructions":"Read the text in the input aloud as written. Do not answer it or add words.",)"
-        R"("audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":)" +
+        R"("audio":{"output":{"format":)" +
+        std::string(compact ? R"({"type":"audio/pcmu"})" : R"({"type":"audio/pcm","rate":24000})") +
+        R"(,"voice":)" +
         httpwire::json_quote(voice) +
         R"(}},"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":)" +
         httpwire::json_quote(answer) + "}]}]}}";
@@ -351,10 +377,10 @@ bool K151RealtimeSpeechExchange::accept(std::span<const uint8_t> message) {
   const auto format = output_format(response);
   // When the response omits its format, both the request and the session
   // must specify 24 kHz PCM.
-  const bool pcm24k = format == OutputFormat::pcm24k ||
-                     (format == OutputFormat::absent && session_pcm24k_);
+  const bool expected = compact_ ? format == OutputFormat::pcmu :
+      format == OutputFormat::pcm24k || (format == OutputFormat::absent && session_pcm24k_);
   if (!httpwire::identifier(id) || !has_string(response, "status", "in_progress") ||
-      !has_string(get(response, "metadata"), "stackchan", "speech") || !pcm24k)
+      !has_string(get(response, "metadata"), "stackchan", "speech") || !expected)
    return fail();
   response_id_ = id;
   state_ = State::audio;
@@ -379,17 +405,23 @@ bool K151RealtimeSpeechExchange::accept(std::span<const uint8_t> message) {
      !number_is(get(root.get(), "content_index"), 0) ||
      (!item_id_.empty() && item_id != item_id_)) return fail();
  if (type == "response.output_audio.done") {
-  if (pcm_.empty() || (pcm_.size() & 1U)) return fail();
+  if (pcm_.empty() || (!compact_ && (pcm_.size() & 1U))) return fail();
   state_ = State::audio_done;
   return true;
  }
- if (!append_base64(string_value(get(root.get(), "delta")), pcm_)) return fail();
+ if (!append_base64(string_value(get(root.get(), "delta")), pcm_) ||
+     (compact_ && pcm_.size() > httpwire::kMaxSpeechBytes / kCompactRatio)) return fail();
  if (item_id_.empty()) item_id_ = item_id;
  return true;
 }
 
 std::vector<uint8_t> K151RealtimeSpeechExchange::take_pcm() {
- return state_ == State::complete ? std::exchange(pcm_, {}) : std::vector<uint8_t>{};
+ if (state_ != State::complete) return {};
+ if (!compact_) return std::exchange(pcm_, {});
+ auto expanded = expand_pcmu(pcm_);
+ wipe_audio_bytes(pcm_);
+ pcm_.clear();
+ return expanded;
 }
 
 bool K151RealtimeSpeechExchange::fail() {
