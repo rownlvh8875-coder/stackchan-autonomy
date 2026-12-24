@@ -12,4 +12,5 @@ void prepare_connection(const char* host) { assert(std::string_view(host) == "ap
 void note_connection_error(void*) {}
 uint32_t elapsed_ms_since(int64_t) { return 0; }
 void pause_link_probe() {}
+bool link_is_weak() { return false; }
 } // namespace stackchan::standalone

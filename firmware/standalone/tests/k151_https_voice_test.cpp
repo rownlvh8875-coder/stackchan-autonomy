@@ -5,6 +5,7 @@
 #include <array>
 #include <cassert>
 #include <cstring>
+#include <utility>
 #include <esp_http_client.h>
 
 using namespace stackchan::standalone;
@@ -26,7 +27,9 @@ int64_t elapsed_ms;
 int permits, opens, writes, headers, reads, closes, cleanups;
 size_t delivered;
 int lost_connections = 0, full_queues = 0, blocked_writes = 0;
-bool fail_after_tls = false;
+int stuck_connections = 0;  // These take part of the body and then nothing more.
+bool open_connection = false;
+bool fail_after_tls = false, took_part = false;
 
 int pause_read(int calls) {
   if (outcome == Outcome::error) return ESP_FAIL;
@@ -54,7 +57,8 @@ extern "C" esp_err_t esp_http_client_set_header(esp_http_client_handle_t, const 
   return ESP_OK;
 }
 extern "C" esp_err_t esp_http_client_open(esp_http_client_handle_t h, int size) {
-  assert(h == &client && permits == 1 && size > 0 && writes == 0);
+  assert(h == &client && permits == 1 && size > 0 && writes == 0 && !open_connection);
+  assert(h->config.timeout_ms == 6000);
   ++opens;
   esp_http_client_event_t event{HTTP_EVENT_ERROR, h->config.user_data, nullptr, nullptr};
   if (opens <= lost_connections) {
@@ -63,15 +67,22 @@ extern "C" esp_err_t esp_http_client_open(esp_http_client_handle_t h, int size) 
   }
   event.event_id = HTTP_EVENT_ON_CONNECTED;
   assert(h->config.event_handler(&event) == ESP_OK);
+  open_connection = !fail_after_tls;
   return fail_after_tls ? ESP_FAIL : ESP_OK;
 }
 extern "C" esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t h, int timeout) {
-  assert(h == &client && opens == lost_connections + 1 && writes == 0 && timeout == 1500);
+  // Reads and writes only on an open connection; connecting has more time.
+  assert(h == &client && writes == 0 && timeout == (open_connection ? 1500 : 6000));
   h->config.timeout_ms = timeout;
   return ESP_OK;
 }
 extern "C" int esp_http_client_write(esp_http_client_handle_t h, const char* data, int size) {
-  assert(h == &client && size > 0 && opens == lost_connections + 1);
+  assert(h == &client && size > 0 && open_connection && !writes);
+  if (opens <= stuck_connections) {
+    if (!std::exchange(took_part, true)) return size / 2;
+    elapsed_ms += 1500;
+    return 0;
+  }
   if (blocked_writes < full_queues) {
     ++blocked_writes;
     elapsed_ms += 1500;
@@ -124,11 +135,13 @@ extern "C" bool esp_http_client_is_complete_data_received(esp_http_client_handle
   return delivered == kReply.size();
 }
 extern "C" esp_err_t esp_http_client_close(esp_http_client_handle_t h) {
-  assert(h == &client && !closes++);
+  assert(h == &client);
+  open_connection = took_part = false;
+  ++closes;
   return ESP_OK;
 }
 extern "C" esp_err_t esp_http_client_cleanup(esp_http_client_handle_t h) {
-  assert(h == &client && closes == 1 && !cleanups++);
+  assert(h == &client && closes >= 1 && !open_connection && !cleanups++);
   return ESP_OK;
 }
 
@@ -175,10 +188,12 @@ int main() {
     assert(permits == 1 && opens == 1 && writes == 1 && headers == 1 && reads == 0 &&
            closes == 1 && cleanups == 1);
   }
-  // A weak link: only a connection that never came up is tried again.
+  // A weak link: a request may start over until its last byte is handed over.
   response_status = 200;
-  for (const auto [lost, full, after_tls, expected] :
-       {std::array{2, 3, 0, 1}, std::array{3, 0, 0, 0}, std::array{0, 0, 1, 0}, std::array{0, 30, 0, 0}}) {
+  for (const auto [lost, full, after_tls, stuck, expected] :
+       {std::array{2, 3, 0, 0, 1}, std::array{3, 0, 0, 0, 0}, std::array{0, 0, 1, 0, 0},
+        std::array{0, 30, 0, 0, 0}, std::array{0, 0, 0, 2, 1}, std::array{0, 0, 0, 3, 0}}) {
+    stuck_connections = stuck;
     phase = Phase::header;
     outcome = Outcome::success;
     lost_connections = lost;
@@ -192,7 +207,8 @@ int main() {
     K151HttpsVoicePort::Reply reply;
     const bool ok = port.post_once(request, "mock-token", [] { return true; }, owner, stopped,
                                    [] { return ++permits == 1; }, reply);
-    assert(ok == (expected == 1) && permits == 1 && closes == 1 && cleanups == 1);
-    assert(opens == std::min(lost + 1, 3) && writes == expected);
+    assert(ok == (expected == 1) && permits == 1 && cleanups == 1 && !open_connection);
+    assert(opens == (expected ? std::max(lost, stuck) + 1 : 3) && writes == expected);
+    assert(closes == opens && elapsed_ms < 30000);
   }
 }

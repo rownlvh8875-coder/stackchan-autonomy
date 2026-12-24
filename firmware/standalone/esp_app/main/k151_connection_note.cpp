@@ -115,6 +115,16 @@ uint32_t elapsed_ms_since(int64_t start_us) {
       std::clamp<int64_t>((esp_timer_get_time() - start_us) / 1000, 0, UINT32_MAX));
 }
 
+// 802.11b alone carried 100 kB in under 1.5 s at -77 dBm on the robot. With the
+// other rates allowed, the same place could barely open a connection.
+bool link_is_weak() {
+  uint8_t protocols = 0;
+  const bool only_b = esp_wifi_get_protocol(WIFI_IF_STA, &protocols) == ESP_OK &&
+                      protocols == WIFI_PROTOCOL_11B;
+  const uint32_t limit = only_b ? 82 : 70; // -dBm
+  return TurnTrace::read()[static_cast<std::size_t>(Part::signal)] >= limit;
+}
+
 void prepare_connection(const char* host) {
   for (const auto part : {Part::tls, Part::mbedtls, Part::cert, Part::sock, Part::connect_ms,
                           Part::connected, Part::attempts, Part::sent}) TurnTrace::set(part, 0);

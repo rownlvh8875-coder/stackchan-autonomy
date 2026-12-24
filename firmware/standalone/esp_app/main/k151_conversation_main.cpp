@@ -165,7 +165,8 @@ class RunReport final {
     shown_ = shown;
     sent_us_ = now;
     // Repeated with every line: the port may be away when a question ends.
-    if (status == K151VoiceStatus::listening) start_link_probe();
+    if (status == K151VoiceStatus::listening || status == K151VoiceStatus::follow_up)
+      start_link_probe();
     if (const auto turn = TurnTrace::turn(); turn != std::exchange(turn_, turn)) note_link_after_turn();
     if (TurnTrace::turn() != 0) report_turn();
     char line[48];

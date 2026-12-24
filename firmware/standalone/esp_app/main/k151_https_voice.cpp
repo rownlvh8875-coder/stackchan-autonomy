@@ -34,9 +34,10 @@ constexpr int64_t kStageMs=30000;
 constexpr int kConnectTimeoutMs=6000;
 constexpr int kIoTimeoutMs=1500;
 constexpr int kConnectAttempts=3;
+constexpr int64_t kStallMs=5000;
 constexpr std::time_t kEarliestTrustedEpoch=1700000000;
 
-struct Headers { std::string media; bool duplicate=false; bool connected=false; };
+struct Headers { std::string media; bool duplicate=false; };
 bool iequals(const char* a,const char* b){
  if(!a||!b)return false;
  for(size_t i=0;;++i){
@@ -51,7 +52,6 @@ esp_err_t on_header(esp_http_client_event_t* e){
  if(e&&e->event_id==HTTP_EVENT_ERROR)note_connection_error(e->data);
  if(e&&e->event_id==HTTP_EVENT_ON_CONNECTED){
   TurnTrace::set(TurnTrace::Part::connected,1);
-  if(e->user_data)static_cast<Headers*>(e->user_data)->connected=true;
  }
  if(!e||e->event_id!=HTTP_EVENT_ON_HEADER||!e->user_data||
     !iequals(e->header_key,"content-type"))return ESP_OK;
@@ -71,21 +71,26 @@ struct Client {
  esp_http_client_handle_t ptr=nullptr;
  ~Client(){if(ptr){(void)esp_http_client_close(ptr);(void)esp_http_client_cleanup(ptr);}}
 };
-bool send_exact(esp_http_client_handle_t c,const char* buf,size_t n,
+enum class Sent { all, stalled, revoked };
+Sent send_exact(esp_http_client_handle_t c,const char* buf,size_t n,
                 LiveIoGate& gate){
  size_t at=0;
+ auto moved=monotonic_ms();
  while(at<n){
-  if(!gate.allowed(static_cast<uint64_t>(monotonic_ms())))return false;
+  const auto now=monotonic_ms();
+  if(!gate.allowed(static_cast<uint64_t>(now)))return Sent::revoked;
+  if(now-moved>=kStallMs)return Sent::stalled;
   const int want=static_cast<int>(std::min(n-at,size_t(1024)));
   const int sent=esp_http_client_write(c,buf+at,want);
   // Zero means the send queue stayed full for one I/O timeout and nothing was
-  // taken. On a weak link that is a pause, bounded by the stage deadline.
+  // taken. On a weak link that is a pause.
   if(sent==0)continue;
-  if(sent<0||sent>want)return false;
+  if(sent<0||sent>want)return Sent::stalled;
+  moved=monotonic_ms();
   at+=static_cast<size_t>(sent);
   TurnTrace::add(TurnTrace::Part::sent,static_cast<uint32_t>(sent));
  }
- return true;
+ return Sent::all;
 }
 }  // namespace
 const char* K151HttpsVoicePort::compiled_link_marker(){
@@ -170,27 +175,36 @@ bool K151HttpsVoicePort::post_once(
     esp_http_client_set_header(c.ptr,"Accept",
       req.endpoint==httpwire::Endpoint::speech?
         "application/octet-stream":"application/json")!=ESP_OK)return refused();
- // Only a connection that never came up is tried again. Nothing of the request
- // has left the robot by then, so it cannot be charged twice.
+ // The request carries its length, so the server cannot act on a part of it. Until
+ // the last byte is handed over, a lost or stuck connection may be replaced
+ // without being charged twice. After that nothing is sent again.
  prepare_connection(kHost);
- bool opened=false;
- for(int attempt=0;attempt<kConnectAttempts&&!opened;++attempt){
+ const auto send_body=[&]{
+  if(!multipart)return send_exact(c.ptr,body.data(),body.size(),gate);
+  auto sent=send_exact(c.ptr,multipart->prefix.data(),multipart->prefix.size(),gate);
+  if(sent==Sent::all)
+   sent=send_exact(c.ptr,reinterpret_cast<const char*>(audio.data()),audio.size(),gate);
+  if(sent==Sent::all)
+   sent=send_exact(c.ptr,multipart->suffix.data(),multipart->suffix.size(),gate);
+  return sent;
+ };
+ bool delivered=false;
+ for(int attempt=0;attempt<kConnectAttempts&&!delivered;++attempt){
   if(!gate.allowed(static_cast<uint64_t>(monotonic_ms())))return refused();
-  headers.connected=false;
+  if(attempt>0&&(esp_http_client_close(c.ptr)!=ESP_OK||
+     esp_http_client_set_timeout_ms(c.ptr,kConnectTimeoutMs)!=ESP_OK))return refused();
   const auto connecting=esp_timer_get_time();
-  opened=esp_http_client_open(c.ptr,static_cast<int>(size))==ESP_OK;
+  const bool opened=esp_http_client_open(c.ptr,static_cast<int>(size))==ESP_OK;
   TurnTrace::set(TurnTrace::Part::connect_ms,elapsed_ms_since(connecting));
-  TurnTrace::add(TurnTrace::Part::connecting_ms, elapsed_ms_since(connecting));
+  TurnTrace::add(TurnTrace::Part::connecting_ms,elapsed_ms_since(connecting));
   TurnTrace::set(TurnTrace::Part::attempts,static_cast<uint32_t>(attempt+1));
-  if(headers.connected&&!opened)return refused();
+  if(!opened)continue;
+  if(esp_http_client_set_timeout_ms(c.ptr,kIoTimeoutMs)!=ESP_OK)return refused();
+  const auto sent=send_body();
+  if(sent==Sent::revoked)return refused();
+  delivered=sent==Sent::all;
  }
- if(!opened||esp_http_client_set_timeout_ms(c.ptr,kIoTimeoutMs)!=ESP_OK)return refused();
- if(multipart){
-  if(!send_exact(c.ptr,multipart->prefix.data(),multipart->prefix.size(),gate)||
-     !send_exact(c.ptr,reinterpret_cast<const char*>(audio.data()),audio.size(),gate)||
-     !send_exact(c.ptr,multipart->suffix.data(),multipart->suffix.size(),gate))
-    return refused();
- }else if(!send_exact(c.ptr,body.data(),body.size(),gate))return refused();
+ if(!delivered)return refused();
  int64_t declared;
  do {
   if(!gate.allowed(static_cast<uint64_t>(monotonic_ms())))return refused();

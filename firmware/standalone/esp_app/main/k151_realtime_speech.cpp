@@ -21,7 +21,6 @@ bool refused(uint32_t line = __builtin_LINE()) {
 constexpr char kHost[] = "api.openai.com";
 constexpr char kUpgradePathPrefix[] = "/v1/realtime?model=";
 constexpr int kConnectAttempts = 3;
-constexpr uint32_t kWeakSignal = 70; // -dBm, measured just before the answer request.
 constexpr int kConnectTimeoutMs = 6000; // Long enough for one lost first packet.
 constexpr int kReadTimeoutMs = 250;
 constexpr int kWriteTimeoutMs = 1500;
@@ -149,7 +148,7 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
   if (!live_time(gate, request.started_ms)) return refused();
   // Telephone-quality audio is a sixth of the size. Use it only where the full
   // answer would not arrive in time.
-  const bool compact = TurnTrace::read()[std::size_t(TurnTrace::Part::signal)] >= kWeakSignal;
+  const bool compact = link_is_weak(); // Measured just before the answer request.
   auto body = K151RealtimeSpeechExchange::response_request(request.voice, request.text, compact);
   if (!body) return refused();
   WipedBody wipe_body{*body};
