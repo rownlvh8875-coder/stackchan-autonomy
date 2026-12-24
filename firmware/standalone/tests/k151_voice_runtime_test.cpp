@@ -851,8 +851,13 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
       assert(ledger && ledger->count() == static_cast<size_t>(plays + failed_turns + 1 + already_charged));
       assert(nvs_commits == plays + failed_turns + 2 - already_charged + combined_after());
     }
-    assert(req.pcm24k.size() == QuestionCapture::kMinVoicedFrames * QuestionCapture::kFrame);
-    for (int16_t sample : req.pcm24k) assert(sample == (plays + failed_turns == 0 ? 2000 : 2400));
+    // The voice, then the short quiet end that conversation mode keeps.
+    constexpr size_t voiced = QuestionCapture::kMinVoicedFrames * QuestionCapture::kFrame;
+    constexpr size_t kept = QuestionCapture::kKeptEndFrames * QuestionCapture::kFrame;
+    assert(req.pcm24k.size() == voiced + kept ||
+           (req.pcm24k.size() == voiced && !installed_conversation()));
+    for (size_t i = 0; i < req.pcm24k.size(); ++i)
+      assert(req.pcm24k[i] == (i >= voiced ? 0 : plays + failed_turns == 0 ? 2000 : 2400));
   }
   // Exactly one prepared agent request per turn, with the previous turn only
   // after it was answered. Trials keep the plain single-question request.

@@ -24,6 +24,10 @@ class QuestionCapture final {
   static constexpr size_t kStartFrames = 3; // 60ms continuous energy
   static constexpr size_t kEndFrames = 25; // 500ms below the energy threshold
   static constexpr size_t kInitialQuietFrames = kEndFrames;
+  // Conversation mode. On the robot, pauses of 580 and 600 ms after a clause cut two
+  // questions in half, so wait a full second. Keep 200 ms of it for soft endings.
+  static constexpr size_t kPatientEndFrames = 50;
+  static constexpr size_t kKeptEndFrames = 10;
   static constexpr uint32_t kDefaultMinRms = 300;
   // Below the session's 8 s recording deadline, with room for scheduling.
   static constexpr size_t kLongQuestionSamples = 370 * kFrame;
@@ -121,10 +125,11 @@ class QuestionCapture final {
     if (voiced) {
       consecutive_silence_ = 0;
       ++voiced_frames_;
-    } else if (++consecutive_silence_ >= kEndFrames &&
+    } else if (++consecutive_silence_ >= (answer_long_ ? kPatientEndFrames : kEndFrames) &&
                (!answer_long_ || voiced_frames_ >= kMinVoicedFrames ||
                 used_ >= kMaxSparseSamples)) {
-      constexpr size_t tail = kEndFrames * kFrame;
+      const size_t tail =
+          (answer_long_ ? kPatientEndFrames - kKeptEndFrames : kEndFrames) * kFrame;
       wipe_pcm(used_samples().last(tail));
       used_ -= tail;
       if (used_ == 0) return reject();

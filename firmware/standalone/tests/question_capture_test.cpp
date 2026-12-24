@@ -55,11 +55,20 @@ int main() {
     open(cap, murmur);
     for (int i = 0; i < 3; ++i) (void)cap.push(soft, false, false);
     assert(cap.status() == CaptureResult::speech_started);
-    for (size_t i = 0; i < 2 * QuestionCapture::kEndFrames; ++i)
+    for (size_t i = 0; i < 2 * QuestionCapture::kPatientEndFrames; ++i)
       assert(cap.push(murmur, false, false) == CaptureResult::speech_started);
     for (size_t i = 3; i < QuestionCapture::kMinVoicedFrames; ++i) (void)cap.push(soft, false, false);
-    for (size_t i = 0; i < QuestionCapture::kEndFrames; ++i) (void)cap.push(murmur, false, false);
+    for (size_t i = 0; i < QuestionCapture::kPatientEndFrames; ++i) (void)cap.push(murmur, false, false);
     assert(cap.status() == CaptureResult::ready);
+    // A breath between two clauses does not end the question.
+    open(cap, murmur);
+    for (size_t i = 0; i < QuestionCapture::kMinVoicedFrames; ++i) (void)cap.push(soft, false, false);
+    for (int i = 0; i < 40; ++i) // 800 ms
+      assert(cap.push(murmur, false, false) == CaptureResult::speech_started);
+    for (size_t i = 0; i < QuestionCapture::kMinVoicedFrames; ++i) (void)cap.push(soft, false, false);
+    for (size_t i = 1; i < QuestionCapture::kPatientEndFrames; ++i)
+      assert(cap.push(murmur, false, false) == CaptureResult::speech_started);
+    assert(cap.push(murmur, false, false) == CaptureResult::ready);
     // Only a click: closed after three seconds, so the turn cannot hang.
     open(cap, murmur);
     for (int i = 0; i < 3; ++i) (void)cap.push(soft, false, false);
@@ -75,10 +84,11 @@ int main() {
       for (int i = 0; i < 40; ++i) (void)early.push(murmur, false, false);
       for (int i = 0; i < 5; ++i) assert(early.push(onset, false, false) == CaptureResult::listening);
       for (size_t i = 0; i < QuestionCapture::kMinVoicedFrames; ++i) (void)early.push(soft, false, false);
-      for (size_t i = 0; i < QuestionCapture::kEndFrames; ++i) (void)early.push(murmur, false, false);
+      for (size_t i = 0; i < QuestionCapture::kPatientEndFrames; ++i) (void)early.push(murmur, false, false);
       const auto heard = early.audio();
       constexpr auto frame = QuestionCapture::kFrame;
-      assert(heard.size() == QuestionCapture::kLeadSamples + QuestionCapture::kMinVoicedFrames * frame);
+      assert(heard.size() == QuestionCapture::kLeadSamples +
+                                 (QuestionCapture::kMinVoicedFrames + QuestionCapture::kKeptEndFrames) * frame);
       assert(heard[0] == 20 && heard[20 * frame - 1] == 20 && heard[20 * frame] == 50 && heard[25 * frame] == 160);
     }
     // In a noisier room the same soft sound stays below the raised level, and the
