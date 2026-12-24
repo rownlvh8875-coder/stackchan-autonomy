@@ -11,4 +11,5 @@ namespace stackchan::standalone {
 void prepare_connection(const char* host) { assert(std::string_view(host) == "api.openai.com"); }
 void note_connection_error(void*) {}
 uint32_t elapsed_ms_since(int64_t) { return 0; }
+void pause_link_probe() {}
 } // namespace stackchan::standalone

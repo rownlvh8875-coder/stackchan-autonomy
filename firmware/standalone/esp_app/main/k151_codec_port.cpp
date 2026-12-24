@@ -5,6 +5,7 @@
 // Nothing invokes hardware operations from app_main.
 #include "k151_codec_port.hpp"
 #include "end_trace.hpp"
+#include "turn_trace.hpp"
 #include "k151_board_bus.hpp"
 #include "k151_contract.hpp"
 #include "pcm_frame.hpp"
@@ -762,9 +763,16 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
   speaker_startup_ = out_control_.start_aw88298_low_volume(
       allowed, esp_timer_get_time, [] { vTaskDelay(1); }, read_voltage, read_followup);
 #else
-  speaker_startup_ =
-      out_control_.start_aw88298_low_volume(allowed, esp_timer_get_time, [] { vTaskDelay(1); });
+  // The supply indicator cleared after up to 1.7 ms in the bench trials. With the
+  // radio busy it may take longer. The amplifier stays powered down until then.
+  speaker_startup_ = out_control_.start_aw88298_low_volume(
+      allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000);
 #endif
+  TurnTrace::set(TurnTrace::Part::amp_stage, static_cast<uint32_t>(speaker_startup_.stage));
+  TurnTrace::set(TurnTrace::Part::amp_exit, static_cast<uint32_t>(speaker_startup_.clock_wait_exit));
+  TurnTrace::set(TurnTrace::Part::amp_flags, speaker_startup_.protection_flags);
+  TurnTrace::set(TurnTrace::Part::amp_settle_us,
+                 static_cast<uint32_t>(std::max<int32_t>(speaker_startup_.clock_ready_after_uvls_us, 0)));
   return speaker_startup_.stage == Stage::none ? true : fail();
 }
 

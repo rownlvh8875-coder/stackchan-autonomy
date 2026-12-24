@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "k151_speaker_startup_stage.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -99,7 +100,8 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
   template <typename Allowed, typename Clock, typename Pause, typename VoltageRead = std::nullptr_t,
             typename StatusRead = std::nullptr_t>
   [[nodiscard]] K151SpeakerStartupDiagnostic start_aw88298_low_volume(Allowed allowed, Clock clock,
-      Pause pause, VoltageRead read_voltage = nullptr, StatusRead read_followup = nullptr) {
+      Pause pause, VoltageRead read_voltage = nullptr, StatusRead read_followup = nullptr,
+      int64_t undervoltage_limit_us = 2'000) {
     using Stage = K151SpeakerStartupStage;
     using Exit = K151ClockWaitExit;
     using Sample = K151ClockWaitSample;
@@ -186,9 +188,10 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
         const auto elapsed = sampled - stage_started;
         if (protection_flags) {
           // During the existing clock setup interval, an isolated UVLS keeps
-          // the output powered down and muted. All other faults stop now.
+          // the output powered down and muted. All other faults stop now. The
+          // caller may wait longer for the supply, never with the output on.
           if (operating || (status & kSwitching) || protection_flags != kUnderVoltage ||
-              elapsed >= kStageSettleUs) {
+              elapsed >= std::max(kStageSettleUs, undervoltage_limit_us)) {
             wait_exit = Exit::protection_active;
             return false;
           }

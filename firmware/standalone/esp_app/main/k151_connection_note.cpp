@@ -18,6 +18,7 @@ using Part = TurnTrace::Part;
 namespace {
 std::atomic<uint32_t> echo_sent{0}, echo_got{0}, echo_ms{0};
 esp_ping_handle_t probe = nullptr;
+std::atomic_bool paused{false};
 
 void on_echo(esp_ping_handle_t session, void*) {
   uint32_t took = 0;
@@ -38,7 +39,10 @@ void take_link(Part sent, Part got, Part mean) {
 } // namespace
 
 void start_link_probe() {
-  if (probe) return;
+  if (probe) {
+    if (paused.exchange(false)) (void)esp_ping_start(probe);
+    return;
+  }
   esp_netif_ip_info_t address{};
   const auto station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
   if (!station || esp_netif_get_ip_info(station, &address) != ESP_OK || address.gw.addr == 0) return;
@@ -56,6 +60,10 @@ void start_link_probe() {
     return;
   }
   (void)esp_ping_start(probe);
+}
+
+void pause_link_probe() {
+  if (probe && !paused.exchange(true)) (void)esp_ping_stop(probe);
 }
 
 void note_link_after_turn() { take_link(Part::busy_sent, Part::busy_got, Part::busy_ms); }

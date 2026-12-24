@@ -200,6 +200,7 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
       if (!now) return refused();
       completed_ms = *now;
       pcm24k = exchange.take_pcm();
+      pause_link_probe();
       return !pcm24k.empty();
     }
   }
