@@ -51,6 +51,11 @@ constexpr int kBoardReadTimeoutMs = 30;
 constexpr int64_t kStandbySwitchLimitUs = 10'000;
 constexpr unsigned kStandbySwitchPollLimit = 8;
 constexpr uint32_t kStandbySwitchPollPauseUs = 1'000;
+#ifndef STACKCHAN_K151_SPEAKER_PROBE
+// Survives restarts, not a power loss, so the muted output test cannot repeat.
+constexpr uint32_t kMutedProbeSpent = 0x4d505231;
+RTC_NOINIT_ATTR uint32_t muted_probe_spent;
+#endif
 constexpr uint8_t kAmpResetBit = 1 << 2; // AW9523 P0_2 -> AW88298 RSTN.
 constexpr uint8_t kP0Output = 0x02;
 
@@ -840,6 +845,29 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
       for (int ms = 0; ms < 5; ++ms) vTaskDelay(pdMS_TO_TICKS(1));
     };
     if (!out_control_.reset_aw88298_in_standby(allowed, settle)) break;
+  }
+  if (speaker_startup_.stage == Stage::wait_clock &&
+      speaker_startup_.clock_wait_exit == K151ClockWaitExit::protection_active &&
+      speaker_startup_.protection_flags == aw88298_protection::boost_overcurrent &&
+      muted_probe_spent != kMutedProbeSpent) {
+    // Once per power-on, whatever the outcome. Nothing may delay the power-down.
+    muted_probe_spent = kMutedProbeSpent;
+    const auto priority = uxTaskPriorityGet(nullptr);
+    vTaskPrioritySet(nullptr, configMAX_PRIORITIES - 1);
+    const auto probe = out_control_.probe_muted_output(allowed, esp_timer_get_time);
+    vTaskPrioritySet(nullptr, priority);
+    TurnTrace::set(TurnTrace::Part::amp_probe, static_cast<uint32_t>(probe.result));
+    TurnTrace::set(TurnTrace::Part::amp_probe_us, static_cast<uint32_t>(std::max<int32_t>(probe.on_us, 0)));
+    TurnTrace::set(TurnTrace::Part::amp_probe_on, probe.on_status);
+    TurnTrace::set(TurnTrace::Part::amp_probe_off, probe.off_status);
+    // Sound still needs the full start with every protection check clear.
+    using Result = K151CodecControl::MutedProbe::Result;
+    if (probe.result == Result::cleared && !(probe.off_status & aw88298_protection::mask) &&
+        out_control_.request_aw88298_standby()) {
+      for (int rest = 0; rest < kSupplyRestMs && allowed(); ++rest) vTaskDelay(pdMS_TO_TICKS(1));
+      speaker_startup_ = out_control_.start_aw88298_low_volume(
+          allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000, kSettling);
+    }
   }
 #endif
   TurnTrace::set(TurnTrace::Part::amp_stage, static_cast<uint32_t>(speaker_startup_.stage));

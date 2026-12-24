@@ -188,7 +188,9 @@ bool switch_off_seen_with_codec_clock = false;
 std::array<std::array<uint8_t, 2>, 16> amp_registers{};
 unsigned pmic_rails_written = 0;
 uint8_t pmic_rails = 0xbf;
-unsigned amp_resets = 0;
+unsigned amp_resets = 0, muted_on_reads = 0;
+bool probe_cleared = false;
+unsigned task_priority = 5;
 bool speaker_starting = false;  // The SDK call is over; the port alone uses the control.
 std::array<uint8_t, 2> amp_format{0x12, 0x34}, amp_boost{0x06, 0x73};
 unsigned aec_amp_volume_calls = 0;
@@ -328,6 +330,17 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
         bytes[0] |= 0x48;
       }
       if (mode=="conversation_audio_overcurrent_stays" && power==0x42) bytes[0] |= 0x48;
+      if (mode.starts_with("conversation_audio_probe_")) {
+        // Over-current is already shown before the output stage has power.
+        if (power==0x40 && !speaker_unmuted) {
+          assert(amp_registers[0x05][1] & 0x10);
+          speaker_clock_us += 400;
+          ++muted_on_reads;
+          if (mode=="conversation_audio_probe_clears" && muted_on_reads == 4) probe_cleared = true;
+          if (mode=="conversation_audio_probe_other_fault") bytes[1] |= 0x08;
+        }
+        if ((power==0x42 || power==0x40) && !probe_cleared) bytes[0] |= 0x08;
+      }
       if (mode=="conversation_audio_overcurrent_until_reset" && power==0x42 && !amp_resets) bytes[0] |= 0x08;
       // Once the output is enabled, the same over-current stops it at once.
       if (mode=="conversation_audio_overcurrent_enabled" && power==0x40) bytes[0] |= 0x08;
@@ -361,7 +374,8 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
         assert((amp_registers[0x05][1] & 0x10) != 0);
         assert((power == 0x43 && (stored[1] & 0x43) == 0x03) ||
                (power == 0x42 && ((stored[1] & 0x43) == 0x43 ||
-                                  (speaker_unmuted && (stored[1] & 0x43) == 0x40))) ||
+                                  ((speaker_unmuted || mode.starts_with("conversation_audio_probe_")) &&
+                                   (stored[1] & 0x43) == 0x40))) ||
                (power == 0x40 && (stored[1] & 0x43) == 0x42));
         if (mode=="speaker_probe_standby_amplifier_request" && speaker_unmuted && power==0x42)
           return ESP_CODEC_DEV_OK; // Control says success, hardware readback disagrees.
@@ -695,6 +709,8 @@ extern "C" void esp_rom_delay_us(uint32_t us) {
   assert((amp_registers[0x04][1] & 0x43)==0x42 && (amp_registers[0x05][1] & 0x10));
   speaker_clock_us+=us;
 }
+unsigned uxTaskPriorityGet(void*) { return task_priority; }
+void vTaskPrioritySet(void*, unsigned priority) { task_priority = priority; }
 void vTaskDelay(unsigned ticks) {
   assert(!mic_only());
   if (pmic_rails_written == 1) {
@@ -1635,6 +1651,7 @@ int main(int argc,char** argv) {
 
     const bool two_turns = mode.starts_with("conversation_audio_second_");
     const bool recovers = mode == "conversation_audio_supply_recovers" ||
+                          mode == "conversation_audio_probe_clears" ||
                           mode == "conversation_audio_boost_settles" ||
                           mode == "conversation_audio_overcurrent_until_reset";
     const bool should_play = mode == "conversation_audio_transient_uvls" || two_turns || recovers;
@@ -1649,7 +1666,18 @@ int main(int argc,char** argv) {
         assert(startup.settling_uvls_us >= 0 && startup.clock_ready_after_uvls_us == -1);
         assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 3);
         assert(!port.shutdown()); // The original protection fault remains latched.
+      } else if (mode == "conversation_audio_probe_stays" ||
+                 mode == "conversation_audio_probe_other_fault") {
+        const auto trace = TurnTrace::read();
+        const bool stays = mode == "conversation_audio_probe_stays";
+        assert(startup.stage == Stage::wait_clock && startup.protection_flags == 0x0800);
+        assert(trace[size_t(TurnTrace::Part::amp_probe)] == (stays ? 2 : 3));
+        assert(trace[size_t(TurnTrace::Part::amp_probe_us)] < 10'000);
+        assert(muted_on_reads == (stays ? 20 : 1) && task_priority == 5);
+        assert(!port.shutdown());
       } else if (mode == "conversation_audio_overcurrent_stays") {
+        // Two indicators together never reach the muted output test.
+        assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_probe)] == 0);
         assert(startup.stage == Stage::wait_clock && startup.protection_flags == 0x4800);
         assert(!port.shutdown());
       } else if (mode == "conversation_audio_overcurrent_enabled") {
@@ -1671,7 +1699,13 @@ int main(int argc,char** argv) {
     assert(startup.stage == Stage::none && !rx.enabled && tx.enabled);
     if (recovers)
       assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] ==
-             (mode == "conversation_audio_boost_settles" ? 1 : 2));
+             (mode == "conversation_audio_boost_settles" ? 1 :
+              mode == "conversation_audio_probe_clears" ? 3 : 2));
+    if (mode == "conversation_audio_probe_clears") {
+      const auto trace = TurnTrace::read();
+      assert(trace[size_t(TurnTrace::Part::amp_probe)] == 1 && task_priority == 5);
+      assert(trace[size_t(TurnTrace::Part::amp_probe_us)] <= 2'000);
+    }
     // A reset must leave the driver's settings as they were.
     if (amp_resets)
       assert((amp_format == std::array<uint8_t, 2>{0x12, 0x34} &&

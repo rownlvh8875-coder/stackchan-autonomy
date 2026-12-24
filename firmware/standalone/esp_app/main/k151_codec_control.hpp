@@ -96,6 +96,74 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
     return (static_cast<uint32_t>(value[0]) << 8) | value[1];
   }
 
+  // Owner-approved test (2026-12-25): with only the boost over-current indicator
+  // left after clock setup, power the muted output stage for under 10 ms to see
+  // whether the indicator follows once the boost converter runs. It never unmutes,
+  // ends at any other protection flag, and always powers the stage down again.
+  struct MutedProbe {
+    enum class Result : uint8_t { not_run, cleared, stayed, other_fault, failed };
+    Result result = Result::not_run;
+    int32_t on_us = 0;
+    uint16_t on_status = 0, off_status = 0;
+  };
+  static constexpr int64_t kMutedProbeUs = 8'000; // Leaves time for the last two transfers.
+
+  template <typename Allowed, typename Clock>
+  MutedProbe probe_muted_output(Allowed allowed, Clock clock) {
+    using Result = MutedProbe::Result;
+    constexpr uint8_t kPowerMask = 0x43, kConfiguring = 0x42, kOperating = 0x40;
+    constexpr uint16_t kSwitching = 0x0100;
+    MutedProbe probe;
+    std::array<uint8_t, 2> power{}, value{};
+    const auto status = [&](uint16_t& word) {
+      if (read(this, 0x01, 1, value.data(), 2) != ESP_CODEC_DEV_OK) return false;
+      word = (static_cast<uint16_t>(value[0]) << 8) | value[1];
+      return true;
+    };
+    uint16_t before{};
+    if (profile_ != Profile::aw88298_muted_startup || !allowed() || !healthy() ||
+        read(this, 0x05, 1, value.data(), 2) != ESP_CODEC_DEV_OK || !(value[1] & 0x10) ||
+        read(this, 0x04, 1, power.data(), 2) != ESP_CODEC_DEV_OK ||
+        (power[1] & kPowerMask) != kConfiguring || !status(before) || (before & kSwitching) ||
+        (before & aw88298_protection::mask) != aw88298_protection::boost_overcurrent)
+      return probe;
+    const auto off = power;
+    power[1] = (power[1] & ~kPowerMask) | kOperating;
+    verified_ &= ~kPowerVerified;
+    probe.result = Result::stayed;
+    const int64_t started = clock();
+    if (record(base_->write_reg(base_, 0x04, 1, power.data(), 2)) != ESP_CODEC_DEV_OK)
+      probe.result = Result::failed;
+    // The count bounds the loop if the clock never advances.
+    for (int poll = 0; probe.result == Result::stayed && poll < 40; ++poll) {
+      if (!status(probe.on_status) || !allowed()) {
+        probe.result = Result::failed;
+        break;
+      }
+      const uint16_t flags = probe.on_status & aw88298_protection::mask;
+      if (flags & ~aw88298_protection::boost_overcurrent) probe.result = Result::other_fault;
+      else if (!flags && (probe.on_status & kSwitching)) probe.result = Result::cleared;
+      const int64_t now = clock();
+      if (now < started || now - started >= kMutedProbeUs) break;
+    }
+    // Always, even after a bus error.
+    power = off;
+    bool stopped = false;
+    for (int attempt = 0; attempt < 2 && !stopped; ++attempt)
+      stopped = base_->write_reg(base_, 0x04, 1, power.data(), 2) == ESP_CODEC_DEV_OK &&
+                base_->read_reg(base_, 0x04, 1, value.data(), 2) == ESP_CODEC_DEV_OK &&
+                (value[1] & kPowerMask) == kConfiguring;
+    probe.on_us = static_cast<int32_t>(clock() - started);
+    if (!stopped) {
+      (void)record(ESP_CODEC_DEV_DRV_ERR);
+      (void)request_aw88298_standby();
+      probe.result = Result::failed;
+    } else if (!status(probe.off_status)) {
+      probe.result = Result::failed;
+    }
+    return probe;
+  }
+
   template <typename Allowed>
   bool request_aw88298_amplifier_off(Allowed allowed) {
     if (profile_ != Profile::aw88298_muted_startup || !allowed() || !healthy() ||
