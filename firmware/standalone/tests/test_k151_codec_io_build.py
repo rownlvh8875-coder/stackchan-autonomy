@@ -398,6 +398,7 @@ def conversation_audio_binary(tmp_path_factory):
         "supply_recovers",
         "boost_settles",
         "overcurrent_stays",
+        "overcurrent_until_reset",
         "overcurrent_enabled",
         "overtemperature",
         "unarmed",

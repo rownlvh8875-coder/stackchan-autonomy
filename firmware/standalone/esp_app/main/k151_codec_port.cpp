@@ -768,23 +768,32 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
   // converter only then. Wait up to 20 ms for both to clear, as long as the Linux
   // driver of the related AW88395 polls its status. The output is enabled only
   // after a clear reading, and any flag after that stops it at once.
-  // Any other protection flag stops the attempt at once. The amplifier goes
-  // back to verified standby and rests before the next one, so a supply that
-  // sagged under its first charge can recover. The output was never enabled.
-  constexpr int kStartAttempts = 2;
+  // Any other protection flag ends the answer at once. After these two alone the
+  // amplifier goes back to verified standby, rests and is reset to its muted
+  // defaults for another try, as in the bench trial that played a tone right after
+  // a reset. A lasting fault shows again and ends the answer.
+  constexpr int kStartAttempts = 3;
+  constexpr uint16_t kSettling =
+      aw88298_protection::undervoltage | aw88298_protection::boost_overcurrent;
   constexpr int kSupplyRestMs = 60;
+  TurnTrace::set(TurnTrace::Part::amp_standby, out_control_.aw88298_word(0x01));
+  TurnTrace::set(TurnTrace::Part::amp_boost, out_control_.aw88298_word(0x61));
   for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
     TurnTrace::set(TurnTrace::Part::amp_tries, static_cast<uint32_t>(attempt));
     speaker_startup_ = out_control_.start_aw88298_low_volume(
-        allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000,
-        aw88298_protection::undervoltage | aw88298_protection::boost_overcurrent);
+        allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000, kSettling);
+    if (attempt == 1)
+      TurnTrace::set(TurnTrace::Part::amp_first_flags, speaker_startup_.protection_flags);
     if (speaker_startup_.stage != Stage::wait_clock ||
         speaker_startup_.clock_wait_exit != K151ClockWaitExit::protection_active ||
-        attempt == kStartAttempts)
+        (speaker_startup_.protection_flags & ~kSettling) || attempt == kStartAttempts)
       break;
     if (!out_control_.request_aw88298_standby()) break;
     for (int rest = 0; rest < kSupplyRestMs && allowed(); ++rest) vTaskDelay(pdMS_TO_TICKS(1));
-    if (!allowed() || !out_control_.aw88298_standby_verified()) break;
+    const auto settle = [] {
+      for (int ms = 0; ms < 5; ++ms) vTaskDelay(pdMS_TO_TICKS(1));
+    };
+    if (!out_control_.reset_aw88298_in_standby(allowed, settle)) break;
   }
 #endif
   TurnTrace::set(TurnTrace::Part::amp_stage, static_cast<uint32_t>(speaker_startup_.stage));

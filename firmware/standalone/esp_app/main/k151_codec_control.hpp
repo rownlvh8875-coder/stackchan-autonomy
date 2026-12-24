@@ -68,6 +68,34 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
     return mute && power;
   }
 
+  // Returns the chip to its defaults, which are muted and powered down, and
+  // writes the driver's settings back in standby. A lasting fault shows again.
+  template <typename Allowed, typename Pause>
+  bool reset_aw88298_in_standby(Allowed allowed, Pause pause) {
+    if (!allowed() || !aw88298_standby_verified()) return false;
+    constexpr std::array<int, 5> kSettings{0x05, 0x04, 0x06, 0x0c, 0x61};
+    std::array<std::array<uint8_t, 2>, kSettings.size()> saved{};
+    for (std::size_t i = 0; i < kSettings.size(); ++i)
+      if (read(this, kSettings[i], 1, saved[i].data(), 2) != ESP_CODEC_DEV_OK) return false;
+    std::array<uint8_t, 2> reset{0x55, 0xaa};
+    if (!allowed() || write(this, 0x00, 1, reset.data(), 2) != ESP_CODEC_DEV_OK) return false;
+    pause();
+    for (std::size_t i = 0; i < kSettings.size(); ++i) {
+      std::array<uint8_t, 2> observed{};
+      if (write(this, kSettings[i], 1, saved[i].data(), 2) != ESP_CODEC_DEV_OK ||
+          read(this, kSettings[i], 1, observed.data(), 2) != ESP_CODEC_DEV_OK ||
+          observed != saved[i]) return false;
+    }
+    return allowed() && muted_startup_verified() && aw88298_standby_verified();
+  }
+
+  // For the report only. SYSST and BSTCTRL2 have no side effect when read.
+  uint32_t aw88298_word(int reg) {
+    std::array<uint8_t, 2> value{};
+    if (!healthy() || read(this, reg, 1, value.data(), 2) != ESP_CODEC_DEV_OK) return 0xffffffff;
+    return (static_cast<uint32_t>(value[0]) << 8) | value[1];
+  }
+
   template <typename Allowed>
   bool request_aw88298_amplifier_off(Allowed allowed) {
     if (profile_ != Profile::aw88298_muted_startup || !allowed() || !healthy() ||

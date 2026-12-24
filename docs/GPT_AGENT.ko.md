@@ -99,7 +99,7 @@ USB(`K151_END_V1`)로 알린 뒤 다시 켠다. 같은 측정에서 시계 동�
 
 다음 판은 말이 시작되기 전 0.5초를 함께 담고, 작은 목소리를 키워 보내고, 기준 음량을 방의 소음에 맞춘다.
 
-질문이 끝나면 `K151_TURN_V2` 뒤에 숫자 36개를 보낸다. 순서와 뜻은 [turn_trace.hpp](../firmware/standalone/core/turn_trace.hpp)에 있다.
+질문이 끝나면 `K151_TURN_V2` 뒤에 숫자 39개를 보낸다. 순서와 뜻은 [turn_trace.hpp](../firmware/standalone/core/turn_trace.hpp)에 있다.
 말한 내용, 답, 와이파이 이름은 들어 있지 않다.
 
 `c205247`에서 전송 중 USB 핀을 끄고 비교해 보았으나, 핀을 다시 켠 뒤 USB 통신이 돌아오지 않아 뺐다. 케이블을 다시
