@@ -2,6 +2,7 @@
 #include "k151_owner_session.hpp"
 
 #include "k151_board_bus.hpp"
+#include "k151_board_setup.hpp"
 #include "k151_display_stop.hpp"
 #include "k151_install_hold.hpp"
 #include <esp_timer.h>
@@ -63,7 +64,8 @@ bool K151OwnerSession::start(bool exact_board_verified, bool physical_lcd_verifi
   };
 
   startup_stage_ = StartupStage::board_bus;
-  if (!k151::open_board_bus(bus_) || stop_.load()) return abort();
+  if (!k151::open_board_bus(bus_) || stop_.load() || !restore_board_setup(bus_) || stop_.load())
+    return abort();
   startup_stage_ = StartupStage::lvgl;
   lv_init();
   owns_lvgl_ = lv_is_initialized();

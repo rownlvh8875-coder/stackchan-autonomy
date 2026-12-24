@@ -77,6 +77,7 @@ def owner_binary(tmp_path_factory):
         "existing_lvgl",
         "existing_bus",
         "bus_failed",
+        "board_setup_failed",
         "panel_failed",
         "view_failed",
         "presence_frame_failed",

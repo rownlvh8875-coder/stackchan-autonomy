@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "k151_connection_note.hpp"
+#include "k151_board_setup.hpp"
 
 #include "turn_trace.hpp"
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <lwip/netdb.h>
 #include <ping/ping_sock.h>
 #include <array>
+#include <initializer_list>
 #include <atomic>
 #include <utility>
 
@@ -47,6 +49,17 @@ void note_power() {
     if (i2c_master_transmit_receive(chip, &reg, 1, data.data(), bytes, 10) != ESP_OK) return 0;
     return bytes == 1 ? data[0] : (static_cast<uint32_t>(data[0]) << 8 | data[1]) & 0x3fffU;
   };
+  // Indexes follow kBoardSettings.
+  const auto& was = board_setup_before();
+  const auto pack = [&](std::initializer_list<unsigned> entries) {
+    uint32_t packed = 0;
+    for (const auto entry : entries) packed = packed << 8 | was[entry];
+    return packed;
+  };
+  TurnTrace::set(Part::board_power, pack({3, 4}));
+  TurnTrace::set(Part::board_ldo, pack({0, 1, 2}));
+  TurnTrace::set(Part::board_pins, pack({11, 10, 6, 5}));
+  TurnTrace::set(Part::board_modes, pack({9, 7, 8}));
   if (read(0x03, 1) == 0x4a) {
     TurnTrace::set(Part::power_status, read(0x00, 1) << 8 | read(0x01, 1));
     TurnTrace::set(Part::battery_mv, read(0x34, 2));

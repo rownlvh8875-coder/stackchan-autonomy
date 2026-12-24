@@ -51,7 +51,7 @@ def test_follow_survives_split_lines_noise_and_a_restart():
     line = b"K151_END_V1 1 0 88 41 0 0 0 201 0 150000 120000\n"
     assert run_report.parse(line) == "ended 1 0 88 41 0 0 0 201 0 150000 120000"
     assert run_report.parse(line.replace(b" 0 ", b" x ", 1)) is None
-    turn = "1 0 83 173 77 1460 32774 0 0 0 12 6001 0 150000 61440 71 3 0 7 900 40 38 6 20 9 210 0 0 0 1700 1 32 4400 4050 5010 80 0 2048 1651 0 0 700 25 350"
+    turn = "1 0 83 173 77 1460 32774 0 0 0 12 6001 0 150000 61440 71 3 0 7 900 40 38 6 20 9 210 0 0 0 1700 1 32 4400 4050 5010 80 0 2048 1651 0 0 700 25 350 191 28 131 16"
     assert run_report.parse(f"K151_TURN_V2 {turn}\n".encode()) == f"turn {turn}"
     assert run_report.parse(b"K151_TURN_V2 1 400\n") is None
     assert run_report.follow(lambda: None, 3, on_change, clock=lambda: now[0], sleep=sleep) is None
@@ -60,15 +60,15 @@ def test_follow_survives_split_lines_noise_and_a_restart():
 def test_a_finished_question_is_reported_once_between_statuses():
     port = Port(
         b"\nK151_RUN_V1 4 15\n",
-        b"\nK151_TURN_V2" + b" 1" * 44 + b"\n\nK151_RUN_V1 4 19\n",
-        b"\nK151_TURN_V2" + b" 1" * 44 + b"\n",
+        b"\nK151_TURN_V2" + b" 1" * 48 + b"\n\nK151_RUN_V1 4 19\n",
+        b"\nK151_TURN_V2" + b" 1" * 48 + b"\n",
         b"\nK151_RUN_V1 4 19\n",
     )
     seen = []
     run_report.follow(
         lambda: port, 1, seen.append, give_up=lambda: not port.chunks, clock=lambda: 0.0
     )
-    assert seen == ["recording", "turn" + " 1" * 44, "turn_failed"]
+    assert seen == ["recording", "turn" + " 1" * 48, "turn_failed"]
 
 
 def test_turn_report_has_one_number_per_trace_part():

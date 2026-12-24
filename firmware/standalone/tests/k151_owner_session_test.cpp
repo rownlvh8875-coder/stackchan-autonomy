@@ -7,6 +7,7 @@
 #include <freertos/task.h>
 
 #include <array>
+#include "k151_board_setup.hpp"
 #include <cassert>
 #include <string_view>
 #include <vector>
@@ -117,6 +118,10 @@ extern "C" esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t bus) {
 }
 
 namespace stackchan::standalone {
+bool restore_board_setup(i2c_master_bus_handle_t) {
+  assert(i2c && !lcd);
+  return scenario != "board_setup_failed";
+}
 const std::atomic_bool& K151DisplayStop::flag() { return stopped; }
 bool K151InstallHold::device_activation_allowed() { return scenario != "hold"; }
 K151LcdPanel::~K151LcdPanel() { assert(!lcd || scenario == "existing_bus"); }
@@ -395,7 +400,8 @@ int main(int argc, char* argv[]) {
     return 0;
   }
   assert(activations == 1);
-  const auto failed_stage = scenario == "bus_failed" ? Startup::board_bus :
+  const auto failed_stage =
+      scenario == "bus_failed" || scenario == "board_setup_failed" ? Startup::board_bus :
       scenario == "panel_failed" ? Startup::panel :
       scenario == "view_failed" ? Startup::view :
       scenario == "presence_frame_failed" ? Startup::presence_frame :

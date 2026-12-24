@@ -241,6 +241,9 @@ int xPortGetCoreID() { return 0; }
 extern "C" bool lv_is_initialized() { return lvgl_on; }
 extern "C" void lv_init() { assert(board_bus_registered); lvgl_on = true; }
 extern "C" void lv_deinit() { assert(!setup_usb && !codec_running); lvgl_on = false; }
+namespace stackchan::standalone {
+bool restore_board_setup(i2c_master_bus_handle_t bus) { return bus == &menu_bus; }
+}
 extern "C" esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t* config,
                                        i2c_master_bus_handle_t* out) {
   assert(conversation_case() && !board_bus_registered && config->i2c_port == I2C_NUM_1);
