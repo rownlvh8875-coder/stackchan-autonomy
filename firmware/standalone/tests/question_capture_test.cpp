@@ -66,6 +66,21 @@ int main() {
     size_t waited = 3;
     while (cap.push(murmur, false, false) == CaptureResult::speech_started) ++waited;
     assert(cap.status() == CaptureResult::ready && waited + 1 == QuestionCapture::kMaxSparseSamples / QuestionCapture::kFrame);
+    {
+      // The half second before the voice is kept, and no more than that.
+      std::array<int16_t, QuestionCapture::kFrame> onset{};
+      onset.fill(50);
+      QuestionCapture early;
+      open(early, murmur);
+      for (int i = 0; i < 40; ++i) (void)early.push(murmur, false, false);
+      for (int i = 0; i < 5; ++i) assert(early.push(onset, false, false) == CaptureResult::listening);
+      for (size_t i = 0; i < QuestionCapture::kMinVoicedFrames; ++i) (void)early.push(soft, false, false);
+      for (size_t i = 0; i < QuestionCapture::kEndFrames; ++i) (void)early.push(murmur, false, false);
+      const auto heard = early.audio();
+      constexpr auto frame = QuestionCapture::kFrame;
+      assert(heard.size() == QuestionCapture::kLeadSamples + QuestionCapture::kMinVoicedFrames * frame);
+      assert(heard[0] == 20 && heard[20 * frame - 1] == 20 && heard[20 * frame] == 50 && heard[25 * frame] == 160);
+    }
     // In a noisier room the same soft sound stays below the raised level, and the
     // next question starts from the default level again.
     open(cap, hum);

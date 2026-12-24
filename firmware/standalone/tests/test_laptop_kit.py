@@ -5,6 +5,8 @@ import importlib
 import re
 import shutil
 import sys
+import wave
+from array import array
 from pathlib import Path
 
 import pytest
@@ -168,10 +170,17 @@ def test_speech_lines_need_both_voices(tmp_path):
     def run(command, **_):
         commands.append(command)
         for name, *_rest in speech.LINES:
-            (tmp_path / name).write_bytes(b"RIFF")
+            with wave.open(str(tmp_path / name), "wb") as f:
+                f.setnchannels(1)
+                f.setsampwidth(2)
+                f.setframerate(22050)
+                f.writeframes(b"\0\0" * 4410 + b"\x00\x08\x00\xf8" * 11025)
         return SimpleNamespace(returncode=0)
 
     assert speech.make_lines(tmp_path, run=run)
+    with wave.open(str(tmp_path / "question.wav")) as f:
+        spoken = array("h", f.readframes(f.getnframes()))
+    assert len(spoken) == 26460 and not any(spoken[:4410]) and 8000 < max(spoken) <= 31000
     script = __import__("base64").b64decode(commands[0][-1]).decode("utf-16-le")
     assert "{{" not in script and "GetInstalledVoices" in script
 

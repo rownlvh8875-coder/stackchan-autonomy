@@ -33,8 +33,10 @@ class QuestionCapture final {
   static constexpr size_t kMaxSparseSamples = 150 * kFrame; // 3 s
   // Speech must stand out from the quiet just before it, but a calm room does
   // not need the full default level.
-  static constexpr uint32_t kLowestMinRms = 120;
-  static constexpr uint32_t kSpeechOverNoise = 4;
+  static constexpr uint32_t kLowestMinRms = 80;
+  static constexpr uint32_t kSpeechOverNoise = 3;
+  // Soft first syllables come before the level is reached. Keep this much.
+  static constexpr size_t kLeadSamples = 25 * kFrame; // 500 ms
   enum class Start { immediate, after_quiet };
   using Buffer = std::unique_ptr<int16_t[], void (*)(int16_t*)>;
   // Return exactly kMaxSamples with their matching deleter, or an empty buffer.
@@ -96,8 +98,14 @@ class QuestionCapture final {
       return state_;
     }
     if (!started_ && !voiced) {
-      wipe_pcm(used_samples());
-      used_ = consecutive_voice_ = 0;
+      consecutive_voice_ = 0;
+      if (!answer_long_) {
+        wipe_pcm(used_samples());
+        used_ = 0;
+        return CaptureResult::listening;
+      }
+      if (!prepare()) return reject();
+      keep_lead(pcm);
       return CaptureResult::listening;
     }
     if (used_ > kMaxSamples - pcm.size() || !prepare()) return reject();
@@ -155,6 +163,16 @@ class QuestionCapture final {
     reset();
     state_ = CaptureResult::rejected;
     return state_;
+  }
+  void keep_lead(std::span<const int16_t> pcm) {
+    if (used_ >= kLeadSamples) {
+      const size_t drop = used_ - kLeadSamples + pcm.size();
+      std::copy(samples_.get() + drop, samples_.get() + used_, samples_.get());
+      wipe_pcm(used_samples().last(drop));
+      used_ -= drop;
+    }
+    std::copy(pcm.begin(), pcm.end(), samples_.get() + used_);
+    used_ += pcm.size();
   }
   void adapt_to_noise() {
     constexpr auto lowest = static_cast<uint64_t>(kLowestMinRms) * kLowestMinRms;

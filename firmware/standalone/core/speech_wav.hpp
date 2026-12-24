@@ -46,6 +46,13 @@ inline int32_t sample_16k(std::span<const int16_t> pcm, size_t n) {
 }
 } // namespace speechwav
 
+// Lifts a distant voice to a usual level. Never lowers it.
+inline int32_t upload_gain_q8(std::span<const int16_t> pcm) {
+  int32_t peak = 1;
+  for (const int32_t sample : pcm) peak = std::max(peak, sample < 0 ? -sample : sample);
+  return std::clamp<int32_t>(20000 * 256 / peak, 256, 16 * 256);
+}
+
 // Returns an empty buffer for an empty recording. The caller wipes the result.
 inline std::vector<uint8_t> speech_wav(std::span<const int16_t> pcm24k) {
   using namespace speechwav;
@@ -65,10 +72,14 @@ inline std::vector<uint8_t> speech_wav(std::span<const int16_t> pcm24k) {
   put(kBlockBytes, 2); put(4, 2); put(2, 2); put(kBlockSamples, 2);
   tag("fact"); put(4, 4); put(static_cast<uint32_t>(blocks * kBlockSamples), 4);
   tag("data"); put(data, 4);
+  const int32_t gain = upload_gain_q8(pcm24k);
   int32_t index = 0;
   for (size_t block = 0; block < blocks; ++block) {
     const size_t first = block * kBlockSamples;
-    const auto value = [&](size_t i) { return i < count ? sample_16k(pcm24k, i) : 0; };
+    const auto value = [&](size_t i) -> int32_t {
+      if (i >= count) return 0;
+      return std::clamp<int32_t>(sample_16k(pcm24k, i) * gain / 256, -32768, 32767);
+    };
     int32_t predicted = value(first);
     put(static_cast<uint16_t>(predicted), 2);
     put(static_cast<uint32_t>(index), 2);

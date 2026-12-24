@@ -145,11 +145,14 @@ def speech_wav(pcm: bytes) -> bytes:
     # C++ division rounds toward zero.
     y = [int((x[max(i - 1, 0)] + 2 * x[i] + x[min(i + 1, last)]) / 4) for i in range(len(x))]
     y.append(y[-1])
+    peak = max(1, max(map(abs, x)))
+    gain = max(256, min(16 * 256, 20000 * 256 // peak))
     count = len(x) * 2 // 3
     low = [
         int((y[n * 3 // 2] + y[n * 3 // 2 + 1]) / 2) if n % 2 else y[n * 3 // 2]
         for n in range(count)
     ]
+    low = [max(-32768, min(32767, int(v * gain / 256))) for v in low]
     blocks = -(-count // PER_BLOCK)
     low += [0] * (blocks * PER_BLOCK - count)
     out, index = bytearray(), 0

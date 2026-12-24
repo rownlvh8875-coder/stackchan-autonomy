@@ -81,13 +81,13 @@ def test_question_is_packed_the_same_way_and_stays_clear(firmware):
     voice = [round(9000 * math.sin(2 * math.pi * 440 * i / rate)) for i in range(35040)]
     noise = [random.Random(3).randrange(-32768, 32768) for _ in range(1000)]
     edges = [32767, -32768] * 700
-    for samples in (voice, noise, edges, [5, 6], [-1] * 758):
+    for samples in (voice, noise, edges, [5, 6], [-1] * 758, [v // 60 for v in voice]):
         pcm = struct.pack(f"<{len(samples)}h", *samples)
         assert firmware("wav", pcm) == tool.speech_wav(pcm)
     packed = tool.speech_wav(struct.pack(f"<{len(voice)}h", *voice))
     assert len(packed) < len(voice) * 2 / 5.5
     heard = _decode(packed)[: len(voice) * 2 // 3]
-    ideal = [9000 * math.sin(2 * math.pi * 440 * i / 16000) for i in range(len(heard))]
+    ideal = [20000 * math.sin(2 * math.pi * 440 * i / 16000) for i in range(len(heard))]
     error = sum((a - b) ** 2 for a, b in zip(heard, ideal, strict=True))
     assert error < 0.01 * sum(b * b for b in ideal)
 

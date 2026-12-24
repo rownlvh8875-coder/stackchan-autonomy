@@ -7,6 +7,8 @@ import base64
 import json
 import subprocess
 import time
+import wave
+from array import array
 
 # File name, language, text. The wake word is the robot's built-in English one.
 LINES = (
@@ -35,6 +37,22 @@ foreach ($item in $items) {{
 """
 
 
+def louder(path) -> None:
+    """Bring every 20 ms toward one strong level, so soft syllables carry too."""
+    with wave.open(str(path)) as f:
+        settings, samples = f.getparams(), array("h", f.readframes(f.getnframes()))
+    size, gain = settings.framerate // 50, 1.0
+    for at in range(0, len(samples), size):
+        block = samples[at : at + size]
+        level = (sum(v * v for v in block) / len(block)) ** 0.5
+        gain += ((min(9000 / level, 6.0) if level > 60 else 1.0) - gain) / 2
+        for i, v in enumerate(block, at):
+            samples[i] = max(-31000, min(31000, int(v * gain)))
+    with wave.open(str(path), "wb") as f:
+        f.setparams(settings)
+        f.writeframes(samples.tobytes())
+
+
 def make_lines(folder, run=subprocess.run) -> bool:
     items = [
         {"path": str(folder / name), "culture": culture, "text": text, "rate": -1}
@@ -47,7 +65,11 @@ def make_lines(folder, run=subprocess.run) -> bool:
         capture_output=True,
         timeout=60,
     )
-    return done.returncode == 0 and all((folder / name).is_file() for name, *_ in LINES)
+    if done.returncode != 0 or not all((folder / name).is_file() for name, *_ in LINES):
+        return False
+    for name, *_ in LINES:
+        louder(folder / name)
+    return True
 
 
 class SpeechCheck:

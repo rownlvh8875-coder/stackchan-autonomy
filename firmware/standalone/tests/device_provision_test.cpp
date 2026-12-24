@@ -40,7 +40,8 @@ void long_questions() {
       result = c.push(loud, false, false);
     // 6 s of silence, then someone who does not stop talking.
     assert(result == (enabled ? CaptureResult::ready : CaptureResult::rejected));
-    if (enabled) assert(voiced == 370 && c.audio().size() == QuestionCapture::kLongQuestionSamples);
+    if (enabled) assert(voiced == 370 - QuestionCapture::kLeadSamples / QuestionCapture::kFrame &&
+                        c.audio().size() == QuestionCapture::kLongQuestionSamples);
     if (enabled) assert(c.push(loud, true, false) == CaptureResult::rejected && c.audio().empty());
   }
 }
