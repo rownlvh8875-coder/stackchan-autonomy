@@ -77,3 +77,23 @@ def test_turn_report_has_one_number_per_trace_part():
     assert f"kParts = {len(parts)};" in trace
     assert run_report.parse(b"K151_TURN_V2" + b" 4294967295" * len(parts) + b"\n")
     assert "K151_TURN_V2" in (BASE / "esp_app/main/k151_conversation_main.cpp").read_text()
+
+
+def test_a_silent_handle_is_opened_again():
+    class Dead(Port):
+        def read(self, _):
+            now[0] += 1
+            return b""
+
+    dead, now, seen = Dead(), [0.0], []
+    ports = iter([dead, Port(b"\nK151_RUN_V1 4 2\n")])
+
+    def on_change(state):
+        seen.append(state)
+        return True
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    run_report.follow(lambda: next(ports), 30, on_change, clock=lambda: now[0], sleep=sleep)
+    assert dead.closed and seen == ["listening"]

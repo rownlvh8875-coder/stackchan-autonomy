@@ -14,6 +14,7 @@ STATUS = (
     "trial_finished reboot_ready checking_budget budget_verified synchronizing_time "
     "starting_audio recording no_question awaiting_quiet budget_wait turn_failed follow_up alarm"
 ).split()
+QUIET_S = 6  # The robot repeats its status every 2 s except during a request.
 MODEL_CHECK = 5  # K151ConversationOwner::Phase
 
 
@@ -39,7 +40,7 @@ def follow(
     The USB port disappears whenever the robot restarts, so it is reopened.
     """
     deadline, port, last, buffer = clock() + seconds, None, None, b""
-    turn = None
+    turn, heard = None, 0.0
     try:
         while clock() < deadline and not give_up():
             try:
@@ -48,7 +49,13 @@ def follow(
                     if port is None:
                         sleep(0.5)
                         continue
-                buffer = (buffer + port.read(64))[-1024:]
+                    heard = clock()
+                data = port.read(64)
+                if data:
+                    heard = clock()
+                elif clock() - heard > QUIET_S:
+                    raise OSError  # Windows can keep a dead handle after USB returns.
+                buffer = (buffer + data)[-1024:]
             except OSError:
                 if port is not None:
                     port.close()
