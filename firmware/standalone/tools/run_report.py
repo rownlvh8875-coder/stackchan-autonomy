@@ -6,6 +6,8 @@ import time
 LINE = re.compile(rb"K151_RUN_V1 (\d{1,2}) (\d{1,2})\r?\n")
 # Released, STOP touched, then EndTrace::Part values, free and lowest internal heap.
 END = re.compile(rb"K151_END_V1((?: \d{1,10}){11})\r?\n")
+# TurnTrace::Part values of the question that just ended.
+TURN = re.compile(rb"K151_TURN_V1((?: \d{1,10}){6})\r?\n")
 # K151VoiceStatus in k151_voice_status.hpp, in order. Zero means no status yet.
 STATUS = (
     "connecting listening question transcribing generating synthesizing playing returning "
@@ -18,6 +20,8 @@ MODEL_CHECK = 5  # K151ConversationOwner::Phase
 def parse(line: bytes) -> str | None:
     if end := END.search(line):
         return "ended" + end[1].decode()
+    if turn := TURN.search(line):
+        return "turn" + turn[1].decode()
     match = LINE.search(line)
     if not match:
         return None
@@ -54,7 +58,8 @@ def follow(
                 line, _, buffer = buffer.lstrip(b"\r\n").partition(b"\n")
                 state = parse(line + b"\n")
                 if state and state != last:
-                    last = state
+                    if not state.startswith("turn "):
+                        last = state
                     if on_change(state):
                         return state
         return last

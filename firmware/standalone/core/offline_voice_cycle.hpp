@@ -5,6 +5,7 @@
 
 #include "persistent_store.hpp"
 #include "speech_model.hpp"
+#include "turn_trace.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -190,6 +191,7 @@ class OfflineVoiceCycle final {
       return false;
     }
 
+    TurnTrace::begin(static_cast<uint32_t>(question_pcm24k.size() / 24U));
     const uint64_t epoch = session_.epoch();
     if (!ledger_.reserve(unix_seconds, time_.load(), consent_.load(), epoch)) {
       (void)session_.recorded(monotonic_ms, epoch, true, false, time_.load());
@@ -240,6 +242,7 @@ class OfflineVoiceCycle final {
     if (!cloud_allowed() || !time_.load()) {
       session_.stop(); ledger_.cancel_permit(); return false;
     }
+    TurnTrace::set(TurnTrace::Part::stage, 4);
     const auto played = speaker_.play_pcm24k(synthesis->pcm24k, now);
     if (!cloud_allowed() || !time_.load()) {
       session_.stop(); ledger_.cancel_permit(); return false;
@@ -265,6 +268,8 @@ class OfflineVoiceCycle final {
   std::optional<VoiceApiReply> stage(const VoiceApiRequest& request,
                                       PaidStage permit, State required,
                                       uint64_t& now, uint64_t epoch) {
+    TurnTrace::set(TurnTrace::Part::stage, static_cast<uint32_t>(request.stage) + 1U);
+    TurnTrace::set(TurnTrace::Part::http, 0);
     session_.tick(now);
     if (!cloud_allowed()) {
       session_.stop(); ledger_.cancel_permit(); return std::nullopt;

@@ -8,6 +8,7 @@
 #include "k151_device_provision.hpp"
 #include "k151_display_stop.hpp"
 #include "end_trace.hpp"
+#include "turn_trace.hpp"
 #include "nvs_port.hpp"
 #include "k151_scps_usb.hpp"
 #include "audio_wipe.hpp"
@@ -156,10 +157,13 @@ class RunReport final {
   void update(K151ConversationOwner::Phase phase, std::optional<K151VoiceStatus> status) {
     const auto now = esp_timer_get_time();
     const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
-    if (!running_ || (stage == stage_ && shown == shown_ && now - sent_us_ < 2'000'000)) return;
+    const bool changed = stage != stage_ || shown != shown_;
+    if (!running_ || (!changed && now - sent_us_ < 2'000'000)) return;
     stage_ = stage;
     shown_ = shown;
     sent_us_ = now;
+    if (changed && (status == K151VoiceStatus::turn_failed || status == K151VoiceStatus::returning))
+      report_turn();
     char line[48];
     const int size = std::snprintf(line, sizeof(line), "\nK151_RUN_V1 %u %u\n", stage, shown);
     // Zero wait: without a reader the driver buffer fills and lines are lost.
@@ -170,6 +174,16 @@ class RunReport final {
   }
 
  private:
+  // Once per finished question: how far it got and where it first failed.
+  static void report_turn() {
+    const auto turn = TurnTrace::read();
+    char line[96];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_TURN_V1 %u %u %u %u %u %u\n",
+        unsigned(turn[0]), unsigned(turn[1]), unsigned(turn[2]), unsigned(turn[3]),
+        unsigned(turn[4]), unsigned(turn[5]));
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
+
   bool running_ = false;
   unsigned stage_ = ~0U, shown_ = ~0U;
   int64_t sent_us_ = 0;

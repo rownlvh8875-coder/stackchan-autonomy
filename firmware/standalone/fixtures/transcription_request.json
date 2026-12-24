@@ -1,0 +1,4 @@
+{
+  "prefix": "--K151SpeechBoundary20261119\r\nContent-Disposition: form-data; name=\"file\"; filename=\"question.wav\"\r\nContent-Type: audio/wav\r\n\r\n",
+  "suffix": "\r\n--K151SpeechBoundary20261119\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-transcribe\r\n--K151SpeechBoundary20261119\r\nContent-Disposition: form-data; name=\"languages[]\"\r\n\r\nko\r\n--K151SpeechBoundary20261119\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--K151SpeechBoundary20261119--\r\n"
+}

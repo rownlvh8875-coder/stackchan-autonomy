@@ -40,6 +40,23 @@
 USB(`K151_END_V1`)로 알린 뒤 다시 켠다. 같은 측정에서 시계 동기화가 28초 넘게 끝나지 않은 경우도 있어
 4초마다 다른 서버로 다시 요청한다.
 
+같은 날 `feda2a7`을 설치해 다시 쟀다.
+
+| 항목 | 결과 |
+| --- | --- |
+| 켠 뒤 듣기 시작 | 2.2초. 시험하는 동안(134초, 다음 시험 75초) 종료 없음 |
+| 노트북 음성으로 부른 `Hi StackChan` | 10번 중 10번 감지 |
+| 질문 녹음 | 10번 중 8번 시작 |
+| 답변 | **8번 중 0번.** 모두 `No answer. Call me again` |
+
+답이 없는 원인은 아직 확정하지 못했다. 이 판은 듣기, 답, 말하기 중 어디서 실패했는지 알리지 않는다.
+다음 판은 질문이 끝날 때마다 `K151_TURN_V1 <단계> <HTTP> <요청> <전송> <해석> <녹음 ms>`를 USB로 보낸다.
+단계 1은 전사, 2는 답변, 3은 합성, 4는 재생이다. 가운데 세 값은 처음 거절한 소스 줄 번호이고 0이면 거절이 없다.
+
+[OpenAI 전사 문서](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create/)는
+`gpt-transcribe`에 `language` 대신 `languages`를 쓰라고 안내한다. 로봇은 `language`를 보내고 있어 바꿨다.
+11월 27일 한 턴 시험은 `language`로 성공했으므로 이것이 실패 원인이라고 단정하지 않는다.
+
 기존 잠금 코드 방식에서는 `Could not prepare lock key`로 저장이 실패했다. 60만 회 키 계산이
 60초 제한을 넘긴 것으로 추정한다. 계산을 SHA 하드웨어로 옮기고 시간 초과를 따로 표시하게 했다.
 걸리는 시간은 실물에서 아직 재지 않았다.
@@ -86,14 +103,15 @@ USB로 플래시를 읽을 수 있는 사람은 메모를 볼 수 있다. 삭제
 
 ## 설치 전 PC 확인
 
-로봇이 보내는 것과 같은 요청을 PC에서 한 번 보낸다. 실행할 때마다 유료 요청이 1건 발생한다.
+로봇이 보내는 것과 같은 전사, 답변, 합성 요청을 PC에서 한 번씩 보낸다. 실행할 때마다 유료 요청이 3건 발생한다.
+질문은 8초 이하의 모노 16비트 WAV 파일로 준비한다.
 
 ```powershell
-uv run --frozen python firmware/standalone/tools/agent_request_check.py "내일 서울 날씨 알려줘" --env-file .env
+uv run --frozen python firmware/standalone/tools/voice_chain_check.py question.wav --env-file .env --save .local/voice-check
 ```
 
-`AGENT_REQUEST_OK`와 30초 이내 응답을 확인한다. `AGENT_REQUEST_REJECTED`면 표시된 `param`이
-원인이다. 이 도구는 키를 출력하지 않는다.
+`VOICE_CHAIN_OK`를 확인한다. 실패하면 `failed`에 단계가, `param`에 원인이 나온다. 답변 요청만 볼 때는
+`agent_request_check.py`를 쓴다. 두 도구 모두 키를 출력하지 않는다.
 
 노트북에서 빌드와 설치를 한 번에 하는 스크립트는
 [노트북 설치 도구](../firmware/standalone/tools/laptop_kit/README.ko.md)에 있다.

@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: MIT
 // The paid voice cycle calls this adapter only while the local runtime owns it.
 #include "k151_voice_api_adapter.hpp"
+#include "turn_trace.hpp"
 
 #include <ctime>
 #include <esp_timer.h>
 #include <utility>
 
 namespace stackchan::standalone {
+namespace {
+bool refused(uint32_t line = __builtin_LINE()) {
+  return TurnTrace::refuse(TurnTrace::Part::request, line);
+}
+} // namespace
 
 const char* K151HttpChannel::compiled_link_marker() {
   return "K151 fixed-host HTTPS stage adapter compiled; NOT STARTED";
@@ -21,7 +27,7 @@ bool K151HttpChannel::post_once(
     return owner_.load() && network_.live_network_ready() && owner_.load();
   };
   if (model_check_ || !spend_dispatch || !live_network() || !consent_.load() || stop_.load())
-    return false;
+    return refused();
   if (req.stage == VoiceApiStage::synthesize && realtime_speech_model(req.model)) {
     EphemeralApiKey key;
     const bool spoken = req.fixed_path == kRealtimeSpeechPath && network_.copy_api_key(key) &&
@@ -42,19 +48,19 @@ bool K151HttpChannel::post_once(
       endpoint = httpwire::Endpoint::speech;
       break;
     default:
-      return false;
+      return refused();
   }
-  if (req.fixed_path != httpwire::path(endpoint)) return false;
+  if (req.fixed_path != httpwire::path(endpoint)) return refused();
   std::string prepared;
   if (req.stage == VoiceApiStage::respond && agent_.attached()) {
     // One paid request: hosted search runs inside it, so the stage permit and
     // the durable per-turn budget keep their existing meaning.
     const auto now_us = esp_timer_get_time();
     const auto wall = std::time(nullptr);
-    if (now_us < 0 || wall < 0) return false;
+    if (now_us < 0 || wall < 0) return refused();
     auto json = agent_.request_body(req.model, req.text, static_cast<uint64_t>(now_us / 1000),
                                     static_cast<uint64_t>(wall));
-    if (!json) return false;
+    if (!json) return refused();
     prepared = std::move(*json);
   }
   struct WipePrepared {
@@ -62,7 +68,7 @@ bool K151HttpChannel::post_once(
     ~WipePrepared() { agent::wipe(text); }
   } wipe_prepared{prepared};
   EphemeralApiKey one_request_key;
-  if (!network_.copy_api_key(one_request_key)) return false;
+  if (!network_.copy_api_key(one_request_key)) return refused();
   K151HttpsVoicePort::Request posted{endpoint, req.model, req.voice,
                                     req.text, req.pcm24k, prepared};
   K151HttpsVoicePort::Reply result{};
@@ -72,9 +78,9 @@ bool K151HttpChannel::post_once(
   const bool sent = http_.post_once(posted, one_request_key.view(), live_network,
                                     consent_, stop_, spend_dispatch, result);
   one_request_key.clear();
-  if (stop_.load() || !consent_.load() || !live_network()) return false;
+  if (stop_.load() || !consent_.load() || !live_network()) return refused();
   model_check_ = model_access_denied(result.status);
-  if (!sent || model_check_) return false;
+  if (!sent || model_check_) return refused();
   completed_ms = result.received_ms;
   body = std::move(result.body);
   return !body.empty();

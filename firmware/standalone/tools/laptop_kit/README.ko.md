@@ -6,7 +6,7 @@ Windows 노트북에서 상시 대화판을 만들고 USB로 로봇에 설치한
 | 파일 | 하는 일 | 로봇에 쓰기 |
 | --- | --- | --- |
 | `StackChan-prepare.cmd` (`phase1.py`) | 보드 백업, ESP-IDF 6.1 설치, 공개판 빌드 | 없음 |
-| `StackChan-install.cmd` (`phase3.py`) | 한 번 묻고 GPT 요청 확인, 빌드, 검사, 설치, 상태 확인 | OTA1만 |
+| `StackChan-install.cmd` (`phase3.py`) | 한 번 묻고 듣기·답·말하기 요청 확인, 빌드, 검사, 설치, 상태 확인 | OTA1만 |
 | `phase2.py` | 비공개판 빌드와 검사에 쓰는 공통 단계 | 없음 |
 
 ## 실행 전에 로컬에 두는 것

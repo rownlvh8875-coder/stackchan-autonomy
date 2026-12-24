@@ -197,6 +197,8 @@ def child_watch():
     def on_change(state):
         seen.append([round(time.monotonic() - start, 1), state])
         write()
+        if state.startswith("turn "):
+            return False  # Numbers for the record: stage, HTTP status, source lines.
         if state.startswith("ended"):
             print("  - 로봇이 멈췄습니다. 스스로 다시 켜집니다.", flush=True)
             if verdict[0] is None:
@@ -256,9 +258,39 @@ def start_and_talk(python):
     return False
 
 
+def check_voice_chain(python):
+    """Send the robot's three requests from the PC before touching the robot."""
+    print("\n 듣기, 답, 말하기 요청을 로봇과 같은 형식으로 한 번씩 확인합니다.", flush=True)
+    tools()
+    from speech_check import make_lines
+
+    folder = HERE / "voice-check"
+    folder.mkdir(exist_ok=True)
+    if not make_lines(folder):
+        print(" 노트북에 한국어 음성이 없어 확인용 질문을 만들지 못했습니다.")
+        return False
+    reply = subprocess.run(
+        [
+            str(python),
+            str(p2.KIT / "voice_chain_check.py"),
+            str(folder / "question.wav"),
+            "--env-file",
+            str(ENV),
+            "--save",
+            str(folder),
+        ],
+        capture_output=True,
+    )
+    (HERE / "request-check.txt").write_bytes(reply.stdout)
+    return reply.returncode == 0
+
+
 def install():
     python = p1.ops_python()
-    run([python, "-m", "pip", "install", "-q", "--disable-pip-version-check", "python-dotenv"])
+    run(
+        [python, "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+        + ["python-dotenv", "websockets"]
+    )
     if (REVIEW / "continuous-installed.json").exists():
         print(" 이 판은 이미 설치돼 있어 와이파이와 키만 다시 넣고 켭니다.")
         return call(python, "operator", "setup", "auto") == 0 and start_and_talk(python)
@@ -273,7 +305,7 @@ def install():
 
  1. 와이파이 비밀번호와 OpenAI 키를 로봇 안에 암호 없이 저장합니다.
     로봇을 USB로 읽을 수 있는 사람은 그 값을 볼 수 있습니다.
- 2. 설치 전에 유료 요청을 한 번 보내 확인하고, 그 뒤에는 부를 때마다 보냅니다.
+ 2. 설치 전에 유료 요청을 세 번(듣기, 답, 말하기) 보내 확인하고, 그 뒤에는 부를 때마다 보냅니다.
     한도는 1분 6번(지금 2번), 1시간 30번, 하루 100번입니다.
  3. 대답한 뒤 8초 동안은 부르지 않아도 주변 말을 듣고 OpenAI로 보냅니다.
  4. 로봇의 앱 영역(OTA1)을 바꿉니다. 순정 백업으로 되돌릴 수 있습니다.
@@ -291,20 +323,8 @@ def install():
     if subprocess.call([str(python), str(HERE / "phase2.py"), "precheck"]) != 0:
         print(" 사전 확인에서 멈췄습니다. 로봇에는 아무것도 쓰지 않았습니다.")
         return False
-    print("\n GPT가 로봇의 요청 형식을 받아들이는지 한 번 확인합니다.", flush=True)
-    reply = subprocess.run(
-        [
-            str(python),
-            str(p2.KIT / "agent_request_check.py"),
-            "안녕, 1분 타이머 맞춰 줘",
-            "--env-file",
-            str(ENV),
-        ],
-        capture_output=True,
-    )
-    (HERE / "request-check.txt").write_bytes(reply.stdout)
-    if reply.returncode != 0:
-        print(" GPT 요청 확인에서 멈췄습니다. 로봇에는 아무것도 쓰지 않았습니다.")
+    if not check_voice_chain(python):
+        print(" OpenAI 요청 확인에서 멈췄습니다. 로봇에는 아무것도 쓰지 않았습니다.")
         return False
     ensure_build()
     REVIEW.mkdir(exist_ok=True)

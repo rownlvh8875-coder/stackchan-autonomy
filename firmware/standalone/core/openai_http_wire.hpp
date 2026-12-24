@@ -105,8 +105,10 @@ inline std::optional<MultipartPlan> transcription_body(std::string_view model,si
   const std::string b(kBoundary);
   p.content_type="multipart/form-data; boundary="+b;
   p.prefix="--"+b+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"question.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
+  // gpt-transcribe takes a list of possible languages. The API reference tells
+  // callers not to send it the older single "language" field.
   p.suffix="\r\n--"+b+"\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"+
-    std::string(model)+"\r\n--"+b+"\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nko\r\n--"+
+    std::string(model)+"\r\n--"+b+"\r\nContent-Disposition: form-data; name=\"languages[]\"\r\n\r\nko\r\n--"+
     b+"\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--"+b+"--\r\n";
   p.wav=wav_header(frames);
   p.pcm_bytes=frames*2;
