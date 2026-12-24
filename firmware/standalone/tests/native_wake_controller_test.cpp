@@ -475,7 +475,19 @@ int main(int argc,char** argv) {
     auto e=x.wake();assert(e.step==NativeWakeStep::rejected && !e.epoch && x.api.calls==0);
   } else if(test=="gap" || test=="clock_rollback") {
     assert(x.native->begin(1000));
-    auto e=x.native->poll(test=="gap"?1101:999);
+    if(test=="gap") {
+      // The robot needed over 100 ms between its first two polls, because the
+      // first interval holds the model reset, microphone start and screen.
+      EndTrace::clear();
+      assert(x.native->poll(1000).step==NativeWakeStep::listening);
+      assert(x.native->poll(1000+NativeWakeController::kMaxOpeningGapMs).step==NativeWakeStep::listening);
+      const auto reads=x.wake_mic.calls;
+      assert(x.native->poll(3501).step==NativeWakeStep::rejected && x.native->faulted());
+      const auto trace=EndTrace::read();
+      assert(x.wake_mic.calls==reads && trace[1] && trace[6]==501 && !trace[2]);
+      return 0;
+    }
+    auto e=x.native->poll(999);
     assert(e.step==NativeWakeStep::rejected && !e.epoch);
     assert(x.wake_mic.calls==0 && x.model.calls==0 && x.native->faulted());
   } else if(test=="resume_between_polls" || test=="resume_in_read" ||

@@ -647,7 +647,8 @@ bool K151SetupLvgl::present_owner_storage_status(K151OwnerStorageStatus status) 
   owner_storage_status = status;
   return !K151DisplayStop::flag();
 }
-bool K151SetupLvgl::present_voice_failure() {
+bool K151SetupLvgl::present_voice_failure(const char* restart_code) {
+  assert((restart_code != nullptr) == installed_conversation());
   assert(conversation_case() && lvgl_on && stop_timer_active && !setup_usb);
   assert(!mic_open && !amp_open && !model_loaded && !codec_running);
   return !voice_status.empty() && !K151DisplayStop::flag();

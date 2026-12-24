@@ -49,6 +49,8 @@ class K151DisplayStop final {
   enum class ArmResult { unavailable, armed, owned_unarmed };
   static ArmResult arm(i2c_master_bus_handle_t board_bus, K151LcdPanel& panel);
   static bool disarm();
+  // A touch was sampled. Unlike flag(), normal cleanup never sets this.
+  static bool pressed();
 };
 
 } // namespace stackchan::standalone

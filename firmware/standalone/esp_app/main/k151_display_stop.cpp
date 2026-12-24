@@ -19,6 +19,7 @@ constexpr int kReadTimeoutMs = 30;
 constexpr uint64_t kSamplePeriodUs = 10'000;
 
 std::atomic_bool latched{false};
+std::atomic_bool touched{false};
 #ifdef STACKCHAN_K151_SPEAKER_STOP_PROBE
 std::atomic<int64_t> first_sample_us{-1};
 #endif
@@ -106,6 +107,7 @@ void sample_stop(void*) {
   int64_t unset = -1;
   (void)first_sample_us.compare_exchange_strong(unset, esp_timer_get_time());
 #endif
+  touched.store(true);
   latched.store(true);
 }
 bool start_monitor() {
@@ -142,6 +144,7 @@ bool stop_monitor() {
 } // namespace
 
 const std::atomic_bool& K151DisplayStop::flag() { return latched; }
+bool K151DisplayStop::pressed() { return touched.load(); }
 #ifdef STACKCHAN_K151_SPEAKER_STOP_PROBE
 int64_t K151DisplayStop::observed_at_us() { return first_sample_us.load(); }
 #endif

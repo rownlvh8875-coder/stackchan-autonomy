@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "k151_voice_bootstrap.hpp"
+#include "end_trace.hpp"
 #include "k151_install_hold.hpp"
 #include "k151_display_stop.hpp"
 #include "k151_setup_lvgl.hpp"
@@ -9,6 +10,7 @@
 #endif
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <cstdio>
 #include <utility>
 
 namespace stackchan::standalone {
@@ -202,8 +204,14 @@ bool K151VoiceBootstrap::report_owner_store_failure(K151OwnerStorageStatus statu
 void K151VoiceBootstrap::stop_after_failure() {
   // Preserve this privacy-only frame only after voice releases audio/network.
   // Physical STOP and revoked consent still take the immediate shutdown path.
-  show_failed_trial_ = (one_paid_turn_ || reboot_trial_) && view_ && authorized() &&
-      voice_.board_release_verified() && view_->present_voice_failure();
+  const auto code = EndTrace::read();
+  std::array<char, 64> text{};
+  std::snprintf(text.data(), text.size(), "Code %u-%u-%u-%u-%u-%u-%u", unsigned(code[0]),
+                unsigned(code[1]), unsigned(code[2]), unsigned(code[3]), unsigned(code[4]),
+                unsigned(code[5]), unsigned(code[6]));
+  show_failed_trial_ = (one_paid_turn_ || reboot_trial_ || installed_settings_) && view_ &&
+      authorized() && voice_.board_release_verified() &&
+      view_->present_voice_failure(installed_settings_ ? text.data() : nullptr);
   stop();
 }
 

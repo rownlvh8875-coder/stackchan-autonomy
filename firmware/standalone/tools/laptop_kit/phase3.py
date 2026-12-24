@@ -136,12 +136,25 @@ def child_operator(mode, wifi_source):
     )
 
 
+READY = """
+ 이제 직접 말해 보셔도 됩니다. 3분 동안 상태만 기록합니다 (말한 내용은 기록하지 않습니다).
+ 다 해 보셨으면 이 창은 닫아도 됩니다. 로봇은 노트북 없이 계속 동작합니다.
+"""
+RESULTS = {
+    "answered": "통과: 노트북이 부르고 물은 말에 로봇이 GPT 답을 받아 끝까지 말했습니다.",
+    "no_wake": "확인 필요: 로봇은 듣고 있지만 노트북 소리로 부른 말에는 반응하지 않았습니다.",
+    "no_answer": "확인 필요: 부르는 말은 들었지만 답을 끝까지 말하지 못했습니다.",
+    "stopped": "실패: 로봇이 듣던 중에 멈췄습니다. 이유를 기록했습니다.",
+    "not_ready": "실패: 로봇이 듣는 상태까지 가지 못했습니다.",
+    "no_voices": "노트북에 한국어나 영어 음성이 없어 자동으로 말을 걸지 못했습니다.",
+}
+
 SAY = {
     "starting": "로봇이 켜졌습니다.",
     "connecting": "와이파이에 연결하는 중입니다.",
     "synchronizing_time": "와이파이 연결됨. 시계를 맞추는 중입니다.",
     "starting_audio": "마이크를 준비하는 중입니다.",
-    "listening": "듣고 있습니다. '하이 스택챈' 하고 부른 뒤 질문해 보세요.",
+    "listening": "듣고 있습니다.",
     "question": "불렀습니다. 질문하세요.",
     "recording": "질문을 듣는 중입니다.",
     "returning": "대답을 마쳤습니다.",
@@ -153,23 +166,66 @@ SAY = {
 }
 
 
-def child_watch(seconds, until_ready):
-    """Ops venv. Record status names and times only."""
+def child_watch():
+    """Ops venv. One open port from boot to the end. Status names and times only."""
     tools()
-    from run_report import follow, windows_port
+    import winsound
 
-    start, seen = time.monotonic(), []
+    from run_report import follow, windows_port
+    from speech_check import SpeechCheck, make_lines
+
+    def play(name):
+        seen.append([round(time.monotonic() - start, 1), f"laptop plays {name}"])
+        print(
+            f"  - 노트북이 말합니다: {'하이 스택챈' if name == 'wake.wav' else '일 더하기 일은 뭐야?'}"
+        )
+        winsound.PlaySound(str(REVIEW / name), winsound.SND_FILENAME | winsound.SND_ASYNC)
+
+    voices = make_lines(REVIEW)
+    start, seen, report = time.monotonic(), [], REVIEW / "watch.json"
+    check, verdict, talk_from = SpeechCheck(play), [None], [None]
+
+    def write():
+        report.write_text(json.dumps({"result": verdict[0], "seen": seen}, indent=1))
+
+    def decide(result):
+        verdict[0], talk_from[0] = result, time.monotonic()
+        write()
+        print(f"\n 자동 시험 {RESULTS[result]}\n{READY}", flush=True)
 
     def on_change(state):
         seen.append([round(time.monotonic() - start, 1), state])
-        if state in SAY:
+        write()
+        if state.startswith("ended"):
+            print("  - 로봇이 멈췄습니다. 스스로 다시 켜집니다.", flush=True)
+            if verdict[0] is None:
+                decide("stopped")
+        elif state in SAY:
             print(f"  - {SAY[state]}", flush=True)
-        return state == "model_check" or (until_ready and state == "listening")
+        if verdict[0] is None:
+            check.on_state(state)
+        return state == "model_check"
 
-    last = follow(windows_port(PORT), seconds, on_change)
-    name = "watch-start.json" if until_ready else "watch-talk.json"
-    (REVIEW / name).write_text(json.dumps({"last": last, "seen": seen}, indent=1))
-    sys.exit(0 if last in ("listening", "returning") else 3)
+    def tick():
+        now = time.monotonic()
+        if verdict[0] is None:
+            heard_robot = any(state == "listening" for _, state in seen)
+            if not heard_robot and now - start > 120:
+                return True
+            if voices:
+                check.tick()
+            elif check.state == "listening" and now - check.since > 60:
+                check.result = "no_voices"
+            if check.result:
+                decide(check.result)
+        return talk_from[0] is not None and now - talk_from[0] > 180
+
+    write()
+    follow(windows_port(PORT), 600, on_change, give_up=tick)
+    if verdict[0] is None:
+        verdict[0] = "not_ready"
+        write()
+    sys.exit(0 if verdict[0] in ("answered", "no_wake", "no_voices") else 3)
 
 
 def call(python, *args):
@@ -177,26 +233,26 @@ def call(python, *args):
 
 
 def start_and_talk(python):
-    """Up to three tries, because a wrong Wi-Fi name is the likeliest problem."""
+    """The install counts as done only after the robot itself kept working."""
     for attempt in range(3):
-        print("\n 로봇이 켜지는지 확인합니다. 최대 2분 걸립니다.", flush=True)
-        if call(python, "watch", 120, "ready") == 0:
-            break
-        report = REVIEW / "watch-start.json"
-        last = json.loads(report.read_text())["last"] if report.exists() else None
-        print(f" 로봇이 듣는 상태까지 가지 못했습니다 (마지막 상태: {last or '응답 없음'}).")
-        if last not in ("connecting", "starting") or attempt == 2:
+        print(
+            "\n 로봇이 켜지는지 확인하고, 20초 넘게 듣고 있으면 노트북이 말을 겁니다.\n"
+            " 노트북 소리를 켜고 로봇을 가까이 두세요. 이 시험 동안은 조용히 해 주세요.",
+            flush=True,
+        )
+        passed = call(python, "watch") == 0
+        watch = json.loads((REVIEW / "watch.json").read_text())
+        save("robot_check", watch["result"], head=HEAD)
+        if passed:
+            return True
+        last = watch["seen"][-1][1] if watch["seen"] else None
+        print(f" 마지막 상태: {last or '응답 없음'}")
+        if watch["result"] != "not_ready" or last not in ("connecting", "starting") or attempt == 2:
             return False
         print(" 와이파이에 연결하지 못한 것으로 보입니다. 다른 2.4GHz 와이파이로 다시 해 봅니다.")
         if call(python, "operator", "setup", "ask") != 0:
             return False
-    print(
-        "\n 준비가 끝났습니다. 지금 말해 보세요. 5분 동안 상태만 기록합니다 (말한 내용은 기록하지 않습니다).\n"
-        " 다 해 보셨으면 이 창은 닫아도 됩니다. 로봇은 노트북 없이 계속 동작합니다.\n",
-        flush=True,
-    )
-    call(python, "watch", 300, "talk")
-    return True
+    return False
 
 
 def install():
@@ -220,7 +276,8 @@ def install():
     한도는 1분 6번(지금 2번), 1시간 30번, 하루 100번입니다.
  3. 대답한 뒤 8초 동안은 부르지 않아도 주변 말을 듣고 OpenAI로 보냅니다.
  4. 로봇의 앱 영역(OTA1)을 바꿉니다. 순정 백업으로 되돌릴 수 있습니다.
- 5. 스피커 전기 안전(전원 파형, 음소거 지연)은 측정되지 않았습니다. 12월 5일에 승인하신 조건입니다.
+ 5. 설치 뒤 노트북 스피커로 로봇을 불러 질문하고 답을 확인합니다 (유료 대화 1~2번).
+ 6. 스피커 전기 안전(전원 파형, 음소거 지연)은 측정되지 않았습니다. 12월 5일에 승인하신 조건입니다.
 
  화면을 한 번 누르면 언제든 멈춥니다. 전체 작업은 20~30분 정도 걸릴 수 있습니다.
 """,
@@ -290,7 +347,7 @@ def main():
     if command == "operator":
         return child_operator(*rest)
     if command == "watch":
-        return child_watch(float(rest[0]), rest[1] == "ready")
+        return child_watch()
     try:
         if command == "build":
             ensure_build()

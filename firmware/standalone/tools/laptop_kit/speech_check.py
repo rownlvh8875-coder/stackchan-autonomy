@@ -1,0 +1,86 @@
+"""Talk to the installed robot through the laptop speaker, using Windows voices.
+
+Uses no microphone and no network. The robot's own answer costs one paid turn.
+"""
+
+import base64
+import json
+import subprocess
+import time
+
+# File name, language, text. The wake word is the robot's built-in English one.
+LINES = (
+    ("wake.wav", "en-US", "Hi, Stack Chan"),
+    ("question.wav", "ko-KR", "일 더하기 일은 뭐야?"),
+)
+MAX_CALLS, REPLY_WAIT_S, LISTEN_FIRST_S = 6, 12, 20
+
+SCRIPT = """
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$items = ConvertFrom-Json -InputObject ([System.Text.Encoding]::UTF8.GetString(
+    [System.Convert]::FromBase64String('{data}')))
+foreach ($item in $items) {{
+    $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+    $found = $voice.GetInstalledVoices() | Where-Object {{
+        $_.Enabled -and $_.VoiceInfo.Culture.Name -eq $item.culture }} | Select-Object -First 1
+    if (-not $found) {{ exit 3 }}
+    $voice.SelectVoice($found.VoiceInfo.Name)
+    $voice.Volume = 100
+    $voice.Rate = [int]$item.rate
+    $voice.SetOutputToWaveFile([string]$item.path)
+    $voice.Speak([string]$item.text)
+    $voice.Dispose()
+}}
+"""
+
+
+def make_lines(folder, run=subprocess.run) -> bool:
+    items = [
+        {"path": str(folder / name), "culture": culture, "text": text, "rate": -1}
+        for name, culture, text in LINES
+    ]
+    data = base64.b64encode(json.dumps(items, ensure_ascii=False).encode()).decode()
+    command = base64.b64encode(SCRIPT.format(data=data).encode("utf-16-le")).decode()
+    done = run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
+        capture_output=True,
+        timeout=60,
+    )
+    return done.returncode == 0 and all((folder / name).is_file() for name, *_ in LINES)
+
+
+class SpeechCheck:
+    """Drive one conversation from the robot's reported states."""
+
+    def __init__(self, play, clock=time.monotonic):
+        self.play, self.clock = play, clock
+        self.result = None  # "answered", "no_wake" or "no_answer"
+        self.calls = 0
+        self.state, self.since, self.heard = None, clock(), False
+
+    def on_state(self, state: str) -> None:
+        if state == self.state:
+            return
+        self.state, self.since = state, self.clock()
+        if self.result:
+            return
+        if state == "question":
+            self.heard = True
+            self.play("question.wav")
+        elif state == "returning" and self.heard:
+            self.result = "answered"
+
+    def tick(self) -> None:
+        """Call often. Listening must stay stable before the first call."""
+        if self.result or self.state != "listening":
+            return
+        wait = LISTEN_FIRST_S if self.calls == 0 else REPLY_WAIT_S
+        if self.clock() - self.since < wait:
+            return
+        if self.calls == MAX_CALLS:
+            self.result = "no_answer" if self.heard else "no_wake"
+            return
+        self.calls += 1
+        self.since = self.clock()
+        self.play("wake.wav")

@@ -3,6 +3,7 @@
 // Local bootstrap supplies *live* readiness; no hardware/API setup or consent
 // is manufactured here. app_main does not construct this class.
 #pragma once
+#include "end_trace.hpp"
 #include "native_wake_controller.hpp"
 #include "voice_turn_coordinator.hpp"
 #include <functional>
@@ -113,8 +114,9 @@ class NativeVoiceLoop final {
 
   uint32_t budget_wait_seconds() const { return wait_seconds_; }
 
-  NativeVoiceStep cancel() {
+  NativeVoiceStep cancel(unsigned line = __builtin_LINE()) {
     if (faulted_) return NativeVoiceStep::stopped;
+    EndTrace::note(EndTrace::Part::loop, line);
     ledger_.stop();
     quiesce();
     return NativeVoiceStep::stopped;

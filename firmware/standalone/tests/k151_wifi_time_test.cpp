@@ -5,6 +5,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <string>
 #include <vector>
 
 using namespace stackchan::standalone;
@@ -69,7 +70,44 @@ esp_err_t esp_event_handler_instance_unregister(esp_event_base_t base, int32_t i
   return ESP_OK;
 }
 
+static std::vector<std::string> time_calls;
+void esp_sntp_stop() { time_calls.push_back("stop"); }
+void esp_sntp_init() { time_calls.push_back("start"); }
+void esp_sntp_setservername(uint8_t index, const char* name) {
+  assert(index == 0);
+  time_calls.push_back(name);
+}
+
+static void lost_time_replies() {
+  const std::atomic_bool stop{false};
+  const std::array<uint8_t, 3> ssid{'l', 'a', 'b'};
+  K151WifiTimePort port;
+  assert(port.start(true, true, ssid, "lab-passphrase", "fixture-only-token", stop));
+  emit(WIFI_EVENT, WIFI_EVENT_STA_START);
+  assert(port.poll(stop));
+  now_us += 60'000'000; // No time request before an address exists.
+  assert(port.poll(stop) && time_calls.empty());
+  emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED);
+  emit(IP_EVENT, IP_EVENT_STA_GOT_IP);
+  assert(port.poll(stop) && time_calls.empty());
+  now_us += 3'999'000;
+  assert(port.poll(stop) && time_calls.empty());
+  using Calls = std::vector<std::string>;
+  for (const char* server : {"time.google.com", "time.cloudflare.com", "pool.ntp.org"}) {
+    time_calls.clear();
+    now_us += 4'000'000;
+    assert(port.poll(stop) && time_calls == Calls({"stop", server, "start"}));
+    assert(port.poll(stop) && time_calls.size() == 3 && !port.live_network_ready());
+  }
+  time_calls.clear();
+  emit_clock_sync();
+  assert(port.poll(stop) && port.live_network_ready());
+  now_us += 60'000'000;
+  assert(port.poll(stop) && time_calls.empty()); // The hourly client keeps itself fresh.
+}
+
 int main() {
+  lost_time_replies();
   const std::atomic_bool stop{false};
   const std::array<uint8_t, 3> ssid{'l', 'a', 'b'};
 

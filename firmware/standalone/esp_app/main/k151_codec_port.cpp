@@ -4,6 +4,7 @@
 // xiaozhi-esp32@49b4380/main/boards/m5stack/core-s3/cores3_audio_codec.cc.
 // Nothing invokes hardware operations from app_main.
 #include "k151_codec_port.hpp"
+#include "end_trace.hpp"
 #include "k151_board_bus.hpp"
 #include "k151_contract.hpp"
 #include "pcm_frame.hpp"
@@ -107,7 +108,8 @@ bool K151CodecPort::prepare_microphone_only(const std::atomic_bool& owner,
   return prepare_hardware();
 }
 
-bool K151CodecPort::fail() {
+bool K151CodecPort::fail(unsigned line) {
+  EndTrace::note(EndTrace::Part::codec, line);
   if (microphone_only() && fault_) return false;
   fault_ = true;
   if (microphone_only()) (void)shutdown();

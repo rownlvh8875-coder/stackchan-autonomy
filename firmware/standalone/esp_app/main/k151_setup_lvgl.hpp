@@ -40,7 +40,8 @@ class K151SetupLvgl final {
   // Pinned LVGL owner only, following voice approval and STOP input handoff.
   bool present_voice_status(K151VoiceStatus status, uint32_t wait_seconds = 0,
                             RobotFace face = RobotFace::neutral);
-  bool present_voice_failure();
+  // A restart code is shown only when the robot will start again by itself.
+  bool present_voice_failure(const char* restart_code = nullptr);
   bool present_owner_storage_status(K151OwnerStorageStatus status);
 
  private:

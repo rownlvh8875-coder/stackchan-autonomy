@@ -434,14 +434,15 @@ bool K151SetupLvgl::present_owner_storage_status(K151OwnerStorageStatus status) 
   return panel_->present_now() && !stop_.load();
 }
 
-bool K151SetupLvgl::present_voice_failure() {
+bool K151SetupLvgl::present_voice_failure(const char* restart_code) {
   if (!voice_status_ || !voice_approved_ || !attached() || !panel_->stop_input_handed_off_)
     return false;
   // The audio/network owners are closed. Keep the last acknowledged status line.
   if (face_visible_) lv_label_set_text_static(first_, "Playing AI voice");
   hide_face();
-  lv_label_set_text_static(title_, "VOICE TRIAL STOPPED");
-  lv_label_set_text_static(second_, "Note the last stage");
+  lv_label_set_text_static(title_, restart_code ? "RESTARTING SOON" : "VOICE TRIAL STOPPED");
+  if (restart_code) lv_label_set_text(second_, restart_code);
+  else lv_label_set_text_static(second_, "Note the last stage");
   return panel_->present_now() && !stop_.load();
 }
 

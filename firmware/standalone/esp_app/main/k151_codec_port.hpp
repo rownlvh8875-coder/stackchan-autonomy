@@ -95,7 +95,7 @@ class K151CodecPort final {
     // A cold port rejects on prepared() without latching a new I/O fault.
     return owner_ ? owner_->load() && !stop_->load() : !attempted_;
   }
-  bool fail();
+  bool fail(unsigned line = __builtin_LINE());
   K151SpeakerCleanupStage wait_for_standby_switch_off(const std::atomic_bool* consent,
                                                      bool stopping);
   void note_speaker_cleanup_failure(K151SpeakerCleanupStage stage) {

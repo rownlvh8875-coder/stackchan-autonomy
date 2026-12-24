@@ -193,6 +193,8 @@ def idf_env():
 
 def build(name, *defines):
     env, python = idf_env()
+    # A kept sdkconfig would hide changed defaults.
+    (BUILD / name / "sdkconfig").unlink(missing_ok=True)
     app, out = SRC / "firmware/standalone/esp_app", BUILD / name
     idf = [python, IDF / "tools/idf.py", "-C", app]
     if not (app / "managed_components/espressif__esp-sr").exists():

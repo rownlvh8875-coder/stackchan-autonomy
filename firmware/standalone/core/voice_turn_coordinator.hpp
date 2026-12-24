@@ -3,6 +3,7 @@
 #pragma once
 
 #include "audio_guard.hpp"
+#include "end_trace.hpp"
 #include "mic_frame_bridge.hpp"
 #include "wake_voice_entry.hpp"
 
@@ -129,7 +130,8 @@ class VoiceTurnCoordinator final {
     return !stop_.load() && consent_.load() && !speaker_busy_.load();
   }
 
-  VoiceTurnStep abort() {
+  VoiceTurnStep abort(unsigned line = __builtin_LINE()) {
+    EndTrace::note(EndTrace::Part::turn, line);
     faulted_ = true; // Fail-closed: only new owner-authorized lifecycle may reset.
     active_ = false;
     speech_started_ = false;

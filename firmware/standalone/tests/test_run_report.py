@@ -48,4 +48,7 @@ def test_follow_survives_split_lines_noise_and_a_restart():
     assert result == "listening" and seen == ["connecting", "starting", "listening"]
     assert first.closed and second.closed
     assert run_report.parse(b"K151_RUN_V1 5 0\n") == "model_check"
+    line = b"K151_END_V1 1 0 88 41 0 0 0 201 0 150000 120000\n"
+    assert run_report.parse(line) == "ended 1 0 88 41 0 0 0 201 0 150000 120000"
+    assert run_report.parse(line.replace(b" 0 ", b" x ", 1)) is None
     assert run_report.follow(lambda: None, 3, on_change, clock=lambda: now[0], sleep=sleep) is None

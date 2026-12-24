@@ -62,3 +62,6 @@ inline esp_err_t esp_wifi_deinit() { return ESP_OK; }
 inline esp_err_t esp_netif_sntp_init(const esp_sntp_config_t*) { return ESP_OK; }
 inline esp_err_t esp_netif_sntp_start() { return ESP_OK; }
 inline void esp_netif_sntp_deinit() {}
+void esp_sntp_stop();
+void esp_sntp_init();
+void esp_sntp_setservername(uint8_t, const char*);

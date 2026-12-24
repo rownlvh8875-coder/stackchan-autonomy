@@ -7,6 +7,7 @@
 #include "k151_owner_code.hpp"
 #include "k151_device_provision.hpp"
 #include "k151_display_stop.hpp"
+#include "end_trace.hpp"
 #include "nvs_port.hpp"
 #include "k151_scps_usb.hpp"
 #include "audio_wipe.hpp"
@@ -18,6 +19,7 @@
 #include <esp_chip_info.h>
 #include <esp_flash.h>
 #include <esp_flash_encrypt.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_mac.h>
 #include <esp_ota_ops.h>
@@ -181,12 +183,26 @@ RTC_NOINIT_ATTR std::uint32_t restart_count;
 // A lost Wi-Fi link or time sync ends the session. With installed settings the
 // robot starts again by itself. A restart never sends a question. The physical
 // STOP keeps the robot off until power is cycled.
+// Ten seconds of the same line, so a PC that reopens the port still sees it.
+void report_end(bool released) {
+  const auto code = EndTrace::read();
+  char line[144];
+  const int size = std::snprintf(line, sizeof(line),
+      "\nK151_END_V1 %u %u %u %u %u %u %u %u %u %u %u\n", unsigned(released),
+      unsigned(K151DisplayStop::pressed()), unsigned(code[0]), unsigned(code[1]),
+      unsigned(code[2]), unsigned(code[3]), unsigned(code[4]), unsigned(code[5]),
+      unsigned(code[6]), unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+  if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);
+}
+
 [[noreturn]] void restart_after_failure() {
   if (restart_magic != kRestartMagic) restart_count = 0;
   restart_magic = kRestartMagic;
   const auto count = restart_count;
   if (restart_count < 1000) ++restart_count;
-  const unsigned wait_seconds = count < 3 ? 5 : count < 10 ? 60 : 300;
+  // The end report has already taken about ten seconds.
+  const unsigned wait_seconds = count < 3 ? 1 : count < 10 ? 60 : 300;
   ESP_LOGW(kTag, "K151 session ended; restarting in %u s", wait_seconds);
   vTaskDelay(pdMS_TO_TICKS(wait_seconds * 1000));
   esp_restart();
@@ -232,10 +248,15 @@ bool run_conversation(const K151AdmittedConversation& approval,
   using Phase = K151ConversationOwner::Phase;
   RunReport report;
   if (owner.installed_setup()) report.start();
+  std::int64_t operating_since_us = 0;
   for (;;) {
     const auto progress = owner.poll();
     report.update(progress.phase, owner.voice_status());
-    if (progress.voice == NativeVoiceStep::listening) restart_count = 0;
+    // Only a minute of real operation ends the slower restart steps.
+    if (progress.phase == Phase::voice && progress.voice != NativeVoiceStep::waiting_network) {
+      if (operating_since_us == 0) operating_since_us = esp_timer_get_time();
+      if (esp_timer_get_time() - operating_since_us > 60'000'000) restart_count = 0;
+    }
     if (progress.phase != Phase::setup) entropy.finish();
     if (progress.phase == Phase::cloud_off) {
       const auto mode = approval.mode == K151ConversationBuildMode::one_paid_turn
@@ -345,10 +366,14 @@ extern "C" void app_main() {
   armed = true;
   const bool released = run_conversation(*approval, facts.factory_identity_sha256);
   armed = false;
+  if (K151ConversationOwner::instance().installed_setup()) {
+    report_end(released);
+    // A software reset is also the only way out of an unverified cleanup.
+    if (!K151DisplayStop::pressed()) restart_after_failure();
+  }
   if (released) {
     const auto& owner = K151ConversationOwner::instance();
     const auto failure = owner.early_setup_failure();
-    if (owner.installed_setup() && !K151DisplayStop::flag().load()) restart_after_failure();
     if (failure && !K151DisplayStop::flag().load()) {
       if (approval->mode == K151ConversationBuildMode::continuous &&
           approval->reversible_owner_unlock) {

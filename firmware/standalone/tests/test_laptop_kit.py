@@ -105,3 +105,72 @@ def test_owner_values_stay_out_of_the_repository():
         r"(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|[a-z]:\\\\?users|sk-[a-z0-9]{8}", text
     )
     assert not (KIT / "owner_policy.py").exists()
+
+
+def _speech():
+    sys.path.insert(0, str(KIT))
+    try:
+        return importlib.import_module("speech_check")
+    finally:
+        sys.path.remove(str(KIT))
+
+
+def test_speech_check_follows_the_robot():
+    speech = _speech()
+    now, played = [0.0], []
+    check = speech.SpeechCheck(played.append, clock=lambda: now[0])
+    check.on_state("listening")
+    now[0] = speech.LISTEN_FIRST_S - 1
+    check.tick()
+    assert not played  # The robot that went dark after 0.2 s would never be called.
+    now[0] += 1
+    check.tick()
+    check.tick()
+    assert played == ["wake.wav"]
+    now[0] += speech.REPLY_WAIT_S
+    check.tick()
+    assert played == ["wake.wav"] * 2
+    for state in ("awaiting_quiet", "question"):
+        check.on_state(state)
+        check.tick()
+    assert played[-1] == "question.wav" and check.result is None
+    for state in ("recording", "returning", "follow_up"):
+        check.on_state(state)
+    assert check.result == "answered"
+    check.on_state("question")
+    assert played.count("question.wav") == 1
+
+
+@pytest.mark.parametrize(
+    ("states", "expected"), [((), "no_wake"), (("question", "turn_failed"), "no_answer")]
+)
+def test_speech_check_reports_what_failed(states, expected):
+    speech = _speech()
+    now, played = [0.0], []
+    check = speech.SpeechCheck(played.append, clock=lambda: now[0])
+    check.on_state("listening")
+    for step in range(200):
+        now[0] += 1
+        check.tick()
+        if step == 25:
+            for state in (*states, "listening") if states else ():
+                check.on_state(state)
+    assert check.result == expected and played.count("wake.wav") == speech.MAX_CALLS
+
+
+def test_speech_lines_need_both_voices(tmp_path):
+    from types import SimpleNamespace
+
+    speech = _speech()
+    assert not speech.make_lines(tmp_path, run=lambda *a, **k: SimpleNamespace(returncode=3))
+    commands = []
+
+    def run(command, **_):
+        commands.append(command)
+        for name, *_rest in speech.LINES:
+            (tmp_path / name).write_bytes(b"RIFF")
+        return SimpleNamespace(returncode=0)
+
+    assert speech.make_lines(tmp_path, run=run)
+    script = __import__("base64").b64decode(commands[0][-1]).decode("utf-16-le")
+    assert "{{" not in script and "GetInstalledVoices" in script

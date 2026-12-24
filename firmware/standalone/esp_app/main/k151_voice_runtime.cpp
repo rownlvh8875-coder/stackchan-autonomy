@@ -2,6 +2,7 @@
 #include "k151_voice_runtime.hpp"
 
 #include "alarm_chime.hpp"
+#include "end_trace.hpp"
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
@@ -112,6 +113,7 @@ bool K151VoiceRuntime::start(VoiceModelConfig models, std::span<const uint8_t> m
   models_ = std::move(models);
   model_pack_ = model_pack;
   phase_ = Phase::waiting_network;
+  EndTrace::clear();
   return true;
 }
 
@@ -184,8 +186,9 @@ NativeVoiceStep K151VoiceRuntime::poll() {
   return NativeVoiceStep::stopped;
 }
 
-void K151VoiceRuntime::stop() {
+void K151VoiceRuntime::stop(unsigned line) {
   if (phase_ == Phase::cold || phase_ == Phase::stopped) return;
+  EndTrace::note(EndTrace::Part::runtime, line);
   if (audio_.state() != AudioState::cold) (void)loop_.cancel();
   (void)release_ports();
 }

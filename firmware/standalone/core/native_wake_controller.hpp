@@ -3,6 +3,7 @@
 // One owner task serializes begin/poll/cancel; external STOP is atomic.
 #pragma once
 #include "audio_guard.hpp"
+#include "end_trace.hpp"
 #include "native_wake_input.hpp"
 #include "voice_dialog_entry.hpp"
 #include <optional>
@@ -14,6 +15,9 @@ struct NativeWakeEvent {
 };
 class NativeWakeController final {
  public:
+  // A late poll can only lose audio, so allow for a slow screen or radio task.
+  // Opening the model and microphone happens inside the first interval.
+  static constexpr uint64_t kMaxPollGapMs=500,kMaxOpeningGapMs=2000;
   NativeWakeController(Session& session,VoiceDialogEntry& entry,MonoMicReader& mic,
                         AudioGuard& audio,NativeWakePort& model)
       : session_(session),entry_(entry),mic_(mic),audio_(audio),model_(model) {}
@@ -31,12 +35,17 @@ class NativeWakeController final {
        !audio_.capture_begin() || !same_session()) {
       (void)fail();return false;
     }
-    last_poll_=now_ms;active_=true;return true;
+    last_poll_=opened_ms_=now_ms;active_=true;return true;
   }
   NativeWakeEvent poll(uint64_t now_ms) {
     if(faulted_)return {NativeWakeStep::rejected,{}};
     if(!active_)return {};
-    if(now_ms<last_poll_ || now_ms-last_poll_>100)return fail();
+    const auto limit=last_poll_==opened_ms_ ? kMaxOpeningGapMs : kMaxPollGapMs;
+    if(now_ms<last_poll_ || now_ms-last_poll_>limit) {
+      EndTrace::note(EndTrace::Part::gap_ms,
+                     now_ms<last_poll_ ? 1U : static_cast<unsigned>(now_ms-last_poll_));
+      return fail();
+    }
     last_poll_=now_ms;session_.tick(now_ms);
     const auto result=input_.poll(mic_,model_,[this] {return same_session();});
     if(result==NativeWakeResult::none)return {NativeWakeStep::listening,{}};
@@ -76,7 +85,8 @@ class NativeWakeController final {
   bool same_session() const {
     return entry_.wake_allowed() && session_.epoch()==listening_epoch_;
   }
-  NativeWakeEvent fail() {
+  NativeWakeEvent fail(unsigned line=__builtin_LINE()) {
+    EndTrace::note(EndTrace::Part::wake, line);
     faulted_=true;active_=false;input_.clear();
     if(model_.ready())(void)model_.reset();
     entry_.cancel_pending_wake();audio_.stop();session_.stop();
@@ -85,7 +95,7 @@ class NativeWakeController final {
   Session& session_;VoiceDialogEntry& entry_;MonoMicReader& mic_;
   AudioGuard& audio_;NativeWakePort& model_;
   NativeWakeInput input_;
-  uint64_t last_poll_=0,listening_epoch_=0;
+  uint64_t last_poll_=0,opened_ms_=0,listening_epoch_=0;
   bool active_=false,faulted_=false;
 };
 } // namespace stackchan::standalone

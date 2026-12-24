@@ -19,3 +19,5 @@ CONFIG_WS_TRANSPORT=y
 CONFIG_ESP_WIFI_NVS_ENABLED=n
 # Renew wall time before the 15-minute admission window expires.
 CONFIG_LWIP_SNTP_UPDATE_DELAY=600000
+# One robot needs no random wait of up to 5 s before its first time request.
+CONFIG_LWIP_SNTP_STARTUP_DELAY=n

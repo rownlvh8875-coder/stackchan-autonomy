@@ -41,7 +41,7 @@ class K151VoiceRuntime final {
   RobotFace face() const { return api_.face(); }
   std::optional<K151VoiceStatus> last_status() const { return last_status_; }
   bool finish_trial();
-  void stop();
+  void stop(unsigned line = __builtin_LINE());
   bool board_release_verified() const {
     return (phase_ == Phase::cold || phase_ == Phase::stopped) && !codec_.cleanup_unverified();
   }

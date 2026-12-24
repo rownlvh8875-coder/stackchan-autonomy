@@ -2,6 +2,7 @@
 // Compiled for ESP32-S3 but dormant. No device/radio/clock state is touched
 // unless an independently approved local owner runtime calls start().
 #include "k151_wifi_time.hpp"
+#include "end_trace.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,13 +13,16 @@
 #include <esp_wifi.h>
 #include <esp_wifi_default.h>
 #include <esp_netif_sntp.h>
+#include <esp_sntp.h>
 #include <esp_event.h>
 #include <sdkconfig.h>
 
 namespace stackchan::standalone {
 namespace {
 constexpr size_t kQueueLength = 16;
-constexpr char kNtpServer[] = "pool.ntp.org";
+// One lost UDP reply otherwise costs a 15 s client timeout.
+constexpr uint64_t kTimeReplyMs = 4000;
+constexpr std::array kNtpServers{"pool.ntp.org", "time.google.com", "time.cloudflare.com"};
 static_assert(CONFIG_LWIP_SNTP_UPDATE_DELAY < NetworkTimeGuard::kMaxClockAgeMs,
               "SNTP must refresh before K151 clock admission expires");
 uint64_t millis() {
@@ -123,7 +127,7 @@ bool K151WifiTimePort::start(bool explicit_owner, bool physical_mode_verified,
       esp_event_handler_instance_register(NETIF_SNTP_EVENT, NETIF_SNTP_TIME_SYNC,
        &K151WifiTimePort::on_event, this, &sync_h_) != ESP_OK) return fail();
 
-  esp_sntp_config_t ntp = ESP_NETIF_SNTP_DEFAULT_CONFIG(kNtpServer);
+  esp_sntp_config_t ntp = ESP_NETIF_SNTP_DEFAULT_CONFIG(kNtpServers.front());
   ntp.start = false;
   ntp.wait_for_sync = false;
   if (esp_netif_sntp_init(&ntp) != ESP_OK) return fail();
@@ -154,6 +158,7 @@ bool K151WifiTimePort::handle_event(const Event& evt, uint64_t now_ms) {
       if (sntp_started_) return true;
       if (esp_netif_sntp_start() != ESP_OK) return false;
       sntp_started_ = true;
+      time_requested_ms_ = now_ms;
       return true;
     case EventType::sync: {
       std::lock_guard<std::mutex> lock(route_mutex_);
@@ -186,12 +191,25 @@ bool K151WifiTimePort::poll(const std::atomic_bool& physical_stop) {
           xQueueReceive(queue_, &event, 0) == pdTRUE; ++n) {
     if (physical_stop.load() || !handle_event(event, millis())) return fail();
   }
+  renew_time_request(millis());
   if (received_start_event_ && policy_.phase() == ConnectivityPhase::offline) {
     auto attempt = policy_.claim_connect(millis());
     if (attempt && esp_wifi_connect() != ESP_OK) policy_.disconnected(millis());
   }
   if (physical_stop.load()) admission_ready_.store(false, std::memory_order_release);
   return !faulted_ && !physical_stop.load();
+}
+
+void K151WifiTimePort::renew_time_request(uint64_t now_ms) {
+  if (!sntp_started_ || policy_.phase() != ConnectivityPhase::waiting_time ||
+      now_ms - time_requested_ms_ < kTimeReplyMs) return;
+  // Each call is queued to the network task in this order. Stopping drops the
+  // old request, so a late reply from the previous server is not used.
+  time_server_ = (time_server_ + 1) % kNtpServers.size();
+  esp_sntp_stop();
+  esp_sntp_setservername(0, kNtpServers[time_server_]);
+  esp_sntp_init();
+  time_requested_ms_ = now_ms;
 }
 
 bool K151WifiTimePort::live_network_ready() const {
@@ -228,7 +246,8 @@ bool K151WifiTimePort::copy_api_key(EphemeralApiKey& out) const {
   return out.load(secrets_.api_key());
 }
 
-bool K151WifiTimePort::fail() {
+bool K151WifiTimePort::fail(unsigned line) {
+  EndTrace::note(EndTrace::Part::network, line);
   faulted_ = true;
   policy_.fault();
   cleanup();
