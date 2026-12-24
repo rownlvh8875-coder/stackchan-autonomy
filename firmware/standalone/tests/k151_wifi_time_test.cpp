@@ -107,8 +107,25 @@ static void lost_time_replies() {
   assert(port.poll(stop) && time_calls.empty()); // The hourly client keeps itself fresh.
 }
 
+// 802.11b alone first; a router that refuses it is met with every rate.
+static void refused_connections() {
+  const std::atomic_bool stop{false};
+  const std::array<uint8_t, 3> ssid{'l', 'a', 'b'};
+  K151WifiTimePort port;
+  assert(port.start(true, true, ssid, "lab-passphrase", "fixture-only-token", stop));
+  emit(WIFI_EVENT, WIFI_EVENT_STA_START);
+  for (const int expected : {1, 1, 7, 7, 1}) {
+    wifi_protocols = 0;
+    assert(port.poll(stop) && wifi_protocols == expected);
+    emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED);
+    assert(port.poll(stop));
+    now_us += 60'000'000;
+  }
+}
+
 int main() {
   lost_time_replies();
+  refused_connections();
   const std::atomic_bool stop{false};
   const std::array<uint8_t, 3> ssid{'l', 'a', 'b'};
 

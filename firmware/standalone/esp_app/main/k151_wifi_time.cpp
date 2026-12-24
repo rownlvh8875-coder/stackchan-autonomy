@@ -203,7 +203,17 @@ bool K151WifiTimePort::poll(const std::atomic_bool& physical_stop) {
   renew_time_request(millis());
   if (received_start_event_ && policy_.phase() == ConnectivityPhase::offline) {
     auto attempt = policy_.claim_connect(millis());
-    if (attempt && esp_wifi_connect() != ESP_OK) policy_.disconnected(millis());
+    if (attempt) {
+      // Measured on the robot at -71 to -76 dBm: with 802.11b alone the router
+      // answered 49 of 50 large echoes and TLS opened in 1.7 s. With g or n it
+      // answered 60 of 100 and TLS took 3.5 to 7 s, when it opened. A router may refuse b alone, so every second
+      // pair of failed attempts allows all three.
+      const bool only_b = policy_.failures() % 4 < 2;
+      const uint8_t protocols = only_b
+          ? WIFI_PROTOCOL_11B : WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+      if (esp_wifi_set_protocol(WIFI_IF_STA, protocols) != ESP_OK) return fail();
+      if (esp_wifi_connect() != ESP_OK) policy_.disconnected(millis());
+    }
   }
   if (physical_stop.load()) admission_ready_.store(false, std::memory_order_release);
   return !faulted_ && !physical_stop.load();
