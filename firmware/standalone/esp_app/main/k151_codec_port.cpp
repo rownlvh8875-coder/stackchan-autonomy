@@ -775,7 +775,7 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
   // before AMPPD is released, and the datasheet (Table 2) starts the boost
   // converter only then. Wait up to 20 ms for both to clear, as long as the Linux
   // driver of the related AW88395 polls its status. The output is enabled only
-  // after a clear reading, and any flag after that stops it at once.
+  // after a clear reading, and any flag until just after unmuting stops it at once.
   // Any other protection flag ends the answer at once. After these two alone the
   // amplifier goes back to verified standby, rests and is reset to its muted
   // defaults for another try, as in the bench trial that played a tone right after
