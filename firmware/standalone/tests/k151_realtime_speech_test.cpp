@@ -28,8 +28,10 @@ constexpr std::string_view kDone =
 
 enum class Case {
   success, stop, deadline, deny_permit, oversized, redirect, short_write, binary,
-  poll_stop, poll_error, poll_deadline, missing_model, denied_model, missing_model_event
+  poll_stop, poll_error, poll_deadline, missing_model, denied_model, missing_model_event,
+  lost_once, lost
 };
+bool weak_link();
 
 struct Frame {
   std::string_view data;
@@ -56,6 +58,7 @@ Frame current{};
 Case scenario;
 std::atomic_bool stopped{false};
 int64_t usec = 1'000'000;
+bool weak_link() { return scenario == Case::lost_once || scenario == Case::lost; }
 unsigned read_count = 0, sends = 0, pongs = 0, connects = 0, spends = 0, closes = 0, destroys = 0;
 unsigned polls = 0;
 bool crt_bundle = false, authorized = false;
@@ -83,17 +86,19 @@ extern "C" esp_err_t esp_transport_ws_set_config(esp_transport_handle_t t,
   return ESP_OK;
 }
 extern "C" esp_err_t esp_transport_ws_set_auth(esp_transport_handle_t t, const char* value) {
-  assert(t == &ws && connects == 1 && authorized && !value);
+  assert(t == &ws && connects >= 1 && authorized && !value);
   authorized = false;
   return ESP_OK;
 }
 extern "C" int esp_transport_connect(esp_transport_handle_t t, const char* host, int port, int timeout) {
   assert(t == &ws && port == 443 && timeout == 6000 && spends == 1 && authorized);
-  assert(std::string_view(host) == "api.openai.com" && !connects++);
+  assert(std::string_view(host) == "api.openai.com" && ++connects <= (weak_link() ? 3U : 1U));
+  if (scenario == Case::lost || (scenario == Case::lost_once && connects == 1)) return -1;
   return scenario == Case::missing_model || scenario == Case::denied_model ? -1 : 0;
 }
 extern "C" int esp_transport_ws_get_upgrade_request_status(esp_transport_handle_t t) {
   assert(t == &ws);
+  if (scenario == Case::lost || (scenario == Case::lost_once && connects == 1)) return 0;
   if (scenario == Case::missing_model) return 404;
   if (scenario == Case::denied_model) return 403;
   return scenario == Case::redirect ? 307 : 101;
@@ -158,7 +163,7 @@ extern "C" int esp_transport_ws_send_raw(esp_transport_handle_t t, ws_transport_
   return scenario == Case::short_write ? size - 1 : size;
 }
 extern "C" int esp_transport_close(esp_transport_handle_t t) {
-  assert(t == &ws && !closes++);
+  assert(t == &ws && ++closes <= (weak_link() ? 3U : 1U));
   return 0;
 }
 extern "C" esp_err_t esp_transport_destroy(esp_transport_handle_t t) {
@@ -175,7 +180,8 @@ void test_realtime_transport() {
   for (const auto next : {Case::success, Case::stop, Case::deadline, Case::deny_permit,
                           Case::oversized, Case::redirect, Case::short_write, Case::binary,
                           Case::poll_stop, Case::poll_error, Case::poll_deadline,
-                          Case::missing_model, Case::denied_model, Case::missing_model_event}) {
+                          Case::missing_model, Case::denied_model, Case::missing_model_event,
+                          Case::lost_once, Case::lost}) {
     scenario = next;
     stopped = false;
     usec = 1'000'000;
@@ -191,15 +197,17 @@ void test_realtime_transport() {
     const bool model_failure = scenario == Case::missing_model ||
         scenario == Case::denied_model || scenario == Case::missing_model_event;
     assert(model_check == model_failure);
-    assert(ok == (scenario == Case::success));
-    assert(connects == unsigned(scenario != Case::deny_permit) && spends == 1);
-    assert(closes == 1 && destroys == 2);
+    assert(ok == (scenario == Case::success || scenario == Case::lost_once));
+    assert(connects == (scenario == Case::lost ? 3U : scenario == Case::lost_once ? 2U :
+                        unsigned(scenario != Case::deny_permit)) && spends == 1);
+    assert(closes == (weak_link() ? connects : 1U) && destroys == 2);
     if (ok) {
       const std::vector<uint8_t> expected{0, 128, 255, 127};
       assert(pcm == expected && finished == 1350 && sends == 1 && pongs == 1 && polls == 2);
     } else {
       assert(pcm.empty() && !finished);
       assert(sends == unsigned(scenario != Case::deny_permit && scenario != Case::redirect &&
+                               scenario != Case::lost &&
                                !model_failure));
       if (scenario == Case::poll_stop || scenario == Case::poll_error ||
           scenario == Case::poll_deadline) {

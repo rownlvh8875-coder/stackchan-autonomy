@@ -20,7 +20,7 @@ uint32_t elapsed_ms_since(int64_t start_us) {
 
 void prepare_connection(const char* host) {
   for (const auto part : {Part::tls, Part::mbedtls, Part::cert, Part::sock, Part::connect_ms,
-                          Part::connected}) TurnTrace::set(part, 0);
+                          Part::connected, Part::attempts}) TurnTrace::set(part, 0);
   multi_heap_info_t heap{};
   heap_caps_get_info(&heap, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   TurnTrace::set(Part::heap_free, static_cast<uint32_t>(heap.total_free_bytes));

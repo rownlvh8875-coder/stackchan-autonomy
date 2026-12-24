@@ -110,6 +110,10 @@ bool K151WifiTimePort::start(bool explicit_owner, bool physical_mode_verified,
   std::copy(secrets_.ssid().begin(), secrets_.ssid().end(), config.sta.ssid);
   std::copy(secrets_.passphrase().begin(), secrets_.passphrase().end(),
             reinterpret_cast<char*>(config.sta.password));
+  // Homes often have several access points with one name. The default takes the
+  // first one found, which may be the weakest.
+  config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+  config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
   config.sta.failure_retry_cnt = 0; // policy owns bounded retry timing.
   config.sta.pmf_cfg.capable = true;
   const esp_err_t configured = esp_wifi_set_config(WIFI_IF_STA, &config);
@@ -137,6 +141,8 @@ bool K151WifiTimePort::start(bool explicit_owner, bool physical_mode_verified,
   // The default modem sleep between beacons lost the first packets after a quiet
   // wait. The robot is awake all the time anyway to hear its name.
   if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK) return fail();
+  // Speech needs little bandwidth. The narrow channel holds on at weaker signal.
+  if (esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW20) != ESP_OK) return fail();
   wifi_started_ = true;
   active_ = true;
   return true;

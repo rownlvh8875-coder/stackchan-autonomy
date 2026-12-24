@@ -20,6 +20,7 @@ bool refused(uint32_t line = __builtin_LINE()) {
 }
 constexpr char kHost[] = "api.openai.com";
 constexpr char kUpgradePathPrefix[] = "/v1/realtime?model=";
+constexpr int kConnectAttempts = 3;
 constexpr int kConnectTimeoutMs = 6000; // Long enough for one lost first packet.
 constexpr int kReadTimeoutMs = 250;
 constexpr int kWriteTimeoutMs = 1500;
@@ -153,12 +154,22 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
   Socket socket;
   if (!configure(socket, key, path.c_str()) || !live_time(gate, request.started_ms) || !spend_dispatch() ||
       !live_time(gate, request.started_ms)) return refused();
+  // Nothing is asked of the model before the upgrade is accepted, so a connection
+  // that got no answer at all may be tried again.
   prepare_connection(kHost);
-  const auto connecting = esp_timer_get_time();
-  const int connected = esp_transport_connect(socket.ws, kHost, 443, kConnectTimeoutMs);
-  TurnTrace::set(TurnTrace::Part::connect_ms, elapsed_ms_since(connecting));
-  TurnTrace::set(TurnTrace::Part::connected, connected == 0);
-  if (connected != 0) note_connection_error(esp_transport_get_error_handle(socket.tls));
+  int connected = -1;
+  for (int attempt = 0; attempt < kConnectAttempts && connected != 0; ++attempt) {
+    if (!live_time(gate, request.started_ms)) return refused();
+    if (attempt > 0) (void)esp_transport_close(socket.ws);
+    const auto connecting = esp_timer_get_time();
+    connected = esp_transport_connect(socket.ws, kHost, 443, kConnectTimeoutMs);
+    TurnTrace::set(TurnTrace::Part::connect_ms, elapsed_ms_since(connecting));
+    TurnTrace::set(TurnTrace::Part::connected, connected == 0);
+    TurnTrace::set(TurnTrace::Part::attempts, static_cast<uint32_t>(attempt + 1));
+    if (connected == 0) break;
+    note_connection_error(esp_transport_get_error_handle(socket.tls));
+    if (esp_transport_ws_get_upgrade_request_status(socket.ws) > 0) break;
+  }
   const int upgrade_status = esp_transport_ws_get_upgrade_request_status(socket.ws);
   TurnTrace::set(TurnTrace::Part::http, static_cast<uint32_t>(std::max(upgrade_status, 0)));
   if (!live_time(gate, request.started_ms)) return refused();

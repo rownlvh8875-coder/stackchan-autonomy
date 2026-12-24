@@ -30,9 +30,10 @@ constexpr int64_t kStageMs=30000;
 // than a single read or write. The stage deadline still bounds the whole request.
 constexpr int kConnectTimeoutMs=6000;
 constexpr int kIoTimeoutMs=1500;
+constexpr int kConnectAttempts=3;
 constexpr std::time_t kEarliestTrustedEpoch=1700000000;
 
-struct Headers { std::string media; bool duplicate=false; };
+struct Headers { std::string media; bool duplicate=false; bool connected=false; };
 bool iequals(const char* a,const char* b){
  if(!a||!b)return false;
  for(size_t i=0;;++i){
@@ -45,7 +46,10 @@ bool iequals(const char* a,const char* b){
 }
 esp_err_t on_header(esp_http_client_event_t* e){
  if(e&&e->event_id==HTTP_EVENT_ERROR)note_connection_error(e->data);
- if(e&&e->event_id==HTTP_EVENT_ON_CONNECTED)TurnTrace::set(TurnTrace::Part::connected,1);
+ if(e&&e->event_id==HTTP_EVENT_ON_CONNECTED){
+  TurnTrace::set(TurnTrace::Part::connected,1);
+  if(e->user_data)static_cast<Headers*>(e->user_data)->connected=true;
+ }
  if(!e||e->event_id!=HTTP_EVENT_ON_HEADER||!e->user_data||
     !iequals(e->header_key,"content-type"))return ESP_OK;
  auto* h=static_cast<Headers*>(e->user_data);
@@ -71,7 +75,10 @@ bool send_exact(esp_http_client_handle_t c,const char* buf,size_t n,
   if(!gate.allowed(static_cast<uint64_t>(monotonic_ms())))return false;
   const int want=static_cast<int>(std::min(n-at,size_t(1024)));
   const int sent=esp_http_client_write(c,buf+at,want);
-  if(sent<=0||sent>want)return false;
+  // Zero means the send queue stayed full for one I/O timeout and nothing was
+  // taken. On a weak link that is a pause, bounded by the stage deadline.
+  if(sent==0)continue;
+  if(sent<0||sent>want)return false;
   at+=static_cast<size_t>(sent);
  }
  return true;
@@ -171,13 +178,20 @@ bool K151HttpsVoicePort::post_once(
     esp_http_client_set_header(c.ptr,"Accept",
       req.endpoint==httpwire::Endpoint::speech?
         "application/octet-stream":"application/json")!=ESP_OK)return refused();
+ // Only a connection that never came up is tried again. Nothing of the request
+ // has left the robot by then, so it cannot be charged twice.
  prepare_connection(kHost);
- if(!gate.allowed(static_cast<uint64_t>(monotonic_ms())))return refused();
- const auto connecting=esp_timer_get_time();
- const bool opened=esp_http_client_open(c.ptr,static_cast<int>(size))==ESP_OK;
- TurnTrace::set(TurnTrace::Part::connect_ms,elapsed_ms_since(connecting));
- if(!opened||
-    esp_http_client_set_timeout_ms(c.ptr,kIoTimeoutMs)!=ESP_OK)return refused();
+ bool opened=false;
+ for(int attempt=0;attempt<kConnectAttempts&&!opened;++attempt){
+  if(!gate.allowed(static_cast<uint64_t>(monotonic_ms())))return refused();
+  headers.connected=false;
+  const auto connecting=esp_timer_get_time();
+  opened=esp_http_client_open(c.ptr,static_cast<int>(size))==ESP_OK;
+  TurnTrace::set(TurnTrace::Part::connect_ms,elapsed_ms_since(connecting));
+  TurnTrace::set(TurnTrace::Part::attempts,static_cast<uint32_t>(attempt+1));
+  if(headers.connected&&!opened)return refused();
+ }
+ if(!opened||esp_http_client_set_timeout_ms(c.ptr,kIoTimeoutMs)!=ESP_OK)return refused();
  if(multipart){
   if(!send_exact(c.ptr,multipart->prefix.data(),multipart->prefix.size(),gate)||
      !send_exact(c.ptr,reinterpret_cast<const char*>(multipart->wav.data()),

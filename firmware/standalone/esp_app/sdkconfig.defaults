@@ -19,6 +19,14 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 CONFIG_WS_TRANSPORT=y
 
+# On a weak link a window of four segments rarely brings the three duplicate
+# acknowledgements that trigger a quick resend, so every loss cost a full timeout.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=23040
+CONFIG_LWIP_TCP_WND_DEFAULT=23040
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=20
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_LWIP_TCP_RTO_TIME=1000
+
 # The Wi-Fi adapter additionally sets WIFI_STORAGE_RAM + init.nvs_enable=0.
 CONFIG_ESP_WIFI_NVS_ENABLED=n
 # Renew wall time before the 15-minute admission window expires.
