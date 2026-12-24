@@ -9,6 +9,13 @@
 
 namespace stackchan::standalone {
 namespace {
+struct StageTime {
+  TurnTrace::Part part;
+  int64_t started = esp_timer_get_time();
+  ~StageTime() {
+    TurnTrace::set(part, static_cast<uint32_t>((esp_timer_get_time() - started) / 1000));
+  }
+};
 bool refused(uint32_t line = __builtin_LINE()) {
   return TurnTrace::refuse(TurnTrace::Part::request, line);
 }
@@ -28,6 +35,9 @@ bool K151HttpChannel::post_once(
   };
   if (model_check_ || !spend_dispatch || !live_network() || !consent_.load() || stop_.load())
     return refused();
+  const StageTime timed{req.stage == VoiceApiStage::transcribe ? TurnTrace::Part::stt_ms :
+                        req.stage == VoiceApiStage::respond ? TurnTrace::Part::gpt_ms :
+                                                              TurnTrace::Part::tts_ms};
   if (req.stage == VoiceApiStage::synthesize && realtime_speech_model(req.model)) {
     EphemeralApiKey key;
     const bool spoken = req.fixed_path == kRealtimeSpeechPath && network_.copy_api_key(key) &&

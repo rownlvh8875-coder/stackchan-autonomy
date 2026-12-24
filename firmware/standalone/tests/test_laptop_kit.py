@@ -117,7 +117,15 @@ def _speech():
         sys.path.remove(str(KIT))
 
 
-def test_speech_check_follows_the_robot():
+@pytest.mark.parametrize(
+    ("after", "expected"),
+    [
+        (("recording", "returning", "follow_up"), "answered_twice"),
+        (("returning", "listening"), "answered"),  # The second question went unheard.
+        (("recording", "turn_failed"), "answered"),
+    ],
+)
+def test_speech_check_follows_the_robot(after, expected):
     speech = _speech()
     now, played = [0.0], []
     check = speech.SpeechCheck(played.append, clock=lambda: now[0])
@@ -136,11 +144,15 @@ def test_speech_check_follows_the_robot():
         check.on_state(state)
         check.tick()
     assert played[-1] == "question.wav" and check.result is None
-    for state in ("recording", "returning", "follow_up"):
+    for state in ("recording", "returning"):
         check.on_state(state)
-    assert check.result == "answered"
-    check.on_state("question")
-    assert played.count("question.wav") == 1
+    assert check.result is None and played.count("question.wav") == 1
+    check.on_state("follow_up")
+    assert played.count("question.wav") == 2
+    for state in after:
+        check.on_state(state)
+        check.tick()
+    assert check.result == expected and played.count("question.wav") == 2
 
 
 @pytest.mark.parametrize(
@@ -190,7 +202,10 @@ def test_speech_lines_need_both_voices(tmp_path):
     [
         # The first installed robot: listening, then dark after 0.2 s.
         ([(0, "1 0"), (0, "4 2"), (0.2, "END")], "stopped"),
-        ([(0, "4 2"), (0.6, "4 17"), (0.1, "4 3"), (0.2, "4 15"), (0.2, "4 8")], "answered"),
+        (
+            [(0, "4 2"), (0.6, "4 17"), (0.1, "4 3"), (0.2, "4 15"), (0.2, "4 8"), (0.1, "4 2")],
+            "answered",
+        ),
         ([(0, "4 13")], "not_ready"),
     ],
 )

@@ -77,9 +77,12 @@ class SpeechCheck:
 
     def __init__(self, play, clock=time.monotonic):
         self.play, self.clock = play, clock
-        self.result = None  # "answered", "no_wake" or "no_answer"
-        self.calls = 0
+        # "answered_twice", "answered" (first only), "no_wake" or "no_answer"
+        self.result = None
+        self.calls = self.answers = 0
+        self.asked_again = False
         self.state, self.since, self.heard = None, clock(), False
+        self.recorded = False
 
     def on_state(self, state: str) -> None:
         if state == self.state:
@@ -87,10 +90,22 @@ class SpeechCheck:
         self.state, self.since = state, self.clock()
         if self.result:
             return
-        if state == "question":
+        if state == "question" and not self.answers:
             self.heard = True
             self.play("question.wav")
         elif state == "returning" and self.heard:
+            # The robot also returns when nobody spoke during follow-up listening.
+            if not self.answers or self.recorded:
+                self.answers += 1
+            self.recorded = False
+            if self.answers == 2:
+                self.result = "answered_twice"
+        elif state == "recording":
+            self.recorded = True
+        elif state == "follow_up" and self.answers == 1 and not self.asked_again:
+            self.asked_again = True  # Once, without calling the robot first.
+            self.play("question.wav")
+        elif self.answers and state in ("listening", "turn_failed"):
             self.result = "answered"
 
     def tick(self) -> None:

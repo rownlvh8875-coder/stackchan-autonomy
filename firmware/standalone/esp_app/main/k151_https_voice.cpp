@@ -180,6 +180,7 @@ bool K151HttpsVoicePort::post_once(
   const auto connecting=esp_timer_get_time();
   opened=esp_http_client_open(c.ptr,static_cast<int>(size))==ESP_OK;
   TurnTrace::set(TurnTrace::Part::connect_ms,elapsed_ms_since(connecting));
+  TurnTrace::add(TurnTrace::Part::connecting_ms, elapsed_ms_since(connecting));
   TurnTrace::set(TurnTrace::Part::attempts,static_cast<uint32_t>(attempt+1));
   if(headers.connected&&!opened)return refused();
  }

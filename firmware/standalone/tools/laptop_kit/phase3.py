@@ -143,7 +143,8 @@ READY = """
 TALK_S = 180
 APPROVED_BY = "owner answered y in the local console"
 RESULTS = {
-    "answered": "통과: 노트북이 부르고 물은 말에 로봇이 GPT 답을 받아 끝까지 말했습니다.",
+    "answered_twice": "통과: 부른 뒤의 질문과 부르지 않고 이어서 한 질문에 모두 끝까지 말했습니다.",
+    "answered": "일부 통과: 첫 질문에는 끝까지 답했지만 이어서 한 질문에는 답하지 못했습니다.",
     "no_wake": "확인 필요: 로봇은 듣고 있지만 노트북 소리로 부른 말에는 반응하지 않았습니다.",
     "no_answer": "확인 필요: 부르는 말은 들었지만 답을 끝까지 말하지 못했습니다.",
     "stopped": "실패: 로봇이 듣던 중에 멈췄습니다. 이유를 기록했습니다.",
@@ -229,7 +230,7 @@ def child_watch():
     if verdict[0] is None:
         verdict[0] = "not_ready"
         write()
-    sys.exit(0 if verdict[0] in ("answered", "no_wake", "no_voices") else 3)
+    sys.exit(0 if verdict[0] in ("answered_twice", "answered", "no_wake", "no_voices") else 3)
 
 
 def call(python, *args):

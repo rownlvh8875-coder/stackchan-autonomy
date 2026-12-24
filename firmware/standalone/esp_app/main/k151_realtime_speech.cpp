@@ -169,6 +169,7 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
     const auto connecting = esp_timer_get_time();
     connected = esp_transport_connect(socket.ws, kHost, 443, kConnectTimeoutMs);
     TurnTrace::set(TurnTrace::Part::connect_ms, elapsed_ms_since(connecting));
+    TurnTrace::add(TurnTrace::Part::connecting_ms, elapsed_ms_since(connecting));
     TurnTrace::set(TurnTrace::Part::connected, connected == 0);
     TurnTrace::set(TurnTrace::Part::attempts, static_cast<uint32_t>(attempt + 1));
     if (connected == 0) break;

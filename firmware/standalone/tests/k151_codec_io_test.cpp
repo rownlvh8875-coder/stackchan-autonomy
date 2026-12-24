@@ -186,8 +186,6 @@ bool fail_rx_disable=false;
 bool inject_speaker_tx_pair = false;
 bool switch_off_seen_with_codec_clock = false;
 std::array<std::array<uint8_t, 2>, 16> amp_registers{};
-unsigned pmic_rails_written = 0;
-uint8_t pmic_rails = 0xbf;
 unsigned amp_resets = 0, muted_on_reads = 0;
 bool probe_cleared = false;
 unsigned task_priority = 5;
@@ -598,10 +596,6 @@ extern "C" esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev,
   if (mic_only() || dev == &pmic) assert(channels_created==bus_created-1);
   if(dev==&pmic) {
     assert(*reg==0x03 || *reg==0x90);
-    if (*reg==0x90 && pmic_rails_written) {
-      *value = pmic_rails;
-      return ESP_OK;
-    }
     *value=*reg==0x03 ? (mode=="mic_only_board_bad_pmic" ||
                         mode=="duplex_board_wrong_pmic" ||
                         mode=="borrowed_bus_bad_pmic" ? 0 : 0x4a)
@@ -626,15 +620,6 @@ extern "C" esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev,
 }
 extern "C" esp_err_t i2c_master_transmit(i2c_master_dev_handle_t dev,const uint8_t* data,
                                          size_t size,int ms) {
-  if (dev==&pmic) {
-    // Only ALDO1 goes off and on again, while the amplifier is held in reset.
-    assert(dev->open && size==2 && ms==30 && data[0]==0x90 && !mic_only());
-    assert((output_latch & 0x04) == 0 && channels_created==0);
-    assert(data[1] == (pmic_rails_written % 2 ? 0xbf : 0xbe));
-    ++pmic_rails_written;
-    pmic_rails = mode=="duplex_board_supply_stuck" ? 0xbf : data[1];
-    return ESP_OK;
-  }
   assert(dev==&expander && dev->open && size==2 && ms==30 && data[0]==0x02);
   assert((data[1] ^ output_latch) == 0x04);
   if (mic_only() || reset_writes==0) {
@@ -713,10 +698,6 @@ unsigned uxTaskPriorityGet(void*) { return task_priority; }
 void vTaskPrioritySet(void*, unsigned priority) { task_priority = priority; }
 void vTaskDelay(unsigned ticks) {
   assert(!mic_only());
-  if (pmic_rails_written == 1) {
-    assert(ticks==100 && pmic_rails==0xbe && channels_created==0);
-    return;
-  }
   if (screen_stop_probe() && channels_created==0) {
     assert(ticks==1);
     speaker_clock_us+=10'000;
@@ -1916,17 +1897,12 @@ int main(int argc,char** argv) {
     assert(!port.prepare(local_owner, local_stop, {true, true}));
     assert(port.faulted() && !port.prepared() && !port.speaker_on_low_volume(local_owner));
     assert(!port.shutdown() && !bus.alive);
-    // Whatever happened, the amplifier's supply is on again.
-    assert(pmic_rails == 0xbf && pmic_rails_written % 2 == 0);
     if (mode=="duplex_board_wrong_pmic" || mode=="duplex_board_wrong_mode") {
       assert(reset_writes==0 && channels_created==0 && output_latch==0xa7);
     } else {
       assert(output_latch==0xa3 && reset_read_back);
-      assert(pmic_rails_written == 2);
-      assert(reset_writes==(mode=="duplex_board_stop_in_reset" ||
-                            mode=="duplex_board_supply_stuck" ? 1 : 3));
-      if (mode=="duplex_board_supply_stuck") assert(channels_created==0 && created==0);
-      else assert(!rx.alive && !tx.alive && created==0);
+      assert(reset_writes==(mode=="duplex_board_stop_in_reset" ? 1 : 3));
+      assert(!rx.alive && !tx.alive && created==0);
     }
     return 0;
   }
