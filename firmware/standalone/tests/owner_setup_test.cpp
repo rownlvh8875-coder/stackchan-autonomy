@@ -35,7 +35,7 @@ void exercise_legacy_setup() {
          restored.passphrase() == password && restored.api_key() == key && !records.commits);
 
   restored.clear();
-  plain[0] |= 0x80; // An authenticated record with an unknown format is unusable.
+  plain[0] |= 0xc0; // An authenticated record with an unknown format is unusable.
   assert(cipher.seal(plain, encrypted));
   assert(store.restore(restored) == SavedSetupLoad::unusable && !restored.valid());
 }

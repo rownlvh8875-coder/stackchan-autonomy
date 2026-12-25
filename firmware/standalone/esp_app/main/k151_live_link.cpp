@@ -35,6 +35,7 @@ struct K151LiveLink::Socket {
   esp_transport_handle_t tls = esp_transport_ssl_init();
   esp_transport_handle_t ws = tls ? esp_transport_ws_init(tls) : nullptr;
   std::array<uint8_t, 1024> chunk{};
+  std::string outgoing;
   std::size_t frame_left = 0;
   bool continuation = false;
   ~Socket() {
@@ -99,8 +100,13 @@ bool K151LiveLink::send(std::string_view text) {
   if (!socket_ || !allowed()) return false;
   constexpr auto opcode = static_cast<ws_transport_opcodes_t>(
       WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN);
-  const auto size = static_cast<int>(text.size());
-  return esp_transport_ws_send_raw(socket_->ws, opcode, text.data(), size, kWriteTimeoutMs) == size;
+  // The driver masks the text in place, so it must never get a constant from flash.
+  auto& copy = socket_->outgoing;
+  copy.assign(text);
+  const auto size = static_cast<int>(copy.size());
+  const bool sent = esp_transport_ws_send_raw(socket_->ws, opcode, copy.data(), size, kWriteTimeoutMs) == size;
+  wipe_audio_bytes({reinterpret_cast<uint8_t*>(copy.data()), copy.size()});
+  return sent;
 }
 
 LiveLink::Read K151LiveLink::read(std::vector<uint8_t>& message, unsigned wait_ms) {

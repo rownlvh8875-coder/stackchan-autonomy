@@ -86,6 +86,10 @@ bool esp_transport_ws_get_fin_flag(esp_transport_handle_t) { return current.fin;
 int esp_transport_ws_send_raw(esp_transport_handle_t, ws_transport_opcodes_t opcode, const char* data, int size, int) {
   if ((opcode & 15) == WS_TRANSPORT_OPCODES_PONG) ++pongs;
   else last_sent.assign(data, static_cast<std::size_t>(size));
+  // Like the real driver, which masks the text in place and restores it.
+  auto* masked = const_cast<char*>(data);
+  masked[0] = static_cast<char>(masked[0] ^ 1);
+  masked[0] = static_cast<char>(masked[0] ^ 1);
   return short_write ? size - 1 : size;
 }
 int esp_transport_close(esp_transport_handle_t) { return ++closes, 0; }
@@ -179,7 +183,7 @@ static void link() {
   reset({{big, WS_TRANSPORT_OPCODES_BINARY, true, 1500}, {big.substr(0, 500), WS_TRANSPORT_OPCODES_BINARY, true, 1500},
          {"hi", WS_TRANSPORT_OPCODES_PING}, {"{\"a", WS_TRANSPORT_OPCODES_TEXT, false}, {"\":1}", WS_TRANSPORT_OPCODES_CONT}});
   assert(link.open() && key_seen && headers_cleared && connects == 1);
-  assert(link.send("hello") && last_sent == "hello");
+  assert(link.send("hello") && last_sent == "hello"); // A constant, like the start mark.
   assert(link.read(got, 0) == LiveLink::Read::message && got.size() == 1500);
   got.clear();
   assert(link.read(got, 0) == LiveLink::Read::nothing && pongs == 1 && got.empty());
