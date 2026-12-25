@@ -14,6 +14,12 @@
 #include <tuple>
 #include <utility>
 
+// This runs a hundred times a second next to the loudspeaker. The firmware is
+// otherwise compiled for debugging.
+#ifdef __XTENSA__
+#pragma GCC push_options
+#pragma GCC optimize("O2")
+#endif
 namespace stackchan::standalone {
 
 class TalkOver final {
@@ -276,3 +282,6 @@ class TalkOver final {
 };
 
 } // namespace stackchan::standalone
+#ifdef __XTENSA__
+#pragma GCC pop_options
+#endif
