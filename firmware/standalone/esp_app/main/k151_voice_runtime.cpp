@@ -107,6 +107,7 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
     api_.agent().question_opened(opened);
   };
   extras.alarm_due = [this](uint64_t now) { return api_.agent().timer_due(now); };
+  extras.network_down = [this] { return !network_.live_network_ready(); };
   extras.play_alarm = [this](uint64_t now) {
     return publish_status(K151VoiceStatus::alarm) &&
            speaker_.play_pcm24k(alarm_chime(), now).complete;
@@ -187,6 +188,10 @@ NativeVoiceStep K151VoiceRuntime::poll() {
                   ? K151VoiceStatus::no_question : K151VoiceStatus::returning);
           break;
         case NativeVoiceStep::trial_standby: return step;
+        case NativeVoiceStep::waiting_network:
+          shown = publish_status(network_.phase() == ConnectivityPhase::waiting_time
+                                     ? K151VoiceStatus::synchronizing_time : K151VoiceStatus::connecting);
+          break;
         default: break;
       }
       if (shown) return step;

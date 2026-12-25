@@ -25,6 +25,7 @@ class NativeVoiceLoop final {
     std::function<void(bool)> question_opened; // True without a wake word.
     std::function<bool(uint64_t)> alarm_due;   // Consumes a due local alarm.
     std::function<bool(uint64_t)> play_alarm;  // Guarded local sound.
+    std::function<bool()> network_down;        // Without it, a lost link ends the loop.
   };
   // Continuous owner loop only, before the first poll.
   bool configure(Extras extras) {
@@ -51,6 +52,7 @@ class NativeVoiceLoop final {
   NativeVoiceStep poll(uint64_t now_ms, uint64_t unix_seconds,
                        const VoiceModelConfig& models) {
     if (faulted_) return NativeVoiceStep::stopped;
+    if (started_ && between_turns() && network_down()) return wait_for_network(now_ms);
     if (reported_trial_standby_ || !live_ready()) return cancel();
     started_ = true;
     session_.tick(now_ms);
@@ -102,6 +104,7 @@ class NativeVoiceLoop final {
       return NativeVoiceStep::trial_standby;
     }
     const auto event = wake_.poll(now_ms);
+    if (event.step == NativeWakeStep::listening && network_down()) return wait_for_network(now_ms);
     if (!live_ready()) return cancel();
     if (event.step == NativeWakeStep::detected) {
       follow_ups_ = 0;
@@ -130,6 +133,28 @@ class NativeVoiceLoop final {
   }
 
  private:
+  bool between_turns() const {
+    return !turn_.active() &&
+           (session_.state() == State::wake_wait || session_.state() == State::cooldown);
+  }
+  // Only a lost link or an old clock. STOP, consent, model and speaker faults
+  // are left to live_ready().
+  bool network_down() const {
+    return extras_.network_down && !reported_trial_standby_ && !stop_.load() && consent_.load() &&
+           model_.ready() && !busy_.load() && extras_.network_down();
+  }
+  // The microphone is closed, and the conversation and a running timer are kept.
+  // The next poll with a network listens again.
+  NativeVoiceStep wait_for_network(uint64_t now_ms) {
+    session_.tick(now_ms);
+    follow_up_ = false; // Never open a microphone late for an old answer.
+    if (!wake_.pause()) return cancel();
+    if (session_.state() == State::wake_wait && extras_.alarm_due && extras_.alarm_due(now_ms)) {
+      if (!extras_.play_alarm || !extras_.play_alarm(now_ms)) return cancel();
+      return NativeVoiceStep::alarm;
+    }
+    return NativeVoiceStep::waiting_network;
+  }
   bool open_question(uint64_t epoch, uint64_t now_ms, bool follow_up) {
     if (extras_.question_opened) extras_.question_opened(follow_up);
     return turn_.arm(epoch, now_ms, QuestionCapture::Start::after_quiet) && live_ready();

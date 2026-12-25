@@ -11,6 +11,7 @@
 #include <iostream>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 using namespace stackchan::standalone;
 struct Store:AtomicKv {
@@ -185,6 +186,58 @@ int main(int argc,char** argv) {
       assert(poll(2020 + i*20, 60) == NativeVoiceStep::questioning);
     assert(poll(3100, 61) == NativeVoiceStep::answered);
     assert(x.api.calls == 3 && x.sink.calls == 1 && x.ledger.reserved_conversations() == 3);
+    return 0;
+  }
+  if (test.starts_with("loop_network_")) {
+    x.session.cloud_enable(true);
+    x.model.reply = NativeWakeResult::none;
+    bool online = true;
+    int due = 0, rung = 0;
+    NativeVoiceLoop loop{x.session, x.ledger, *x.native, x.turn, x.audio, x.model,
+                         x.stop, x.consent, x.busy, [&] { return online; }};
+    NativeVoiceLoop::Extras extras;
+    if (test != "loop_network_strict") extras.network_down = [&] { return !online; };
+    extras.alarm_due = [&](uint64_t) { return std::exchange(due, 0) == 1; };
+    extras.play_alarm = [&](uint64_t) { assert(!x.hardware.mic); ++rung; return true; };
+    assert(loop.configure(std::move(extras)));
+    const auto poll = [&](uint64_t ms) { return loop.poll(ms, 1800000000 + ms / 1000, x.models); };
+    assert(poll(1000) == NativeVoiceStep::listening && x.hardware.mic);
+    if (test == "loop_network_during_listening") {
+      // The link falls while the microphone or the model is busy.
+      x.model.hook = [&] { online = false; };
+      assert(poll(1010) == NativeVoiceStep::listening);
+      assert(poll(1020) == NativeVoiceStep::waiting_network && !x.hardware.mic);
+      x.model.hook = {};
+    } else {
+      online = false;
+    }
+    if (test == "loop_network_strict") {
+      assert(poll(1010) == NativeVoiceStep::stopped && !x.hardware.mic);
+      return 0;
+    }
+    // Twenty minutes without a network: nothing listens and nothing is lost.
+    for (uint64_t ms = 1040; ms < 1'200'000; ms += 100'000)
+      assert(poll(ms) == NativeVoiceStep::waiting_network && !x.hardware.mic && !x.audio.stopped());
+    due = 1;
+    assert(poll(1'200'000) == NativeVoiceStep::alarm && rung == 1);
+    assert(poll(1'200'010) == NativeVoiceStep::waiting_network && rung == 1);
+    if (test == "loop_network_stop") {
+      x.stop = true;
+      assert(poll(1'200'020) == NativeVoiceStep::stopped && x.audio.stopped());
+      online = true;
+      assert(poll(1'200'030) == NativeVoiceStep::stopped);
+      return 0;
+    }
+    online = true;
+    assert(poll(1'200'020) == NativeVoiceStep::listening && x.hardware.mic);
+    x.model.reply = NativeWakeResult::detected;
+    NativeVoiceStep step{};
+    for (uint64_t ms = 1'200'030; ms < 1'200'100 && step != NativeVoiceStep::questioning; ms += 10)
+      step = poll(ms);
+    assert(step == NativeVoiceStep::questioning && !x.native->faulted());
+    // A question in progress still ends with the link.
+    online = false;
+    assert(poll(1'200'110) == NativeVoiceStep::stopped);
     return 0;
   }
   if (test == "loop_stop_once") {
