@@ -10,15 +10,18 @@ import json
 import struct
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[3]
 PIN = json.loads(
-    (Path(__file__).resolve().parents[1] / "fixtures/wake_model.json").read_text(encoding="utf-8")
+    (ROOT / "docs/validation/2026-11-20-k151-builtin-wakenet-preflight.json").read_text(
+        encoding="utf-8"
+    )
 )
-FILES = PIN["files"]
-PACK_BYTES = PIN["pack"]["bytes"]
-PACK_SHA256 = PIN["pack"]["sha256"]
-MODEL_NAME = PIN["model"]
-PARTITION_BYTES = PIN["partition"]["bytes"]
-PARTITION_SHA256 = PIN["partition"]["sha256"]
+FILES = PIN["model"]["pack_contents"]["files"]
+PACK_BYTES = PIN["model"]["pack"]["bytes"]
+PACK_SHA256 = PIN["model"]["pack"]["sha256"]
+MODEL_NAME = "wn9l_histackchan_tts3"
+PARTITION_BYTES = 1048576
+PARTITION_SHA256 = "1d04bf6a1f6775d43ab4398bbbac1bc4606f5c4130fe1a853851ec5df7f21d1b"
 
 
 def build_pack(directory: Path) -> bytes:

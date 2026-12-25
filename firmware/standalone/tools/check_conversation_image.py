@@ -17,6 +17,8 @@ from check_trial_budget_snapshot import (
 from esp_app_image import SLOT_OFFSET, bind_source_head, validate_source_head
 from offline_factory_recovery import Rejected, verify_trial_restore
 from paid_trial_sequence import REBOOT_TRIAL_BUDGET_KEYS, REBOOT_TRIAL_PAID_TURNS
+from prepare_phrase_model import PIN as PHRASE_PIN
+from prepare_phrase_model import PREFIX as PHRASE_PREFIX
 from scps_models import require_speech_model
 
 PUBLIC_MARKER = b"K151_CONVERSATION_REVIEW_NO_RELEASE"
@@ -104,7 +106,13 @@ def inspect_image(
     setup_startup = SETUP_STARTUP_MARKER in app
     if setup_startup and not local_reboot_trial:
         raise ValueError("setup startup evidence requires a local reboot trial review")
-    envelope = inspect_model_image(app, elf_sha256, b"k151_conversation_review")
+    pack = PHRASE_PIN["pack"]
+    envelope = inspect_model_image(
+        app,
+        elf_sha256,
+        b"k151_conversation_review",
+        (PHRASE_PREFIX, pack["bytes"], pack["sha256"]),
+    )
     if local_continuous:
         verify_continuous_marker(app)
     elif local_reboot_trial:

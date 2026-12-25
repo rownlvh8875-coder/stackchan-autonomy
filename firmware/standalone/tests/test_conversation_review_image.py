@@ -13,9 +13,16 @@ import check_conversation_image as checker  # noqa: E402
 from check_conversation_image import inspect_image, main, verify_sdkconfig  # noqa: E402
 from test_board_probe_image import TABLE  # noqa: E402
 from test_resource_bench_image import ELF_SHA, image  # noqa: E402
-from test_resource_bench_image import pack as resource_pack  # noqa: E402
 
-pinned_pack = resource_pack
+
+@pytest.fixture
+def pinned_pack(monkeypatch):
+    payload = b"test-pinned-model"
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(checker, "PHRASE_PREFIX", payload)
+    monkeypatch.setattr(checker, "PHRASE_PIN", {"pack": {"bytes": len(payload), "sha256": digest}})
+    return payload
+
 
 PROJECT = b"k151_conversation_review"
 MODEL = "gpt-realtime-2.1-mini"

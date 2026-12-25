@@ -209,14 +209,14 @@ def build(name, *defines):
             ],
             env=env,
         )
-    pack = SRC / "firmware/standalone/resource_bench/main/srmodels.bin"
+    pack = SRC / "firmware/standalone/esp_app/phrases.bin"
     if not pack.exists():
         run(
             [
                 python,
-                SRC / "firmware/standalone/tools/prepare_wakenet_assets.py",
+                SRC / "firmware/standalone/tools/prepare_phrase_model.py",
                 "--source",
-                app / "managed_components/espressif__esp-sr/model/wakenet_model/wn9_jarvis_tts",
+                app / "managed_components/espressif__esp-sr/model/multinet_model/mn7_en",
                 "--out",
                 pack,
             ],

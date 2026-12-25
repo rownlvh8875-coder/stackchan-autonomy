@@ -1,0 +1,34 @@
+{
+  "model": "mn7_en",
+  "sdk": "esp-sr 2.4.7",
+  "files": [
+    {
+      "file": "_MODEL_INFO_",
+      "offset": 200,
+      "bytes": 158,
+      "sha256": "efdf47e45817535e42c24c5bd5816b3d9fc54113aa7a6943b0d183823830929c"
+    },
+    {
+      "file": "mn7_index",
+      "offset": 358,
+      "bytes": 4656,
+      "sha256": "f7234d8a6c6cdf8df7bb49ae86a48e8ecf20c2cd8ebc8f97665389169d50c6d3"
+    },
+    {
+      "file": "vocab",
+      "offset": 5014,
+      "bytes": 7143,
+      "sha256": "a94f2dbc3b2783db2891763750aa028f2e1f583945b1696931529d80de61951c"
+    },
+    {
+      "file": "mn7_data",
+      "offset": 12157,
+      "bytes": 2739172,
+      "sha256": "f9d646f6301041d22de3dc3b1ae842ce9b314af6410b35814087d8042410a8e6"
+    }
+  ],
+  "pack": {
+    "bytes": 2751329,
+    "sha256": "6755b8f2854488e429d0ca542a47d56063e64b86255996f0c0ce3f6acf6ec66d"
+  }
+}

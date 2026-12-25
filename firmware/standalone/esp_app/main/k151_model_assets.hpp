@@ -7,9 +7,9 @@
 namespace stackchan::standalone {
 inline constexpr uint32_t kNativeModelPartitionOffset = 0x00f00000;
 inline constexpr size_t kNativeModelPartitionBytes = 1048576;
-// Exact 291168-byte pinned ESP-SR pack followed by 0xff to the partition end.
+// Exact 292607-byte pinned ESP-SR pack followed by 0xff to the partition end.
 inline constexpr char kNativeModelPartitionSha256[] =
-    "db6897b22519e7bb3a3bd020400f5dc5c39e74e8af2860bbd9f0263460122c28";
+    "1d04bf6a1f6775d43ab4398bbbac1bc4606f5c4130fe1a853851ec5df7f21d1b";
 bool verify_k151_model_assets(const std::atomic_bool& local_owner,
                              const std::atomic_bool& physical_stop);
 } // namespace stackchan::standalone

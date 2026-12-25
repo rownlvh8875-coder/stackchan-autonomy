@@ -33,7 +33,7 @@ def fixture_assets(tmp_path, monkeypatch):
     monkeypatch.setattr(assets, "FILES", files)
     monkeypatch.setattr(assets, "PACK_BYTES", offset)
     # Independent format fixture, fixed little endian and canonical ordering.
-    expected = struct.pack("<I32sI", 1, b"wn9_jarvis_tts", 3)
+    expected = struct.pack("<I32sI", 1, b"wn9l_histackchan_tts3", 3)
     expected += b"".join(
         struct.pack("<32sII", f["file"].encode(), f["offset"], f["bytes"]) for f in files
     )
@@ -104,15 +104,3 @@ def test_target_partition_pin_matches_offline_packer():
     digest = re.search(r'"([0-9a-f]{64})"', header).group(1)
     assert assets.PARTITION_BYTES == 1048576
     assert assets.PARTITION_SHA256 == digest
-
-
-def test_firmware_accepts_only_the_pinned_pack():
-    import prepare_wakenet_assets as assets
-
-    main = Path(__file__).resolve().parents[1] / "esp_app/main"
-    embedded = (main / "k151_embedded_assets.cpp").read_text()
-    digest = "".join(f"0x{b:02x}," for b in bytes.fromhex(assets.PACK_SHA256)).rstrip(",")
-    assert digest in "".join(embedded.split())
-    assert f"pack.size()!={assets.PACK_BYTES}" in embedded
-    assert assets.PACK_SHA256 in (main / "CMakeLists.txt").read_text()
-    assert assets.MODEL_NAME in (main / "k151_wakenet_port.cpp").read_text()

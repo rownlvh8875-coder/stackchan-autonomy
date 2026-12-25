@@ -41,8 +41,8 @@
 #include <cstdio>
 #include <cstring>
 #ifndef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
-extern const std::uint8_t model_start[] asm("_binary_srmodels_bin_start");
-extern const std::uint8_t model_end[] asm("_binary_srmodels_bin_end");
+extern const std::uint8_t model_start[] asm("_binary_phrases_bin_start");
+extern const std::uint8_t model_end[] asm("_binary_phrases_bin_end");
 #endif
 
 namespace stackchan::standalone {

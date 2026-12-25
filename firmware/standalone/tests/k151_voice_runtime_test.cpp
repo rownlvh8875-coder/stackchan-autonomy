@@ -833,7 +833,7 @@ bool K151WifiTimePort::copy_api_key(EphemeralApiKey& out) const {
   return live_network_ready() && out.load("mock-only-credential");
 }
 
-bool K151WakeNetPort::prepare_embedded(const std::atomic_bool& given_owner,
+bool K151PhraseWakePort::prepare_embedded(const std::atomic_bool& given_owner,
                                       const std::atomic_bool& given_stop,
                                       std::span<const uint8_t> supplied) {
   assert((conversation_case() || &given_owner == &owner) && given_owner &&
@@ -845,9 +845,9 @@ bool K151WakeNetPort::prepare_embedded(const std::atomic_bool& given_owner,
   if (scenario == "stop_during_model") stop = true;
   return model_loaded = true;
 }
-bool K151WakeNetPort::ready() const { return model_loaded && owner && !stop_source(); }
-bool K151WakeNetPort::reset() { return ready(); }
-NativeWakeResult K151WakeNetPort::detect(std::span<int16_t>) {
+bool K151PhraseWakePort::ready() const { return model_loaded && owner && !stop_source(); }
+bool K151PhraseWakePort::reset() { return ready(); }
+NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t>) {
   if (conversation_case() && wake_detections++ < 2) return NativeWakeResult::none;
   if (scenario == "bootstrap_conversation_combined_before_wake_failure")
     return NativeWakeResult::error;
@@ -855,7 +855,7 @@ NativeWakeResult K151WakeNetPort::detect(std::span<int16_t>) {
       (continuous_conversation() && !installed_conversation() && mic_opens == 3);
   return hear_wake ? NativeWakeResult::detected : NativeWakeResult::none;
 }
-void K151WakeNetPort::close() {
+void K151PhraseWakePort::close() {
   if (model_loaded) ++model_stops;
   model_loaded = false;
 }

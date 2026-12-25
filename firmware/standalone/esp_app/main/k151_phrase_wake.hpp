@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "native_wake_port.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <esp_mn_iface.h>
+#include <model_path.h>
+#include <span>
+
+namespace stackchan::standalone {
+
+// Listens for the robot's name with the pinned ESP-SR phrase recognizer. The
+// built-in wake words did not hear a Korean pronunciation. This one takes the
+// sounds of the name (robot_name.hpp) and stays on the device like they do.
+class K151PhraseWakePort final : public NativeWakePort {
+ public:
+  K151PhraseWakePort() = default;
+  K151PhraseWakePort(const K151PhraseWakePort&) = delete;
+  K151PhraseWakePort& operator=(const K151PhraseWakePort&) = delete;
+  ~K151PhraseWakePort() override { close(); }
+
+  // One attempt with the read-only pack in the app image. Both flags must
+  // outlive this object.
+  bool prepare_embedded(const std::atomic_bool& owner, const std::atomic_bool& stop,
+                        std::span<const uint8_t> pack);
+  bool ready() const override { return data_ && !faulted_; }
+  NativeWakeFormat format() const override { return ready() ? format_ : NativeWakeFormat{}; }
+  NativeWakeResult detect(std::span<int16_t> pcm) override;
+  bool reset() override;
+  void close();
+
+ private:
+  bool allowed() const { return owner_ && owner_->load() && !stop_->load(); }
+  bool open(const void* pack);
+  void fault();
+
+  const std::atomic_bool* owner_ = nullptr;
+  const std::atomic_bool* stop_ = nullptr;
+  srmodel_list_t* models_ = nullptr;
+  esp_mn_iface_t* iface_ = nullptr;
+  model_iface_data_t* data_ = nullptr;
+  NativeWakeFormat format_{};
+  bool attempted_ = false;
+  bool phrases_ = false;
+  bool faulted_ = false;
+};
+
+} // namespace stackchan::standalone

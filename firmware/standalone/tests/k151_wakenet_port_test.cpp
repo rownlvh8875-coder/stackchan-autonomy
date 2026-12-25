@@ -42,7 +42,7 @@ std::string events;
 std::array<model_iface_data_t,2> contexts{};
 model_iface_data_t* active_data=nullptr;
 srmodel_list_t list{};
-char name[]="wn9_jarvis_tts";
+char name[]="wn9l_histackchan_tts3";
 char wrong[]="wn9_wrong";
 char* names[]={name};
 esp_wn_iface_t iface{};
@@ -54,7 +54,7 @@ int finds=0,hashes=0;
 int mic_trial_handoffs=0, heap_checks=0;
 #endif
 std::atomic_bool* chain_stop=nullptr;
-std::array<uint8_t,291168> embedded{};
+std::array<uint8_t,292607> embedded{};
 esp_partition_t partition{};
 model_iface_data_t* create(const void* n,det_mode_t mode) {
   events+='c';assert(std::strcmp(static_cast<const char*>(n),name)==0);
@@ -78,8 +78,8 @@ extern "C" const esp_partition_t* esp_partition_find_first(
 extern "C" esp_err_t esp_partition_get_sha256(const esp_partition_t* p,uint8_t* hash) {
   ++hashes;assert(p==&partition && p->size==1048576);
   constexpr std::array<uint8_t,32> expected{
-    0xdb,0x68,0x97,0xb2,0x25,0x19,0xe7,0xbb,0x3a,0x3b,0xd0,0x20,0x40,0x0f,0x5d,0xc5,
-    0xc3,0x9e,0x74,0xe8,0xaf,0x28,0x60,0xbb,0xd9,0xf0,0x26,0x34,0x60,0x12,0x2c,0x28};
+    0x1d,0x04,0xbf,0x6a,0x1f,0x67,0x75,0xd4,0x3a,0xb4,0x39,0x8b,0xbb,0xac,0x1b,0xc4,
+    0x60,0x6f,0x5c,0x41,0x30,0xfe,0x1a,0x85,0x38,0x51,0xec,0x5d,0xf7,0xf2,0x1d,0x1b};
   std::copy(expected.begin(),expected.end(),hash);
   if(scenario=="local_bad_hash")hash[0]^=1;
   if(scenario=="local_revoke_hash")owner=false;
@@ -137,8 +137,8 @@ extern "C" psa_status_t psa_hash_compute(psa_algorithm_t alg,const uint8_t* p,si
   assert(p==embedded.data() && n==embedded.size() && alg==PSA_ALG_SHA_256 && capacity==32);
   ++hashes;*used=scenario=="embedded_bad_digest_length"?31:32;
   constexpr std::array<uint8_t,32> expected{
-    0x36,0xbc,0x82,0x59,0xb7,0x03,0xf4,0xad,0xf8,0x3b,0x38,0xbf,0x63,0x7c,0x7e,0x4f,
-    0x1d,0x79,0x42,0x34,0x47,0xb9,0x66,0x35,0x35,0x14,0xca,0x95,0xd9,0x26,0x9f,0x9e};
+    0x02,0x55,0x85,0x5e,0x56,0xbf,0x72,0xd1,0xe0,0x72,0xd2,0xe0,0xcb,0xee,0x4f,0xb3,
+    0xce,0x1a,0xc2,0xc4,0x8f,0x7f,0xee,0x6c,0x8c,0xd5,0x91,0xf8,0x3e,0x59,0xed,0x95};
   std::copy(expected.begin(),expected.end(),hash);
   if(scenario=="embedded_bad_hash" || scenario=="mic_trial_bad_hash" ||
      scenario=="mic_only_trial_chain_bad_hash")hash[31]^=1;
@@ -161,7 +161,7 @@ extern "C" srmodel_list_t* esp_srmodel_init(const char* partition) {
 extern "C" void esp_srmodel_deinit(srmodel_list_t* l) {assert(l==&list);events+='l';shared=nullptr;}
 extern "C" srmodel_list_t* get_static_srmodels() {return shared;}
 extern "C" char* esp_srmodel_filter(srmodel_list_t* l,const char* a,const char* b) {
-  assert(l==&list && std::strcmp(a,"wn")==0 && std::strcmp(b,"jarvis_tts")==0);
+  assert(l==&list && std::strcmp(a,"wn")==0 && std::strcmp(b,"histackchan_tts3")==0);
   if(scenario=="local_stop_filter")stop=true;
   events+='f';if(scenario=="missing_name")return nullptr;
   return scenario=="wrong_name"?wrong:name;

@@ -6,7 +6,7 @@
 #include "k151_pcm_speaker_sink.hpp"
 #include "k151_voice_api_adapter.hpp"
 #include "k151_voice_status.hpp"
-#include "k151_wakenet_port.hpp"
+#include "k151_phrase_wake.hpp"
 #include "native_voice_loop.hpp"
 #include <optional>
 
@@ -70,7 +70,7 @@ class K151VoiceRuntime final {
   AudioGuard audio_;
   std::atomic_bool busy_{false};
   Session session_;
-  K151WakeNetPort model_;
+  K151PhraseWakePort model_;
   K151MicReader mic_;
   K151PcmSpeakerSink sink_;
   GuardedVoiceSpeaker speaker_;
