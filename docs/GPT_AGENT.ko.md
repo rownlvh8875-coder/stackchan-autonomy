@@ -1,6 +1,8 @@
 # K151 GPT 에이전트
 
 상시 대화판(`continuous`)의 GPT 단계를 한 문장 질의응답에서 에이전트로 바꿨다.
+무료로 쓰는 실시간 방식은 [GEMINI_LIVE.ko.md](GEMINI_LIVE.ko.md)에 있다. 아래는 GPT 방식이다.
+
 노트북 없이 로봇이 직접 OpenAI Responses API를 호출한다. 2026-12-24에 PC에서 같은 형식의
 요청에 GPT가 답하는 것은 확인했다(타이머 요청 1건, 3.2초, 입력 5,004·출력 83토큰).
 
