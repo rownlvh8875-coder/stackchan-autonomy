@@ -26,6 +26,8 @@ class NativeVoiceLoop final {
     std::function<bool(uint64_t)> alarm_due;   // Consumes a due local alarm.
     std::function<bool(uint64_t)> play_alarm;  // Guarded local sound.
     std::function<bool()> network_down;        // Without it, a lost link ends the loop.
+    std::function<bool(uint64_t, uint64_t)> first_due;   // The robot may start a conversation now.
+    std::function<bool(uint64_t, uint64_t)> speak_first; // False when nothing was said.
   };
   // Continuous owner loop only, before the first poll.
   bool configure(Extras extras) {
@@ -79,6 +81,15 @@ class NativeVoiceLoop final {
           (!network_down() && !live_ready()))
         return cancel();
       return NativeVoiceStep::alarm;
+    }
+    if (extras_.first_due && extras_.speak_first && !network_down() && !follow_up_ &&
+        ledger_.standby_wait_seconds(unix_seconds) == 0U && extras_.first_due(now_ms, unix_seconds)) {
+      if (!wake_.pause()) return cancel();
+      follow_up_ = extras_.speak_first(now_ms, unix_seconds) && extras_.follow_up_wanted &&
+                   extras_.follow_up_wanted();
+      if (!network_down() && !live_ready()) return cancel();
+      follow_ups_ = 0;
+      return NativeVoiceStep::answered;
     }
     if (!wake_.active()) {
       // Check before opening a new mic stream, including on a restored boot.

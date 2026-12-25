@@ -12,7 +12,7 @@ TURN = re.compile(rb"K151_TURN_V2((?: \d{1,10}){64})\r?\n")
 STATUS = (
     "connecting listening question transcribing generating synthesizing playing returning "
     "trial_finished reboot_ready checking_budget budget_verified synchronizing_time "
-    "starting_audio recording no_question awaiting_quiet budget_wait turn_failed follow_up alarm"
+    "starting_audio recording no_question awaiting_quiet budget_wait turn_failed follow_up alarm looking"
 ).split()
 QUIET_S = 6  # The robot repeats its status every 2 s except during a request.
 MODEL_CHECK = 5  # K151ConversationOwner::Phase

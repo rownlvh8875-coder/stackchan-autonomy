@@ -16,6 +16,7 @@
 #include <functional>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace stackchan::standalone {
 
@@ -39,6 +40,9 @@ class LiveVoice final {
     std::function<bool()> link_lost;
     std::function<void(uint64_t)> connect; // Opens a new conversation after close().
     std::function<void()> face_changed;
+    // One picture as JPEG, on the owner task, or nothing. Never kept.
+    std::function<std::vector<uint8_t>()> look;
+    std::function<uint64_t()> unix_seconds;
   };
 
   LiveVoice(Session& session, PersistentGuard& ledger, LiveTalk& talk, GptAgent& agent,
@@ -174,6 +178,35 @@ class LiveVoice final {
     return true;
   }
 
+  // The robot starts a conversation itself, between two turns of the loop. One
+  // question of the free limits. False when nothing was said; nothing is broken then.
+  static constexpr uint64_t kFirstWaitMs = 6000;
+  bool speak_first(uint64_t now_ms, uint64_t unix_seconds) {
+    if (!allowed() || link_lost() || !ports_.connect ||
+        !ledger_.charge_live(unix_seconds, time_.load(), consent_.load())) return false;
+    ports_.connect(now_ms);
+    talk_.begin_text(GptAgent::first_words(unix_seconds));
+    agent_.live_question();
+    const uint64_t asked = now_ms;
+    for (;;) {
+      now_ms = ports_.now_ms();
+      if (!allowed()) return give_up();
+      run_calls(now_ms);
+      const auto turn = talk_.turn();
+      const auto ready = talk_.buffered();
+      if (ready >= kStartSamples || (ready && turn != Turn::waiting)) break;
+      if (turn != Turn::waiting || now_ms - asked >= kFirstWaitMs) return give_up();
+      ports_.pause();
+    }
+    show_feeling();
+    Source source(*this);
+    const auto played = speaker_.play_source24k(source, now_ms);
+    if (!played.complete) return give_up();
+    agent_.live_spoke_first(talk_.said(), played.finished_ms);
+    if (source.cut) talk_.close();
+    return true;
+  }
+
   // A cancelled or failed question must not be continued by the service.
   void cancel() {
     charged_ = asked_ = false;
@@ -191,11 +224,12 @@ class LiveVoice final {
     explicit Source(LiveVoice& voice) : voice(voice) {}
     Block next(std::span<int16_t> block) override {
       const auto now = voice.ports_.now_ms();
-      voice.run_calls(now);
       if (length % kFeelingSamples == 0) voice.show_feeling();
       const auto turn = voice.talk_.turn();
       const auto ready = voice.talk_.buffered();
       const bool last = turn != Turn::waiting;
+      // Local work, such as writing a note to flash, waits for a moment without sound.
+      if (ready < block.size()) voice.run_calls(now, true);
       if (last && !ready) {
         cut |= turn == Turn::failed;
         return Block::end;
@@ -239,9 +273,21 @@ class LiveVoice final {
     agent_.live_failed();
     return false;
   }
-  void run_calls(uint64_t now_ms) {
-    while (const auto call = talk_.take_call())
-      talk_.answer_call(*call, agent_.live_call(*call, talk_.heard(), now_ms));
+  void run_calls(uint64_t now_ms, bool speaking = false) {
+    while (const auto call = talk_.take_call()) {
+      const auto heard = talk_.heard();
+      if (call->name == "look") look(*call, heard, speaking);
+      else talk_.answer_call(*call, agent_.live_call(*call, heard, now_ms, ports_.unix_seconds ? ports_.unix_seconds() : 0));
+    }
+  }
+  // The camera opens only for words that ask for it, for one picture.
+  void look(const LiveCall& call, std::string_view heard, bool speaking) {
+    if (!agent::asks_to_look(heard)) return talk_.answer_call(call, "하지 못했음: 봐 달라고 말씀해 주셔야 볼 수 있어요.");
+    // Taking a picture would interrupt the loudspeaker's clock.
+    if (speaking || !ports_.look) return talk_.answer_call(call, "하지 못했음: 지금은 볼 수 없어요.");
+    auto jpeg = ports_.look();
+    talk_.answer_call(call, jpeg.empty() ? "하지 못했음: 카메라가 사진을 찍지 못했음" : "사진을 한 장 찍었음", jpeg);
+    wipe_audio_bytes(jpeg);
   }
   void finish_conversation(uint64_t now_ms) {
     ledger_.cancel_permit();

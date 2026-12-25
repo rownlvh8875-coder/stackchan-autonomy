@@ -479,6 +479,7 @@ bool K151LiveDecoder::decode(std::span<const uint8_t> json, LiveMessage& out,
   for (const char* key : {"text", "place"})
    if (const auto text = string_value(get(args, key)); !text.empty()) call.text = text;
   for (const char* key : {"number", "seconds", "level"}) number(key, call.number);
+  if (const auto* on = get(args, "on"); cJSON_IsBool(on)) call.number = cJSON_IsTrue(on) ? 1 : 0;
   number("latitude", call.latitude);
   number("longitude", call.longitude);
   out.calls.push_back(std::move(call));

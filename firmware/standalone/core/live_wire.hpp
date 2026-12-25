@@ -17,7 +17,7 @@ namespace stackchan::standalone {
 struct LiveCall {
   std::string id, name;
   std::string text;  // "text" or "place".
-  double number = 0; // "number", "seconds" or "level".
+  double number = 0; // "number", "seconds", "level", or "on" as 0 or 1.
   double latitude = 0, longitude = 0;
 };
 
@@ -64,10 +64,24 @@ inline void audio_message(std::string& out, std::span<const int16_t> pcm16k) {
   out += R"("}}})";
 }
 
-inline std::string tool_response(std::string_view id, std::string_view name, std::string_view result) {
+// With a picture, the model sees it before it goes on speaking.
+inline std::string tool_response(std::string_view id, std::string_view name, std::string_view result,
+                                 std::span<const uint8_t> jpeg = {}) {
   using httpwire::json_quote;
-  return R"({"toolResponse":{"functionResponses":[{"id":)" + json_quote(id) + R"(,"name":)" + json_quote(name) +
-         R"(,"response":{"result":)" + json_quote(result) + "}}]}}";
+  std::string body = R"({"toolResponse":{"functionResponses":[{"id":)" + json_quote(id) + R"(,"name":)" +
+                     json_quote(name) + R"(,"response":{"result":)" + json_quote(result) + "}";
+  if (!jpeg.empty()) {
+    body.reserve(body.size() + jpeg.size() / 3 * 4 + 100);
+    body += R"(,"parts":[{"inlineData":{"mimeType":"image/jpeg","data":")";
+    append_base64(body, jpeg);
+    body += "\"}}]";
+  }
+  return body + "}]}}";
+}
+// Words for the model that nobody spoke. It answers at once.
+inline std::string text_turn(std::string_view text) {
+  return R"({"clientContent":{"turns":[{"role":"user","parts":[{"text":)" + httpwire::json_quote(text) +
+         R"(}]}],"turnComplete":true}})";
 }
 
 inline std::string setup(std::string_view model, std::string_view voice, std::string_view instructions,

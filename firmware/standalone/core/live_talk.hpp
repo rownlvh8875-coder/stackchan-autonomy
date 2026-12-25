@@ -136,6 +136,13 @@ class LiveTalk final {
     start_wanted_ = true;
     resampler_.reset();
   }
+  // The robot speaks first: a turn without a question. Call open() before.
+  void begin_text(std::string_view words) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    end_turn(Turn::waiting);
+    if (!open_wanted_ && (phase_ == Phase::closed || close_wanted_)) turn_ = Turn::failed;
+    else text_ = livewire::text_turn(words);
+  }
   // 24 kHz sound in blocks of 10 ms.
   void hear(std::span<const int16_t> pcm24k) {
     std::array<int16_t, 160> out{};
@@ -192,9 +199,9 @@ class LiveTalk final {
     calls_.pop_front();
     return call;
   }
-  void answer_call(const LiveCall& call, std::string_view result) {
+  void answer_call(const LiveCall& call, std::string_view result, std::span<const uint8_t> jpeg = {}) {
     const std::lock_guard<std::mutex> lock(mutex_);
-    replies_.push_back(livewire::tool_response(call.id, call.name, result));
+    replies_.push_back(livewire::tool_response(call.id, call.name, result, jpeg));
   }
   // Whether the service has reacted to this question at all.
   bool alive() const {
@@ -261,6 +268,8 @@ class LiveTalk final {
       if (!replies_.empty()) {
         reply = std::move(replies_.front());
         replies_.pop_front();
+      } else if (!text_.empty()) {
+        reply.swap(text_);
       } else if (turn_ == Turn::hearing || turn_ == Turn::waiting) {
         start = std::exchange(start_wanted_, false);
         if (!start && (question_.count() >= pcm.size() || end_wanted_)) samples = question_.pop(pcm);
@@ -342,6 +351,7 @@ class LiveTalk final {
     question_.clear();
     answer_.clear();
     calls_.clear();
+    text_.clear();
     wipe_text();
     start_wanted_ = end_wanted_ = called_ = alive_ = false;
   }
@@ -374,7 +384,7 @@ class LiveTalk final {
   mutable std::mutex mutex_; // Everything below.
   Phase phase_ = Phase::closed;
   Turn turn_ = Turn::none;
-  std::string setup_, heard_, said_;
+  std::string setup_, text_, heard_, said_;
   bool open_wanted_ = false, close_wanted_ = false;
   bool start_wanted_ = false, end_wanted_ = false, called_ = false, going_away_ = false, alive_ = false;
   // An answer was talked over, and its end has not arrived. A question goes on.

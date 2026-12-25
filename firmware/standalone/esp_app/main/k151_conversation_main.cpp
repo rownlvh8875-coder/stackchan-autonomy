@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The separate K151 conversation build. The default HOLD uses app_main.cpp.
+#include "k151_camera.hpp"
 #include "k151_conversation_owner.hpp"
 #include "k151_conversation_policy.hpp"
 #include "k151_owner_credential_cipher.hpp"
@@ -165,7 +166,10 @@ class RunReport final {
     const auto now = esp_timer_get_time();
     const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
     const bool changed = stage != stage_ || shown != shown_;
-    if (running_) report_name();
+    if (running_) {
+      report_name();
+      report_look();
+    }
     if (!running_ || (!changed && now - sent_us_ < 2'000'000)) return;
     stage_ = stage;
     shown_ = shown;
@@ -195,6 +199,19 @@ class RunReport final {
                                    unsigned(K151CodecPort::lost_blocks()));
     if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
   }
+  // Whether the camera worked and how light it was. Never the picture.
+  void report_look() {
+    const auto took = LookTrace::took_ms.load();
+    if (took == look_seen_) return;
+    look_seen_ = took;
+    char line[96];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_LOOK_V1 %u %u %u %u %u %u %u %u\n",
+                                   unsigned(LookTrace::step.load()), unsigned(took),
+                                   unsigned(LookTrace::frames.load()), unsigned(LookTrace::bright.load()),
+                                   unsigned(LookTrace::spread.load()), unsigned(LookTrace::blue.load()),
+                                   unsigned(LookTrace::red.load()), unsigned(LookTrace::bytes.load()));
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
   // The latest question: how far it got and where it first failed.
   static void report_turn() {
     char line[800] = "\nK151_TURN_V2";
@@ -210,7 +227,7 @@ class RunReport final {
 
   bool running_ = false;
   unsigned stage_ = ~0U, shown_ = ~0U;
-  std::uint32_t turn_ = 0, name_seen_ = 0;
+  std::uint32_t turn_ = 0, name_seen_ = 0, look_seen_ = 0;
   int64_t sent_us_ = 0;
 };
 

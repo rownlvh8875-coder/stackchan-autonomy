@@ -24,6 +24,7 @@ class SpeechGate {
     floor_ = floor_ < 0 || level < floor_ ? level : floor_ * 1.002F;
     const bool loud = level > std::max(floor_ * 1.5F, floor_ + 3.0F);
     if (loud) {
+      ++loud_chunks_;
       quiet_ = 0;
       resting_ = false;
       return Step::listen;
@@ -39,6 +40,9 @@ class SpeechGate {
     resting_ = false;
   }
 
+  // How often it was loud since power-on. Loudness only.
+  uint32_t loud_chunks() const { return loud_chunks_; }
+
  private:
   // Steps between neighbouring samples: hum and rumble hardly count, and a
   // constant offset not at all.
@@ -50,6 +54,7 @@ class SpeechGate {
   }
   float floor_ = -1;
   unsigned quiet_ = 0;
+  uint32_t loud_chunks_ = 0;
   bool resting_ = false;
 };
 

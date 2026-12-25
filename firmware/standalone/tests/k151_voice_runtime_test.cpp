@@ -447,6 +447,7 @@ extern "C" esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* ou
     *len = durable_volume.size();
     return ESP_OK;
   }
+  if (std::string_view{key} == IsolatedNvs::kAgentHabitsKey) return ESP_ERR_NVS_NOT_FOUND;
   const bool checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
   const auto plain_key = startup_nvs_case() ? "setup_startup" : "budget";
   assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == plain_key));
@@ -1400,13 +1401,13 @@ void exercise_conversation() {
   assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::answered && calls == 3);
   if (agent_memory()) {
     const auto saved_notes = agent::decode_notes(durable_notes);
-    assert(saved_notes && saved_notes->size() == 1 && saved_notes->front() == "자리는 창가");
+    assert(saved_notes && saved_notes->size() == 1 && saved_notes->front().text == "자리는 창가");
     assert(nvs_commits == 3 && stored_budget(durable_budget)->count() == 1);
     // A nearly full partition refuses notes and keeps room for the budget.
     IsolatedNvs port(owner, consent, budget_writes, K151DisplayStop::flag());
     owner = true;
     const auto before = durable_notes;
-    const auto next = agent::encode_notes({"가"});
+    const auto next = agent::encode_notes({agent::Note{"가"}});
     assert(port.init_without_erase());
     nvs_free_entries = 40;
     assert(!port.commit(IsolatedNvs::kAgentNotesKey, next) && durable_notes == before);

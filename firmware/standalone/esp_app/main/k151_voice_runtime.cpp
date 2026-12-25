@@ -4,6 +4,7 @@
 #include "alarm_chime.hpp"
 #include "end_trace.hpp"
 #include "k151_audio_hold_hooks.hpp"
+#include "k151_camera.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
 #include "turn_trace.hpp"
@@ -124,6 +125,16 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
     return publish_status(K151VoiceStatus::alarm) &&
            speaker_.play_pcm24k(alarm_chime(), now).complete;
   };
+  extras.first_due = [this](uint64_t now, uint64_t unix_seconds) {
+    if (!live_) return false;
+    talk_first_.hear(model_.loud_ms(), now);
+    const auto& agent = api_.agent();
+    return talk_first_.due(agent.habits().talk_first, agent.last_talk_ms(), now, unix_seconds);
+  };
+  extras.speak_first = [this](uint64_t now, uint64_t unix_seconds) {
+    talk_first_.tried(now, unix_seconds);
+    return publish_status(K151VoiceStatus::playing) && live_->voice().speak_first(now, unix_seconds);
+  };
   return loop_.configure(std::move(extras));
 }
 
@@ -160,10 +171,19 @@ bool K151VoiceRuntime::start_live() {
   if (!api_.agent().attached()) return false; // Bounded trials keep the reviewed three requests.
   live_ = std::make_unique<K151LiveConversation>(session_, ledger_, api_.agent(), speaker_, network_, owner_,
                                                  consent_, stop_, network_.admission_flag(),
-                                                 [this] { (void)publish_status(K151VoiceStatus::playing); });
+                                                 [this] { (void)publish_status(K151VoiceStatus::playing); },
+                                                 [this] { return look(); });
   if (!ledger_.use_live_limits() || !live_->start(models_.speech)) return false;
   turn_.use_live(&live_->voice());
   return true;
+}
+
+std::vector<uint8_t> K151VoiceRuntime::look() {
+  // The face says so before the camera opens.
+  if (!publish_status(K151VoiceStatus::looking)) return {};
+  auto jpeg = k151_take_picture(board_bus_, stop_);
+  (void)publish_status(K151VoiceStatus::generating);
+  return jpeg;
 }
 
 NativeVoiceStep K151VoiceRuntime::poll() {

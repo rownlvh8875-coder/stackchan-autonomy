@@ -98,7 +98,7 @@ void measure() {
   }
   if (!allowed()) return;
   try {
-    auto question = k151_allocate_question_pcm();
+    auto question = k151_allocate_question_pcm(QuestionCapture::kMaxSamples);
     if (!question) {
       std::puts("{\"result\":\"ALLOCATOR_PLACEMENT_DENIED\"}");return;
     }

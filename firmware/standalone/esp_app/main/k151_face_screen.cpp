@@ -101,6 +101,7 @@ const char* K151FaceScreen::caption(K151VoiceStatus status) {
     case K151VoiceStatus::playing: return "";
     case K151VoiceStatus::returning: return "";
     case K151VoiceStatus::alarm: return "시간이 됐어요!";
+    case K151VoiceStatus::looking: return "사진 한 장 찍을게요";
     case K151VoiceStatus::no_question: return "못 들었어요. 다시 불러 주세요";
     case K151VoiceStatus::turn_failed: return "답을 못 했어요. 다시 불러 주세요";
     case K151VoiceStatus::budget_wait: return "잠깐 쉬는 중";
@@ -123,6 +124,7 @@ face::Mood K151FaceScreen::mood(K151VoiceStatus status) {
     case K151VoiceStatus::awaiting_quiet:
     case K151VoiceStatus::question:
     case K151VoiceStatus::recording:
+    case K151VoiceStatus::looking:
     case K151VoiceStatus::follow_up: return Mood::listening;
     case K151VoiceStatus::transcribing:
     case K151VoiceStatus::generating:

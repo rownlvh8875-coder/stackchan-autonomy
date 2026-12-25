@@ -15,7 +15,8 @@ constexpr std::string_view kVoice = "Puck";
 K151LiveConversation::K151LiveConversation(
     Session& session, PersistentGuard& ledger, GptAgent& agent, VoiceSpeakerPort& speaker,
     const K151WifiTimePort& network, const std::atomic_bool& owner, const std::atomic_bool& consent,
-    const std::atomic_bool& stop, const std::atomic_bool& trusted_time, std::function<void()> face_changed)
+    const std::atomic_bool& stop, const std::atomic_bool& trusted_time, std::function<void()> face_changed,
+    std::function<std::vector<uint8_t>()> look)
     : agent_(agent), link_(network, consent, owner, stop),
       talk_(link_, decoder_, [this](const LiveCall& call) { return link_.look_up(call); }),
       voice_(session, ledger, talk_, agent, speaker, stop, consent, trusted_time,
@@ -23,7 +24,8 @@ K151LiveConversation::K151LiveConversation(
               [] { vTaskDelay(pdMS_TO_TICKS(5)); },
               [&network] { return !network.live_network_ready(); },
               [this](uint64_t now_ms) { question_opened(now_ms, static_cast<uint64_t>(std::time(nullptr))); },
-              std::move(face_changed)}) {}
+              std::move(face_changed), std::move(look),
+              [] { return static_cast<uint64_t>(std::time(nullptr)); }}) {}
 
 K151LiveConversation::~K151LiveConversation() { (void)shutdown(); }
 
