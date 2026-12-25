@@ -327,6 +327,63 @@ int main(int argc,char** argv) {
       return frame>=initial_quiet && frame<initial_quiet+4?2000:0;
     };
   }
+  if(test.starts_with("loop_link_lost_during_")) {
+    // The same moments as below, but only the Wi-Fi link is gone: the owner loop
+    // drops at most this question and listens again when the link is back.
+    const auto when=test.substr(std::string_view("loop_link_lost_during_").size());
+    bool online=true;
+    const auto lose=[&]{online=false;};
+    NativeVoiceLoop loop{x.session,x.ledger,*x.native,x.turn,x.audio,x.model,
+                         x.stop,x.consent,x.busy,[&]{return online;}};
+    NativeVoiceLoop::Extras extras;
+    extras.network_down=[&]{return !online;};
+    assert(loop.configure(std::move(extras)));
+    x.entry.tolerate_lost_link([&]{return !online;});
+    x.turn.recover_cloud_failures(true);
+    x.session.cloud_enable(true);
+    uint64_t now=1000;
+    const auto poll=[&](uint64_t step){const auto r=loop.poll(now,1800000000+now/1000,x.models);now+=step;return r;};
+    if(when=="wake_open")x.hardware.mic_opening=lose;
+    if(when=="wake_read")x.wake_mic.hook=lose;
+    if(when=="detect")x.model.hook=lose;
+    if(when=="reservation")x.store.on_commit=[&,first=true]()mutable{if(std::exchange(first,false))lose();};
+    if(when=="stt")x.api.on_reply=[&](VoiceApiStage stage){if(stage==VoiceApiStage::transcribe)lose();};
+    if(when=="tts")x.api.on_reply=[&](VoiceApiStage stage){if(stage==VoiceApiStage::synthesize)lose();};
+    if(when=="playback")x.sink.on_play=lose;
+    bool failed=false,answered=false,waited=false;
+    int listened=0;
+    for(int i=0;i<4000 && !(waited && listened>1);++i) {
+      const auto step=poll(x.turn.active()?20:10);
+      assert(step!=NativeVoiceStep::stopped);
+      if(step==NativeVoiceStep::questioning && x.turn.active()) {
+        if(when=="question_open")x.hardware.mic_opening=nullptr;
+        if(when=="question_read")x.question_mic.hook=lose;
+        if(when=="question_close")x.hardware.mic_closing=lose;
+      }
+      if(when=="question_open" && step==NativeVoiceStep::listening)x.hardware.mic_opening=lose;
+      failed|=step==NativeVoiceStep::turn_failed;
+      answered|=step==NativeVoiceStep::answered;
+      if(step==NativeVoiceStep::waiting_network && !std::exchange(waited,true)) {
+        assert(!x.hardware.mic && !x.hardware.amp && !x.ledger.permit_active());
+        x.hardware.mic_opening=x.hardware.mic_closing=nullptr;
+        x.wake_mic.hook=x.model.hook=x.question_mic.hook=nullptr;
+        x.model.reply=NativeWakeResult::none;
+        now+=200'000;
+        assert(poll(10)==NativeVoiceStep::waiting_network);
+        online=true;
+      }
+      if(waited && step==NativeVoiceStep::listening)++listened;
+    }
+    assert(waited && listened==2 && x.hardware.mic && !x.audio.stopped());
+    const bool spoken=when=="tts" || when=="playback", asked=!when.starts_with("wake_");
+    assert(answered==spoken && failed==(asked && !spoken));
+    assert(x.ledger.reserved_conversations()==(when=="reservation" || when=="stt" || spoken?1u:0u));
+    assert(x.api.calls==(spoken?3:when=="stt"?1:0) && x.sink.calls==(spoken?1:0));
+    // STOP ends it at any time.
+    x.stop=true;
+    assert(poll(10)==NativeVoiceStep::stopped);
+    std::cout<<"PASS "<<test<<'\n';return 0;
+  }
   if(test.starts_with("loop_lost_during_")) {
     bool measured_ready=true;
     auto revoke=[&]{measured_ready=false;};

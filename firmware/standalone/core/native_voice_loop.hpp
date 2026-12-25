@@ -53,7 +53,8 @@ class NativeVoiceLoop final {
                        const VoiceModelConfig& models) {
     if (faulted_) return NativeVoiceStep::stopped;
     if (started_ && between_turns() && network_down()) return wait_for_network(now_ms);
-    if (reported_trial_standby_ || !live_ready()) return cancel();
+    // A question in progress goes on without a link and then fails by itself.
+    if (reported_trial_standby_ || !((turn_.active() && network_down()) || live_ready())) return cancel();
     started_ = true;
     session_.tick(now_ms);
     if (turn_.active()) {
@@ -74,7 +75,8 @@ class NativeVoiceLoop final {
     if (session_.state() == State::cooldown) return NativeVoiceStep::cooldown;
     if (session_.state() != State::wake_wait) return cancel();
     if (extras_.alarm_due && extras_.alarm_due(now_ms)) {
-      if (!wake_.pause() || !extras_.play_alarm || !extras_.play_alarm(now_ms) || !live_ready())
+      if (!wake_.pause() || !extras_.play_alarm || !extras_.play_alarm(now_ms) ||
+          (!network_down() && !live_ready()))
         return cancel();
       return NativeVoiceStep::alarm;
     }
@@ -96,7 +98,7 @@ class NativeVoiceLoop final {
         if (!epoch || !open_question(*epoch, now_ms, true)) return cancel();
         return NativeVoiceStep::questioning;
       }
-      if (!wake_.begin(now_ms) || !live_ready()) return cancel();
+      if (!wake_.begin(now_ms) || (!network_down() && !live_ready())) return cancel();
     }
     if (ledger_.paid_trial_spent()) {
       // Prove the normal wake rearm after cooldown without reading a second turn.
@@ -105,7 +107,7 @@ class NativeVoiceLoop final {
     }
     const auto event = wake_.poll(now_ms);
     if (event.step == NativeWakeStep::listening && network_down()) return wait_for_network(now_ms);
-    if (!live_ready()) return cancel();
+    if (!network_down() && !live_ready()) return cancel();
     if (event.step == NativeWakeStep::detected) {
       follow_ups_ = 0;
       if (!event.epoch || !open_question(*event.epoch, now_ms, false)) return cancel();
@@ -157,7 +159,8 @@ class NativeVoiceLoop final {
   }
   bool open_question(uint64_t epoch, uint64_t now_ms, bool follow_up) {
     if (extras_.question_opened) extras_.question_opened(follow_up);
-    return turn_.arm(epoch, now_ms, QuestionCapture::Start::after_quiet) && live_ready();
+    return turn_.arm(epoch, now_ms, QuestionCapture::Start::after_quiet) &&
+           (network_down() || live_ready());
   }
   void quiesce() {
     faulted_ = true; // No implicit resume, retry, or re-use of a pending epoch.

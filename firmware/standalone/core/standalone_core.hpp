@@ -267,6 +267,12 @@ class Session {
     stage(State::transcribe, now);
     return true;
   }
+  // The link fell before anything was sent or charged.
+  void question_unsent(uint64_t now, uint64_t epoch) {
+    if (!check(now) || !matches(epoch, State::record)) return;
+    fail();
+    cloud_failed_ = true;
+  }
   bool transcribed(uint64_t now, uint64_t epoch, bool valid_response) {
     return advance(now, epoch, State::transcribe, State::think, valid_response);
   }

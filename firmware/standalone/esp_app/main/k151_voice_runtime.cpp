@@ -100,6 +100,7 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
   if (phase_ != Phase::cold || !authorized()) return false;
   api_.enable_agent(notes);
   turn_.recover_cloud_failures(true);
+  dialog_.tolerate_lost_link([this] { return !network_.live_network_ready(); });
   NativeVoiceLoop::Extras extras;
   if (follow_up) extras.follow_up_wanted = [this] { return api_.agent().conversation_open(); };
   extras.question_opened = [this](bool opened) {

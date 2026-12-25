@@ -171,16 +171,22 @@ class OfflineVoiceCycle final {
                     const std::atomic_bool& physical_stop,
                     const std::atomic_bool& owner_paid_consent,
                     const std::atomic_bool& trusted_sntp,
-                    std::function<bool()> live_readiness = {})
+                    std::function<bool()> live_readiness = {},
+                    std::function<bool()> link_lost = {})
       : session_(session), ledger_(ledger), api_(api), speaker_(speaker),
         stop_(physical_stop), consent_(owner_paid_consent), time_(trusted_sntp),
-        readiness_(std::move(live_readiness)) {}
+        readiness_(std::move(live_readiness)), link_lost_(std::move(link_lost)) {}
 
   bool run(std::span<const int16_t> question_pcm24k, uint64_t monotonic_ms,
            uint64_t unix_seconds, const VoiceModelConfig& models) {
     // Any call without consent, enrollment, models or a configured session
     // is rejected BEFORE the durable reservation or a fake transport call.
     if (session_.state() != State::record) return false;
+    if (only_link_lost()) {
+      session_.question_unsent(monotonic_ms, session_.epoch());
+      ledger_.cancel_permit();
+      return false;
+    }
     // A disallowed/cancelled recording must never remain reusable if owner
     // consent, trusted time or cloud enablement changes later.
     if (!cloud_allowed() || !models.valid() ||
@@ -239,12 +245,13 @@ class OfflineVoiceCycle final {
     if (!session_.synthesized(now, epoch, true)) { ledger_.cancel_permit(); return false; }
     // The real speaker driver must implement a STOP latch + bounded complete
     // playback drain. This port is a host fake, NOT real I2S.
-    if (!cloud_allowed() || !time_.load()) {
+    // The whole answer is here. It no longer needs a link.
+    if (!only_link_lost() && (!cloud_allowed() || !time_.load())) {
       session_.stop(); ledger_.cancel_permit(); return false;
     }
     TurnTrace::set(TurnTrace::Part::stage, 4);
     const auto played = speaker_.play_pcm24k(synthesis->pcm24k, now);
-    if (!cloud_allowed() || !time_.load()) {
+    if (!only_link_lost() && (!cloud_allowed() || !time_.load())) {
       session_.stop(); ledger_.cancel_permit(); return false;
     }
     const bool complete = played.complete && played.finished_ms >= now;
@@ -255,6 +262,11 @@ class OfflineVoiceCycle final {
   }
 
  private:
+  // Without the optional check, a lost link ends the session like any other
+  // refusal. STOP and consent always do.
+  bool only_link_lost() const {
+    return link_lost_ && !stop_.load() && consent_.load() && session_.cloud_enabled() && link_lost_();
+  }
   bool cloud_allowed() const {
     return (!readiness_ || readiness_()) && !stop_.load() && consent_.load() &&
            session_.cloud_enabled();
@@ -284,6 +296,7 @@ class OfflineVoiceCycle final {
     TurnTrace::set(TurnTrace::Part::stage, static_cast<uint32_t>(request.stage) + 1U);
     TurnTrace::set(TurnTrace::Part::http, 0);
     session_.tick(now);
+    if (only_link_lost()) { ledger_.cancel_permit(); return std::nullopt; }
     if (!cloud_allowed()) {
       session_.stop(); ledger_.cancel_permit(); return std::nullopt;
     }
@@ -300,7 +313,7 @@ class OfflineVoiceCycle final {
     VoiceApiRequest signed_request = request;
     signed_request.dispatch_permit = &dispatch;
     auto reply = api_.request(signed_request);
-    if (!cloud_allowed()) {
+    if (!only_link_lost() && !cloud_allowed()) {
       session_.stop(); ledger_.cancel_permit(); return std::nullopt;
     }
     if (!reply.success || reply.http_status != 200 ||
@@ -325,7 +338,7 @@ class OfflineVoiceCycle final {
   const std::atomic_bool& stop_;
   const std::atomic_bool& consent_;
   const std::atomic_bool& time_;
-  std::function<bool()> readiness_;
+  std::function<bool()> readiness_, link_lost_;
 };
 
 }  // namespace stackchan::standalone

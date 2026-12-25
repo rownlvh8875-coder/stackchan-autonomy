@@ -65,7 +65,7 @@ class VoiceTurnCoordinator final {
       // Retire this epoch's unused permission and release the microphone.
       capture_.reset();
       ledger_.cancel_permit();
-      if (!audio_.capture_end() || (live_readiness && !live_readiness()) ||
+      if (!audio_.capture_end() || !ready(live_readiness) ||
           !audio_allowed() || session_.epoch() != epoch_ ||
           session_.state() != State::cooldown)
         return abort();
@@ -77,7 +77,7 @@ class VoiceTurnCoordinator final {
       return abort();
 
     const CaptureResult event = bridge_.capture(capture_);
-    if (event == CaptureResult::rejected || (live_readiness && !live_readiness()) ||
+    if (event == CaptureResult::rejected || !ready(live_readiness) ||
         !audio_allowed())
       return abort();
 
@@ -87,7 +87,7 @@ class VoiceTurnCoordinator final {
     }
     if (event == CaptureResult::ready) {
       if (!speech_started_ || session_.state() != State::record ||
-          !audio_.capture_end() || (live_readiness && !live_readiness()))
+          !audio_.capture_end() || !ready(live_readiness))
         return abort();
       active_ = false; // No more microphone reads while cloud stages run.
       const bool okay = entry_.answer_captured(capture_, epoch_, now_ms,
@@ -115,10 +115,14 @@ class VoiceTurnCoordinator final {
   }
 
  private:
+  // A lost link shows up as a failed question at the first cloud stage.
+  bool ready(const std::function<bool()>& live_readiness) const {
+    return !live_readiness || live_readiness() || (recover_cloud_ && entry_.link_lost());
+  }
   bool recoverable(const std::function<bool()>& live_readiness, uint64_t now_ms) {
     if (!recover_cloud_ || !session_.cloud_failed() || ledger_.fatal() ||
         audio_.state() != AudioState::idle || !audio_allowed() ||
-        (live_readiness && !live_readiness()) || !session_.recover_cloud_failure(now_ms))
+        !ready(live_readiness) || !session_.recover_cloud_failure(now_ms))
       return false;
     ledger_.cancel_permit();
     speech_started_ = false;
