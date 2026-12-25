@@ -23,6 +23,8 @@ namespace stackchan::standalone {
 // Calls are synchronous; no hard realtime STOP latency is claimed.
 class K151CodecPort final {
  public:
+  // Microphone blocks of 10 ms that nobody fetched in time, since power-on.
+  static uint32_t lost_blocks();
   static const char* compiled_link_marker();
   K151CodecPort() = default;
   K151CodecPort(const K151CodecPort&) = delete;

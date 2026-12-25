@@ -679,6 +679,12 @@ extern "C" esp_err_t i2s_channel_register_event_callback(i2s_chan_handle_t h,
     assert(callbacks->on_recv && !callbacks->on_sent && !data);
     return mode=="aec_prepare_rx_callback" ? ESP_FAIL : ESP_OK;
   }
+  if (h == &rx) {
+    assert(!mic_only() && callbacks->on_recv_q_ovf && !callbacks->on_recv && !callbacks->on_sent);
+    const auto before = K151CodecPort::lost_blocks();
+    assert(!callbacks->on_recv_q_ovf(h, nullptr, data) && K151CodecPort::lost_blocks() == before + 1);
+    return ESP_OK;
+  }
   assert(!mic_only() && h == &tx && h->alive && !h->enabled);
   assert(callbacks && callbacks->on_sent && data);
   if (exercise_playback()) {

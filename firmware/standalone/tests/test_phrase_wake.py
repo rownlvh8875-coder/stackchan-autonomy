@@ -16,7 +16,8 @@ import prepare_phrase_model as phrase  # noqa: E402
 
 CASES = (
     "ok short_pack not_in_flash wrong_pack stop_while_checking in_use one_model no_phrase_folder other_model "
-    "no_memory bad_rate bad_phrase refused_phrase"
+    "no_memory bad_rate bad_phrase refused_phrase "
+    "no_task stuck_task threads"
 ).split()
 
 
@@ -26,7 +27,16 @@ def binary(tmp_path_factory):
     if compiler is None:
         pytest.skip("C++20 compiler required")
     out = tmp_path_factory.mktemp("phrase") / "phrase"
-    command = [compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic"]
+    command = [
+        compiler,
+        "-std=c++20",
+        "-O1",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-pedantic",
+        "-pthread",
+    ]
     command += ["-isystem", str(BASE / "tests/sdk_esp_sr_2_4_7")]
     for folder in ("tests/idf_partition_doubles", "tests/codec_io_doubles", "core", "esp_app/main"):
         command += ["-I", str(BASE / folder)]

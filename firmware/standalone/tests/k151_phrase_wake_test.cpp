@@ -7,12 +7,16 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <esp_mn_models.h>
 #include <esp_mn_speech_commands.h>
+#include <mutex>
 #include <psa/crypto.h>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using namespace stackchan::standalone;
@@ -30,6 +34,16 @@ esp_mn_results_t results{};
 esp_mn_state_t state = ESP_MN_STATE_DETECTING;
 std::atomic_bool owner{true}, stop{false};
 bool held = false;
+
+// The recognizer's task: at once, held back like behind a slow step, or real.
+enum class Work { at_once, held, thread } work = Work::at_once;
+std::thread worker;
+std::mutex work_mutex;
+std::condition_variable work_due;
+bool work_asked = false, work_over = false;
+bool (*work_step)(void*) = nullptr;
+void* work_context = nullptr;
+void work_off() { while (work_step(work_context)) {} }
 
 model_iface_data_t* create(const char* given, int window) {
   assert(std::strcmp(given, name) == 0 && window >= 3000);
@@ -54,6 +68,42 @@ void clean(model_iface_data_t*) { calls += 'x'; }
 esp_mn_results_t* get_results(model_iface_data_t*) { return &results; }
 esp_mn_iface_t iface{};
 } // namespace
+
+bool K151WakeTask::start(Step step, void* context) {
+  if (scenario == "no_task") return false;
+  assert(!handle_);
+  work_step = step;
+  work_context = handle_ = context;
+  if (scenario != "threads") return true;
+  work = Work::thread;
+  worker = std::thread([] {
+    std::unique_lock<std::mutex> lock(work_mutex);
+    while (!work_over) {
+      work_due.wait(lock, [] { return work_asked || work_over; });
+      work_asked = false;
+      lock.unlock();
+      work_off();
+      lock.lock();
+    }
+  });
+  return true;
+}
+void K151WakeTask::wake() {
+  if (work == Work::at_once) work_off();
+  if (work != Work::thread) return;
+  const std::lock_guard<std::mutex> lock(work_mutex);
+  work_asked = true;
+  work_due.notify_one();
+}
+bool K151WakeTask::stop() {
+  if (!handle_) return true;
+  handle_ = nullptr;
+  if (worker.joinable()) {
+    { const std::lock_guard<std::mutex> lock(work_mutex); work_over = true; work_due.notify_one(); }
+    worker.join();
+  }
+  return scenario != "stuck_task";
+}
 
 extern "C" {
 bool esp_ptr_in_drom(const void*) { return scenario != "not_in_flash"; }
@@ -128,8 +178,31 @@ int main(int argc, char** argv) {
   {
     K151PhraseWakePort port;
     const bool ok = port.prepare_embedded(owner, stop, pack);
-    assert(ok == (scenario == "ok") && port.ready() == ok);
+    assert(ok == (scenario == "ok" || scenario == "threads" || scenario == "stuck_task") && port.ready() == ok);
     assert(!port.prepare_embedded(owner, stop, pack)); // One attempt.
+    if (scenario == "stuck_task") {
+      port.close(); // The step still uses the model.
+      assert(calls == "mcaput" && held);
+      return 0;
+    }
+    if (scenario == "threads") {
+      // The owner hands over sound and starts over while steps are running.
+      state = ESP_MN_STATE_DETECTED;
+      results.num = 1;
+      results.command_id[0] = 1;
+      results.prob[0] = 1;
+      std::vector<int16_t> pcm(512);
+      int named = 0;
+      for (int i = 0; i < 3000; ++i) {
+        for (std::size_t k = 0; k < pcm.size(); k += 2) pcm[k] = int16_t(i % 200 < 100 ? 9000 : 0);
+        const auto result = port.detect(pcm);
+        assert(result != NativeWakeResult::error);
+        if (result == NativeWakeResult::detected) { ++named; assert(port.reset()); }
+        if (i % 50 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      assert(named > 10);
+      return 0;
+    }
     if (ok) {
       assert(calls == "mcaput" && port.format().chunk_samples == 512 && port.format().sample_rate_hz == 16000);
       std::vector<int16_t> pcm(512);
@@ -144,11 +217,17 @@ int main(int argc, char** argv) {
       // Quiet for 1.3 s: start afresh once and rest.
       for (int i = 0; i < 100; ++i) assert(port.detect(sound(i, 0)) == NativeWakeResult::none);
       assert(detects == 39 && calls == "mcaputx");
-      // A voice: the four chunks before it come first, one a call.
+      // A voice: the four chunks before it come first. A slow step loses nothing.
+      work = Work::held;
       for (int i = 0; i < 8; ++i) {
         assert(port.detect(sound(1000 + i, 20000)) == NativeWakeResult::none);
-        assert(detects == 40 + i && heard == (i < 4 ? 96 + i : 1000 + i - 4));
+        assert(detects == 39);
       }
+      for (int i = 0; i < 12; ++i) {
+        assert(work_step(work_context) && detects == 40 + i && heard == (i < 4 ? 96 + i : 996 + i));
+      }
+      assert(!work_step(work_context));
+      work = Work::at_once;
       assert(port.reset() && calls == "mcaputxx");
       assert(port.detect(sound(7, 20000)) == NativeWakeResult::none && heard == 7); // Nothing old is left.
       calls = "mcaput";

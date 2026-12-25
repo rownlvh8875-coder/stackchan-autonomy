@@ -3,12 +3,14 @@
 
 #include "robot_name.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <esp_memory_utils.h>
 #include <esp_mn_models.h>
 #include <esp_mn_speech_commands.h>
 #include <psa/crypto.h>
+#include <utility>
 
 // The library turns spelled words into sounds with a 610 KB English dictionary,
 // which does not fit next to the model. Only sounds are given here, so that
@@ -68,6 +70,7 @@ bool K151PhraseWakePort::open(const void* pack) {
   if (iface_->get_samp_rate(data_) != 16000 || chunk < 160 || chunk > 2048) return false;
   format_ = {16000, static_cast<std::size_t>(chunk), 1, 16};
   if (!backlog_.open(format_.chunk_samples)) return false;
+  chunk_.assign(format_.chunk_samples, 0);
   phrases_ = esp_mn_commands_alloc(iface_, data_) == ESP_OK;
   if (!phrases_) return false;
   int id = 0;
@@ -76,7 +79,7 @@ bool K151PhraseWakePort::open(const void* pack) {
   if (esp_mn_commands_update() != nullptr) return false; // A list of refused phrases.
   // Returns the logarithm of the threshold, not a result code.
   (void)iface_->set_det_threshold(data_, kNameThreshold);
-  return true;
+  return task_.start([](void* self) { return static_cast<K151PhraseWakePort*>(self)->work(); }, this);
 }
 
 bool K151PhraseWakePort::ready() const { return data_ && !faulted_; }
@@ -87,19 +90,39 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
     fault();
     return NativeWakeResult::error;
   }
-  const auto step = gate_.next(pcm);
-  backlog_.push(pcm);
-  if (step != SpeechGate::Step::listen) {
+  {
+    const std::lock_guard<std::mutex> lock(sound_mutex_);
+    const auto step = gate_.next(pcm);
+    backlog_.push(pcm);
+    listening_ = step == SpeechGate::Step::listen;
     // Every call then starts in a fresh window, and never across its end.
-    if (step == SpeechGate::Step::rest_begins) iface_->clean(data_);
-    backlog_.keep(kBeforeSpeech);
-    return NativeWakeResult::none;
+    if (step == SpeechGate::Step::rest_begins) start_afresh_ = true;
+    if (!listening_) backlog_.keep(kBeforeSpeech);
   }
-  // One chunk a call: the microphone buffer holds only 60 ms. What waits here
-  // after a rest is worked off within a second.
-  const auto state = iface_->detect(data_, backlog_.front().data());
-  backlog_.pop();
-  if (state == ESP_MN_STATE_DETECTING) return NativeWakeResult::none;
+  task_.wake();
+  return found_.exchange(false) ? NativeWakeResult::detected : NativeWakeResult::none;
+}
+
+bool K151PhraseWakePort::work() {
+  const std::lock_guard<std::mutex> model(model_mutex_);
+  bool afresh = false;
+  {
+    const std::lock_guard<std::mutex> lock(sound_mutex_);
+    afresh = std::exchange(start_afresh_, false);
+    if (!afresh) {
+      if (!listening_ || backlog_.size() == 0) return false;
+      const auto next = backlog_.front();
+      std::copy(next.begin(), next.end(), chunk_.begin());
+      backlog_.pop();
+    }
+  }
+  if (afresh) {
+    iface_->clean(data_);
+    return true;
+  }
+  const auto state = iface_->detect(data_, chunk_.data());
+  wipe_pcm(chunk_);
+  if (state == ESP_MN_STATE_DETECTING) return true;
   const auto* found = state == ESP_MN_STATE_DETECTED ? iface_->get_results(data_) : nullptr;
   bool named = false;
   if (found && found->num > 0) {
@@ -107,13 +130,18 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
     NameScores::note(named, found->prob[0]);
   }
   iface_->clean(data_);
-  if (named) forget_sound();
-  return named ? NativeWakeResult::detected : NativeWakeResult::none;
+  if (named) {
+    forget_sound();
+    found_.store(true);
+  }
+  return true;
 }
 
 void K151PhraseWakePort::forget_sound() {
+  const std::lock_guard<std::mutex> lock(sound_mutex_);
   backlog_.keep(0);
   gate_.wake();
+  listening_ = start_afresh_ = false;
 }
 
 bool K151PhraseWakePort::reset() {
@@ -122,8 +150,10 @@ bool K151PhraseWakePort::reset() {
     fault();
     return false;
   }
+  const std::lock_guard<std::mutex> model(model_mutex_);
   iface_->clean(data_);
   forget_sound();
+  found_.store(false);
   return true;
 }
 
@@ -133,6 +163,8 @@ void K151PhraseWakePort::fault() {
 }
 
 void K151PhraseWakePort::close() {
+  // A step that never ends still uses the model. Leave everything to the restart.
+  if (!task_.stop()) return;
   if (phrases_) (void)esp_mn_commands_free();
   phrases_ = false;
   if (data_) iface_->destroy(data_);

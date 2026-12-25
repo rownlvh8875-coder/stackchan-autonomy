@@ -2,6 +2,7 @@
 #pragma once
 
 #include "native_wake_port.hpp"
+#include "k151_wake_task.hpp"
 #include "sound_backlog.hpp"
 #include "speech_gate.hpp"
 
@@ -9,7 +10,9 @@
 #include <cstdint>
 #include <esp_mn_iface.h>
 #include <model_path.h>
+#include <mutex>
 #include <span>
+#include <vector>
 
 namespace stackchan::standalone {
 
@@ -29,6 +32,8 @@ class K151PhraseWakePort final : public NativeWakePort {
                         std::span<const uint8_t> pack);
   bool ready() const override;
   NativeWakeFormat format() const override { return ready() ? format_ : NativeWakeFormat{}; }
+  // Hands over one chunk and returns at once. A name found in earlier chunks is
+  // reported here, once.
   NativeWakeResult detect(std::span<int16_t> pcm) override;
   bool reset() override;
   void close();
@@ -37,6 +42,7 @@ class K151PhraseWakePort final : public NativeWakePort {
   bool allowed() const { return owner_ && owner_->load() && !stop_->load(); }
   bool open(const void* pack);
   void fault();
+  bool work(); // One step of the recognizer, on its own task.
   void forget_sound();
 
   static constexpr std::size_t kBeforeSpeech = 4; // 128 ms.
@@ -47,8 +53,14 @@ class K151PhraseWakePort final : public NativeWakePort {
   esp_mn_iface_t* iface_ = nullptr;
   model_iface_data_t* data_ = nullptr;
   NativeWakeFormat format_{};
+  std::vector<int16_t> chunk_; // Only for work().
+  // Locked in this order. The second one is never held during recognition.
+  std::mutex model_mutex_, sound_mutex_;
   SpeechGate gate_;
   SoundBacklog backlog_;
+  bool listening_ = false, start_afresh_ = false;
+  std::atomic_bool found_{false};
+  K151WakeTask task_;
   bool attempted_ = false;
   bool phrases_ = false;
   bool faulted_ = false;

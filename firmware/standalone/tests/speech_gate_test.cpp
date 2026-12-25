@@ -46,7 +46,7 @@ int main() {
   backlog.push(zero);
   assert(backlog.size() == 0 && backlog.front().empty()); // Not opened.
   assert(backlog.open(2));
-  for (int16_t i = 0; i < 10; ++i) backlog.push(std::array<int16_t, 2>{i, int16_t(-i)});
+  for (int16_t i = 0; i < int16_t(SoundBacklog::kChunks) + 2; ++i) backlog.push(std::array<int16_t, 2>{i, int16_t(-i)});
   assert(backlog.size() == SoundBacklog::kChunks && backlog.front()[0] == 2);
   backlog.push(zero); // Another size is refused.
   assert(backlog.front()[0] == 2);
@@ -54,7 +54,7 @@ int main() {
   backlog.pop();
   assert(used[0] == 0 && used[1] == 0 && backlog.front()[1] == -3); // Erased.
   backlog.keep(2);
-  assert(backlog.size() == 2 && backlog.front()[0] == 8);
+  assert(backlog.size() == 2 && backlog.front()[0] == int(SoundBacklog::kChunks));
   backlog.close();
   assert(backlog.size() == 0 && backlog.front().empty());
 }

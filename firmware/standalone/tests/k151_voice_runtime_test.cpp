@@ -833,6 +833,7 @@ bool K151WifiTimePort::copy_api_key(EphemeralApiKey& out) const {
   return live_network_ready() && out.load("mock-only-credential");
 }
 
+bool K151WakeTask::stop() { return true; } // The recognizer above it is a double here.
 bool K151PhraseWakePort::prepare_embedded(const std::atomic_bool& given_owner,
                                       const std::atomic_bool& given_stop,
                                       std::span<const uint8_t> supplied) {

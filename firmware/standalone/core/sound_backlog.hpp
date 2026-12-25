@@ -16,7 +16,7 @@ namespace stackchan::standalone {
 
 class SoundBacklog {
  public:
-  static constexpr std::size_t kChunks = 8;
+  static constexpr std::size_t kChunks = 32; // One second.
   SoundBacklog() = default;
   SoundBacklog(const SoundBacklog&) = delete;
   SoundBacklog& operator=(const SoundBacklog&) = delete;

@@ -72,6 +72,15 @@ bool IRAM_ATTR observe_codec_tx_tail(i2s_chan_handle_t, i2s_event_data_t* event,
   return false;
 }
 
+// The recognizer needs unbroken sound. This only counts what was lost.
+DRAM_ATTR std::atomic<uint32_t> lost_blocks{0};
+#ifndef STACKCHAN_K151_AEC_REFERENCE_PROBE
+bool IRAM_ATTR count_lost_block(i2s_chan_handle_t, i2s_event_data_t*, void*) {
+  lost_blocks.fetch_add(1, std::memory_order_relaxed);
+  return false;
+}
+#endif
+
 void abandon_tx_tail() {
   portENTER_CRITICAL(&tx_tail_lock);
   tx_tail.abandon();
@@ -100,6 +109,8 @@ const char* K151CodecPort::compiled_link_marker() {
   (void)prepare;
   return "K151 ES7210/AW88298 24kHz guarded driver compiled; NOT STARTED";
 }
+
+uint32_t K151CodecPort::lost_blocks() { return stackchan::standalone::lost_blocks.load(); }
 
 K151CodecPort::~K151CodecPort() { (void)shutdown(); }
 
@@ -341,6 +352,11 @@ bool K151CodecPort::prepare_i2s() {
   aec_setup_stage_ = "i2s_rx_callback";
   return attach_k151_aec_dma(rx_);
 #else
+  if (!microphone_only()) {
+    i2s_event_callbacks_t callbacks{};
+    callbacks.on_recv_q_ovf = count_lost_block;
+    (void)i2s_channel_register_event_callback(rx_, &callbacks, nullptr);
+  }
   return true;
 #endif
 }

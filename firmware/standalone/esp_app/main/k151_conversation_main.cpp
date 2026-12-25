@@ -190,8 +190,9 @@ class RunReport final {
     if (heard + near == name_seen_) return;
     name_seen_ = heard + near;
     char line[64];
-    const int size = std::snprintf(line, sizeof(line), "\nK151_NAME_V1 %u %u %u\n", unsigned(heard),
-                                   unsigned(near), unsigned(NameScores::last.load()));
+    const int size = std::snprintf(line, sizeof(line), "\nK151_NAME_V1 %u %u %u %u\n", unsigned(heard),
+                                   unsigned(near), unsigned(NameScores::last.load()),
+                                   unsigned(K151CodecPort::lost_blocks()));
     if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
   }
   // The latest question: how far it got and where it first failed.
