@@ -27,7 +27,10 @@ class LiveVoice final {
   static constexpr uint64_t kAnswerWaitMs = 15000;
   // Now and then the service takes a question and never reacts. Ask once more.
   static constexpr uint64_t kSilentMs = 5000;
-  static constexpr uint64_t kLongestGapMs = 3000;
+  // On a weak link, a few longer pauses are easier to follow than many short ones.
+  static constexpr std::size_t kMostRefillSamples = 2 * 24000;
+  static constexpr uint64_t kLongestGapMs = 3000; // Without any new sound.
+  static constexpr uint64_t kLongestRefillMs = 6000;
   static constexpr std::size_t kMaxSpokenSamples = 19 * 24000;
 
   struct Ports {
@@ -201,10 +204,15 @@ class LiveVoice final {
         cut = true;
         return Block::end;
       }
-      if (!last && (ready < block.size() || (in_gap && ready < kStartSamples))) {
-        if (!in_gap) gap_from = now;
+      const bool waited = in_gap && now - gap_from >= kLongestRefillMs;
+      if (!last && (ready < block.size() || (in_gap && ready < (waited ? kStartSamples : refill)))) {
+        if (!in_gap) {
+          gap_from = news_at = now;
+          refill = std::min(refill * 2, kMostRefillSamples);
+        }
         in_gap = true;
-        if (now - gap_from >= kLongestGapMs) {
+        if (ready != std::exchange(waiting, ready)) news_at = now;
+        if (now - news_at >= kLongestGapMs || waited) {
           cut = true;
           return Block::end;
         }
@@ -218,8 +226,8 @@ class LiveVoice final {
       return Block::sound;
     }
     LiveVoice& voice;
-    std::size_t length = 0;
-    uint64_t gap_from = 0, gap_ms = 0;
+    std::size_t length = 0, refill = kStartSamples, waiting = 0;
+    uint64_t gap_from = 0, news_at = 0, gap_ms = 0;
     bool in_gap = false, cut = false;
   };
 

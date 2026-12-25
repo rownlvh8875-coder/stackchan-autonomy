@@ -285,6 +285,18 @@ void gaps_and_long_answers() {
     r.link.incoming.push_back("pcm:12000|done");
   };
   assert(r.ask() && r.speaker.sound == 19200 && r.speaker.gaps > 0);
+  // A weak link: sound trickles in. Each pause is longer than the last one, so there are few.
+  int pieces = 0, pauses = 0;
+  std::size_t gaps = r.speaker.gaps;
+  bool quiet = false;
+  r.speaker.on_block = [&](std::size_t) {
+    if (std::exchange(quiet, r.speaker.gaps != std::exchange(gaps, r.speaker.gaps)) != quiet && quiet) ++pauses;
+    const std::lock_guard<std::mutex> lock(r.link.mutex);
+    if (quiet && r.link.incoming.empty() && pieces < 24) r.link.incoming.push_back(++pieces == 24 ? "pcm:2400|done" : "pcm:2400");
+  };
+  r.speaker.sound = 0;
+  answer_with(r, {"heard:이야기|said:옛날에|pcm:7200"});
+  assert(r.ask() && r.speaker.sound == 7200 + 24 * 2400 && pauses <= 3);
   r.speaker.on_block = {};
   // Too long: cut at the limit, and the rest never reaches the next answer.
   r.speaker.sound = 0;
