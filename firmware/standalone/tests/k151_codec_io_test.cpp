@@ -461,7 +461,8 @@ extern "C" int64_t esp_timer_get_time() {
   if(mode=="clock_negative")return -1;
   if(timer_calls==1)return 1000;
   if(mode=="clock_backwards")return 999;
-  return mode=="deadline" || mode=="write_deadline" ? 41001 : mode=="boundary" ? 41000 : 2000;
+  if(mode=="deadline" || mode=="boundary")return mode=="deadline"?401001:401000;
+  return mode=="write_deadline" ? 41001 : 2000;
 }
 extern "C" void* heap_caps_malloc(size_t size,uint32_t caps) {
   assert(question_trial() && size==question_pcm.size()*sizeof(int16_t));
@@ -890,6 +891,15 @@ extern "C" esp_err_t i2s_channel_read(i2s_chan_handle_t h,void* p,size_t n,size_
     if(mode=="mic_only_trial_clock_backwards")trial_time_us=-1;
     if(mode=="mic_only_trial_window_overrun" && calls==500)++trial_time_us;
   }
+  // Nothing for some waits, or the block in two parts.
+  if(mode=="read_silent" || (mode=="read_waits" && calls<10)) {*bytes=0;return ESP_ERR_TIMEOUT;}
+  if(mode=="read_parts") {
+    static size_t given=0;
+    *bytes=calls==1?n/4:n;
+    auto* part=static_cast<int16_t*>(p);
+    for(size_t i=0;i<*bytes/4;++i,++given) {part[2*i]=static_cast<int16_t>(given-100);part[2*i+1]=900;}
+    return calls==1?ESP_ERR_TIMEOUT:ESP_OK;
+  }
   auto* pcm=static_cast<int16_t*>(p);
   const bool input_counts = mode == "mic_only_trial_input_counts";
   for(size_t i=0;i<std::min(*bytes,n)/4;++i) {
@@ -907,7 +917,7 @@ extern "C" esp_err_t i2s_channel_read(i2s_chan_handle_t h,void* p,size_t n,size_
     esp_codec_dev_sample_info_t fs{16,2,3,24000,0};
     assert(devices[1].data->set_fmt(devices[1].data,ESP_CODEC_DEV_TYPE_IN,&fs)!=0);
   }
-  return mode=="driver_fail"?ESP_ERR_TIMEOUT:ESP_OK;
+  return mode=="driver_fail"?ESP_FAIL:ESP_OK;
 }
 extern "C" esp_err_t i2s_channel_write(i2s_chan_handle_t h,const void* data,size_t n,size_t* bytes,uint32_t ms){
   assert(!mic_only());
@@ -2085,7 +2095,10 @@ int main(int argc,char** argv) {
   }
   const bool ok=port.capture_mono_24k(pcm);
   assert(legacy_calls==0);
-  if(mode=="ok" || mode=="boundary" || mode=="disable_fail") {
+  if(mode=="read_silent")assert(calls==10);
+  if(mode=="read_waits")assert(calls==10);
+  if(mode=="read_parts")assert(calls==2);
+  if(mode=="ok" || mode=="boundary" || mode=="read_waits" || mode=="read_parts" || mode=="disable_fail") {
     assert(ok);for(size_t i=0;i<pcm.size();++i)assert(pcm[i]==static_cast<int16_t>(i-100));
     if(mode=="disable_fail"){assert(!port.microphone_off());assert(port.faulted());return 0;}
     assert(port.microphone_off());assert(port.shutdown());

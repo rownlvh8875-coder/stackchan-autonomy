@@ -7,6 +7,10 @@ namespace stackchan::standalone {
 namespace {
 constexpr uint32_t kWaitMs = 20;
 constexpr int64_t kPostDeadlineUs = 40000;
+// Late playback could leave the speaker on, so it is a fault. Sound from the
+// microphone that comes late is only late: Wi-Fi can hold this task for a while.
+constexpr int kReadAttempts = 10;
+constexpr int64_t kReadDeadlineUs = 400000;
 int index(esp_codec_dev_type_t type) {
   return type == ESP_CODEC_DEV_TYPE_IN ? 0 : type == ESP_CODEC_DEV_TYPE_OUT ? 1 : -1;
 }
@@ -154,11 +158,22 @@ int K151BoundedI2s::transfer(bool output, uint8_t* data, int bytes) {
   const int64_t before = esp_timer_get_time();
   if (before < 0) return reject();
   size_t actual = 0;
-  const esp_err_t rc = output ? i2s_channel_write(tx_, data, bytes, &actual, kWaitMs)
-                              : i2s_channel_read(rx_, data, bytes, &actual, kWaitMs);
+  esp_err_t rc = ESP_OK;
+  if (output) {
+    rc = i2s_channel_write(tx_, data, bytes, &actual, kWaitMs);
+  } else {
+    for (int attempt = 0; attempt < kReadAttempts; ++attempt) {
+      size_t part = 0;
+      rc = i2s_channel_read(rx_, data + actual, bytes - actual, &part, kWaitMs);
+      actual += part;
+      if (rc != ESP_ERR_TIMEOUT || actual >= static_cast<size_t>(bytes) ||
+          !ready(ESP_CODEC_DEV_TYPE_IN)) break;
+    }
+    if (rc == ESP_ERR_TIMEOUT && actual == static_cast<size_t>(bytes)) rc = ESP_OK;
+  }
   const int64_t after = esp_timer_get_time();
   if (rc != ESP_OK || actual != static_cast<size_t>(bytes) || after < before ||
-      after - before > kPostDeadlineUs ||
+      after - before > (output ? kPostDeadlineUs : kReadDeadlineUs) ||
       !ready(output ? ESP_CODEC_DEV_TYPE_OUT : ESP_CODEC_DEV_TYPE_IN)) return reject();
   return ESP_CODEC_DEV_OK;
 }
