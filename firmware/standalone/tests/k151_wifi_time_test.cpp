@@ -28,9 +28,9 @@ void emit(esp_event_base_t base, int32_t id, void* data = nullptr) {
   entry.handle(entry.context, base, id, data);
 }
 
-void emit_clock_sync() {
+void emit_clock_sync(int later_s = 0) {
   esp_netif_sntp_time_sync_t sample{};
-  sample.tv.tv_sec = std::time(nullptr);
+  sample.tv.tv_sec = std::time(nullptr) + later_s;
   emit(NETIF_SNTP_EVENT, NETIF_SNTP_TIME_SYNC, &sample);
 }
 }
@@ -148,8 +148,30 @@ static void silent_connection() {
   assert(port.poll(stop) && port.live_network_ready() && wifi_disconnects == 1);
 }
 
+// The ten-minute time reply arrives while an answer keeps the owner busy.
+static void late_time_reply() {
+  const std::atomic_bool stop{false};
+  const std::array<uint8_t, 3> ssid{'l', 'a', 'b'};
+  K151WifiTimePort port;
+  assert(port.start(true, true, ssid, "lab-passphrase", "fixture-only-token", stop));
+  emit(WIFI_EVENT, WIFI_EVENT_STA_START);
+  assert(port.poll(stop));
+  emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED);
+  emit(IP_EVENT, IP_EVENT_STA_GOT_IP);
+  emit_clock_sync();
+  assert(port.poll(stop) && port.live_network_ready());
+  now_us += 600'000'000;
+  emit_clock_sync(600);
+  now_us += 28'000'000;
+  assert(port.poll(stop) && port.admission_flag().load());
+  now_us += 600'000'000;
+  emit_clock_sync(1228 + 20); // Really another time.
+  assert(!port.poll(stop));
+}
+
 int main() {
   lost_time_replies();
+  late_time_reply();
   silent_connection();
   refused_connections();
   const std::atomic_bool stop{false};

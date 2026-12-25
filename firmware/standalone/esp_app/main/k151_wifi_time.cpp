@@ -55,6 +55,7 @@ void K151WifiTimePort::on_event(void* arg, esp_event_base_t base,
     if (sync->tv.tv_sec <= 0) return;
     evt.type = EventType::sync;
     evt.epoch_seconds = static_cast<uint64_t>(sync->tv.tv_sec);
+    evt.arrived_ms = millis();
   } else {
     return;
   }
@@ -173,12 +174,16 @@ bool K151WifiTimePort::handle_event(const Event& evt, uint64_t now_ms) {
       std::lock_guard<std::mutex> lock(route_mutex_);
       if (!acquired_ip_revision_ || evt.route_revision != acquired_ip_revision_ ||
           evt.route_revision != route_revision_) return true;
+      // A long answer keeps this waiting for half a minute. Without the wait
+      // added, a correct reply looked like a clock that had jumped back.
+      const uint64_t epoch_seconds = evt.epoch_seconds +
+          (now_ms > evt.arrived_ms ? (now_ms - evt.arrived_ms) / 1000U : 0U);
       // SNTP is ordinary, unauthenticated; only time plausibility is checked.
       const bool accepted = policy_.time_synchronized(
-          policy_.attempt_id(), evt.epoch_seconds, now_ms);
+          policy_.attempt_id(), epoch_seconds, now_ms);
       if (accepted) {
         admission_ready_.store(false, std::memory_order_release);
-        last_sync_epoch_seconds_.store(evt.epoch_seconds, std::memory_order_release);
+        last_sync_epoch_seconds_.store(epoch_seconds, std::memory_order_release);
         last_sync_monotonic_ms_.store(now_ms, std::memory_order_release);
         link_down_.store(false, std::memory_order_release);
         admission_ready_.store(true, std::memory_order_release);

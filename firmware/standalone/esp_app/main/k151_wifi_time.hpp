@@ -51,7 +51,11 @@ class K151WifiTimePort final {
 
  private:
   enum class EventType : uint8_t { started, associated, disconnected, ip, sync };
-  struct Event { EventType type; uint64_t epoch_seconds; uint64_t route_revision; };
+  struct Event {
+    EventType type;
+    uint64_t epoch_seconds, route_revision;
+    uint64_t arrived_ms; // Only for a time reply.
+  };
   static void on_event(void* arg, esp_event_base_t base, int32_t id, void* data);
   bool handle_event(const Event& evt, uint64_t now_ms);
   bool fail(unsigned line = __builtin_LINE());

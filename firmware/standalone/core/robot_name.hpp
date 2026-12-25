@@ -3,6 +3,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <cstdint>
 
 namespace stackchan::standalone {
 
@@ -17,8 +19,8 @@ struct NameSound {
 // spelling: it hears the start of 자비스 as "ch" and the end as "z" or "s". With
 // "j" at the start, ordinary Korean speech scored higher than the name.
 // docs/GPT_AGENT.ko.md has the numbers.
-inline constexpr float kNameAlone = 0.15F;
-inline constexpr float kNameCalled = 0.11F; // 헤이 자비스: longer, so rarer in other speech.
+inline constexpr float kNameAlone = 0.11F;
+inline constexpr float kNameCalled = 0.1F; // 헤이 자비스: longer, so rarer in other speech.
 inline constexpr std::array kNameSounds{
     NameSound{"CHABIZ", "pnBmZ", kNameAlone},      NameSound{"CHUBIZ", "pcBmZ", kNameAlone},
     NameSound{"CHABISA", "pnBmSc", kNameAlone},    NameSound{"CHUBISA", "pcBmSc", kNameAlone},
@@ -30,5 +32,15 @@ inline constexpr std::array kNameSounds{
 };
 // The recognizer reports a phrase from here on; `least` decides.
 inline constexpr float kNameThreshold = 0.08F;
+
+// For tuning with real voices: how often the name was heard, how often something
+// only came near it, and the last score in thousandths. Numbers only, no sound.
+struct NameScores {
+  static inline std::atomic<uint32_t> heard{0}, near{0}, last{0};
+  static void note(bool name, float score) {
+    last.store(static_cast<uint32_t>(score * 1000));
+    (name ? heard : near).fetch_add(1);
+  }
+};
 
 } // namespace stackchan::standalone

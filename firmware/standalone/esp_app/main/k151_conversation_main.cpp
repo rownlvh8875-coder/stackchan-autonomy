@@ -16,6 +16,7 @@
 #include "head_terminal_report.hpp"
 #include "board_evidence.hpp"
 #include "k151_board_bus.hpp"
+#include "robot_name.hpp"
 #include "touch_again.hpp"
 
 #include <driver/usb_serial_jtag.h>
@@ -164,6 +165,7 @@ class RunReport final {
     const auto now = esp_timer_get_time();
     const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
     const bool changed = stage != stage_ || shown != shown_;
+    if (running_) report_name();
     if (!running_ || (!changed && now - sent_us_ < 2'000'000)) return;
     stage_ = stage;
     shown_ = shown;
@@ -183,6 +185,15 @@ class RunReport final {
   }
 
  private:
+  void report_name() {
+    const auto heard = NameScores::heard.load(), near = NameScores::near.load();
+    if (heard + near == name_seen_) return;
+    name_seen_ = heard + near;
+    char line[64];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_NAME_V1 %u %u %u\n", unsigned(heard),
+                                   unsigned(near), unsigned(NameScores::last.load()));
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
   // The latest question: how far it got and where it first failed.
   static void report_turn() {
     char line[800] = "\nK151_TURN_V2";
@@ -198,7 +209,7 @@ class RunReport final {
 
   bool running_ = false;
   unsigned stage_ = ~0U, shown_ = ~0U;
-  std::uint32_t turn_ = 0;
+  std::uint32_t turn_ = 0, name_seen_ = 0;
   int64_t sent_us_ = 0;
 };
 

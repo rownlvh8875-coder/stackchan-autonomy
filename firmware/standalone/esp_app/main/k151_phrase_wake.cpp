@@ -101,7 +101,11 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
   backlog_.pop();
   if (state == ESP_MN_STATE_DETECTING) return NativeWakeResult::none;
   const auto* found = state == ESP_MN_STATE_DETECTED ? iface_->get_results(data_) : nullptr;
-  const bool named = found && found->num > 0 && is_name(found->command_id[0], found->prob[0]);
+  bool named = false;
+  if (found && found->num > 0) {
+    named = is_name(found->command_id[0], found->prob[0]);
+    NameScores::note(named, found->prob[0]);
+  }
   iface_->clean(data_);
   if (named) forget_sound();
   return named ? NativeWakeResult::detected : NativeWakeResult::none;

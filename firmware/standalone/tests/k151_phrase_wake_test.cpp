@@ -163,6 +163,7 @@ int main(int argc, char** argv) {
       results.command_id[0] = int(kNameSounds.size()) + 1;
       results.prob[0] = 1;
       assert(port.detect(pcm) == NativeWakeResult::none);
+      assert(NameScores::heard == 0 && NameScores::near == 2 && NameScores::last == 1000);
       calls = "mcaputxx";
       results.command_id[0] = 1;
       results.prob[0] = kNameSounds[0].least;
