@@ -8,9 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = (
-    "wire limits plain_answer question_before_connection functions gaps_and_long_answers failures".split()
-)
+CASES = "wire limits plain_answer question_before_connection functions gaps_and_long_answers failures".split()
 
 
 @pytest.fixture(scope="module")
