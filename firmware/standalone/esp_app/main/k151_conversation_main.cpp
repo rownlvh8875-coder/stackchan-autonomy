@@ -181,7 +181,7 @@ class RunReport final {
  private:
   // The latest question: how far it got and where it first failed.
   static void report_turn() {
-    char line[720] = "\nK151_TURN_V2";
+    char line[800] = "\nK151_TURN_V2";
     size_t used = std::strlen(line);
     for (const auto value : TurnTrace::read()) {
       const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));

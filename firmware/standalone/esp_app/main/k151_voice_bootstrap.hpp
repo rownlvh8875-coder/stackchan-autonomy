@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "k151_head_motion.hpp"
 #include "k151_owner_setup.hpp"
 #include "k151_voice_runtime.hpp"
 #include "nvs_port.hpp"
@@ -80,6 +81,7 @@ class K151VoiceBootstrap final {
   PersistentGuard ledger_;
   K151WifiTimePort network_;
   K151VoiceRuntime voice_;
+  K151HeadMotion head_; // Continuous conversation only.
   bool attempted_ = false;
   bool display_stop_owned_ = false;
   bool show_failed_trial_ = false;

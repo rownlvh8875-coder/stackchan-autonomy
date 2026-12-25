@@ -8,19 +8,19 @@
 
 namespace stackchan::standalone {
 namespace {
-constexpr uint32_t kFrameMs = 50;
 constexpr uint32_t kStackBytes = 10 * 1024; // In PSRAM: internal memory is short during a call.
 constexpr int kStopWaitMs = 1000;
 }
 
-bool K151FaceTask::start(Step step, void* context) {
+bool K151FaceTask::start(Step step, void* context, uint32_t period_ms, const char* name) {
   if (handle_ || !step) return false;
   step_ = step;
   context_ = context;
+  period_ms_ = period_ms;
   stopping_.store(false);
   finished_.store(false);
   TaskHandle_t created = nullptr;
-  if (xTaskCreatePinnedToCoreWithCaps(entry, "face", kStackBytes, this, tskIDLE_PRIORITY + 1, &created, 1,
+  if (xTaskCreatePinnedToCoreWithCaps(entry, name, kStackBytes, this, tskIDLE_PRIORITY + 1, &created, 1,
                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) return false;
   handle_ = created;
   return true;
@@ -28,7 +28,14 @@ bool K151FaceTask::start(Step step, void* context) {
 
 void K151FaceTask::entry(void* self) {
   auto& task = *static_cast<K151FaceTask*>(self);
-  while (!task.stopping_.load() && task.step_(task.context_)) vTaskDelay(pdMS_TO_TICKS(kFrameMs));
+  auto due = xTaskGetTickCount();
+  while (!task.stopping_.load() && task.step_(task.context_)) {
+    // Even steps, but always let the idle task run after a long one.
+    if (!xTaskDelayUntil(&due, pdMS_TO_TICKS(task.period_ms_))) {
+      vTaskDelay(1);
+      due = xTaskGetTickCount();
+    }
+  }
   task.finished_.store(true);
   vTaskSuspend(nullptr); // The owner frees the external stack.
 }

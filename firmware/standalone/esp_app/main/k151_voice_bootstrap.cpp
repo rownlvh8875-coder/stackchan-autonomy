@@ -47,9 +47,11 @@ K151VoiceBootstrap::K151VoiceBootstrap(K151LocalOwnerSetup& setup, K151LcdPanel&
       voice_(ledger_, network_, setup.owner_, paid_consent, budget_writes, setup.stop_,
              evidence_, board_bus_,
              [this](K151VoiceStatus status) {
+               head_.show(status, voice_.face());
                return !view_ || view_->present_voice_status(status, voice_.budget_wait_seconds(),
                                                              voice_.face());
-             }) {}
+             }),
+      head_(setup.stop_) {}
 
 K151VoiceBootstrap::~K151VoiceBootstrap() {
   if (display_stop_owned_) stop();
@@ -151,6 +153,9 @@ bool K151VoiceBootstrap::start(VoiceModelConfig models, std::span<const uint8_t>
   const bool agent_ready = one_paid_turn_ || reboot_trial_ ||
       (ledger_.set_turns_per_minute(options.turns_per_minute) &&
        voice_.enable_agent(storage_, options.follow_up));
+  // The robot talks without its motors if they do not start.
+  if (agent_ready && authorized() && !one_paid_turn_ && !reboot_trial_ && !head_.start(board_bus_))
+    ESP_LOGW("k151_bootstrap", "head motors not started");
   if (agent_ready && authorized() && voice_.start(std::move(models), pack)) return true;
   // Voice has not adopted the Wi-Fi port. Keep a status frame only after cleanup.
   if (network_.shutdown()) stop_after_failure();
@@ -220,6 +225,7 @@ void K151VoiceBootstrap::stop() {
   ledger_.stop();
   setup_.stop();
   voice_.stop();
+  if (!head_.stop()) ESP_LOGE("k151_bootstrap", "head motor cleanup incomplete");
   if (display_stop_owned_) {
     if (K151DisplayStop::disarm()) display_stop_owned_ = false;
     else ESP_LOGE("k151_bootstrap", "display STOP cleanup incomplete");

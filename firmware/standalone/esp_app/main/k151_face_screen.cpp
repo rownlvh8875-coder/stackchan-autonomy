@@ -203,7 +203,8 @@ bool K151FaceScreen::task_step(void* self) {
   auto& screen = *static_cast<K151FaceScreen*>(self);
   const auto started = now_ms();
   if (screen.step(started)) {
-    // Only this task writes these two. They say how the drawing keeps up.
+    // Counted only while a question is handled, so a finished report stays the same.
+    if (screen.scene_.mood != face::Mood::thinking && screen.scene_.mood != face::Mood::speaking) return true;
     const auto took = now_ms() - started;
     TurnTrace::add(TurnTrace::Part::face_frames, 1);
     if (took > TurnTrace::read()[static_cast<std::size_t>(TurnTrace::Part::face_slowest_ms)])

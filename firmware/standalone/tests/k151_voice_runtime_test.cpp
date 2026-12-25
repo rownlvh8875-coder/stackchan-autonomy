@@ -157,6 +157,8 @@ std::vector<uint8_t> durable_startup;
 std::vector<uint8_t> durable_checkpoint;
 std::vector<uint8_t> durable_notes;
 std::vector<uint8_t> durable_volume;
+bool head_on = false;
+unsigned head_starts = 0;
 size_t nvs_free_entries = 300;
 bool staged_notes = false;
 constexpr std::array<uint8_t, 32> kCombinedId{0x37};
@@ -565,6 +567,16 @@ TouchConsentEvent K151HeadTouchOwner::poll_once(uint64_t) {
 }
 bool K151HeadTouchOwner::detach() { owner_mode_ = false; return !setup_usb; }
 bool K151FaceTask::stop() { return true; } // Drawing has its own harness.
+// The motors have their own harness too. Here only when they may run counts.
+bool K151HeadMotion::start(i2c_master_bus_handle_t given) {
+  assert(K151CodecPort::is_registered_board_bus(given) && !head_on && !mic_open && !amp_open && !stop_source());
+  ++head_starts;
+  head_on = !scenario.ends_with("retry_gpt"); // A robot without working motors still talks.
+  return head_on;
+}
+bool K151HeadMotion::stop() { head_on = false; return true; }
+bool K151HeadMotion::send(std::span<const uint8_t>) { return false; }
+std::size_t K151HeadMotion::request(std::span<const uint8_t>, std::span<uint8_t>) { return 0; }
 bool K151SetupLvgl::attach(K151LcdPanel&, bool exact, bool lock, bool local) {
   return exact && lock && local && lvgl_on;
 }
@@ -1510,6 +1522,7 @@ void exercise_conversation() {
   now_us += 1'000;
   assert(conversation.poll().phase == Phase::trial_complete);
   assert(!board_bus_registered && !lvgl_on && !stop_timer_active && !request(true, true));
+  assert(!head_on && head_starts == unsigned(agent_conversation())); // Not in the single-question trials.
   assert(conversation.poll().phase == Phase::trial_complete && calls == 3 && nvs_commits == 2);
 }
 

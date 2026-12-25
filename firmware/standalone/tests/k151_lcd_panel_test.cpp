@@ -108,7 +108,7 @@ class K151DisplayStop {
     return panel.handoff_stop_input(bus, flag);
   }
 };
-bool K151FaceTask::start(Step step, void* context) {
+bool K151FaceTask::start(Step step, void* context, uint32_t, const char*) {
   if (!face_task_available || handle_) return false;
   face_step = step;
   face_context = context;

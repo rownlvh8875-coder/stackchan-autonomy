@@ -32,6 +32,11 @@ def test_face_pictures_host(tmp_path):
     _run(tmp_path, BASE / "tests/face_scene_test.cpp")
 
 
+@pytest.mark.parametrize("name", ["head_motion", "head_driver"])
+def test_head_movement_host(tmp_path, name):
+    _run(tmp_path, BASE / f"tests/{name}_test.cpp")
+
+
 def test_loudness_steps_with_the_pinned_driver_host(tmp_path):
     vol = tmp_path / "vol.o"
     compiler = shutil.which("gcc")
