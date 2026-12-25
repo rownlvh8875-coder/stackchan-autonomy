@@ -201,6 +201,11 @@ bool K151WifiTimePort::poll(const std::atomic_bool& physical_stop) {
     if (physical_stop.load() || !handle_event(event, millis())) return fail();
   }
   renew_time_request(millis());
+  if (policy_.attempt_expired(millis())) {
+    // A disconnect event may follow. While offline the policy ignores it.
+    (void)esp_wifi_disconnect();
+    policy_.disconnected(millis());
+  }
   if (received_start_event_ && policy_.phase() == ConnectivityPhase::offline) {
     auto attempt = policy_.claim_connect(millis());
     if (attempt) {

@@ -86,7 +86,7 @@ static void lost_time_replies() {
   assert(wifi_sleep_mode == WIFI_PS_NONE && applied_wifi.sta.scan_method == WIFI_ALL_CHANNEL_SCAN);
   emit(WIFI_EVENT, WIFI_EVENT_STA_START);
   assert(port.poll(stop));
-  now_us += 60'000'000; // No time request before an address exists.
+  now_us += 20'000'000; // No time request before an address exists.
   assert(port.poll(stop) && time_calls.empty());
   emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED);
   emit(IP_EVENT, IP_EVENT_STA_GOT_IP);
@@ -123,8 +123,34 @@ static void refused_connections() {
   }
 }
 
+// Let in by the router, but no address follows and the driver says nothing.
+static void silent_connection() {
+  const std::atomic_bool stop{false};
+  const std::array<uint8_t, 3> ssid{'l', 'a', 'b'};
+  K151WifiTimePort port;
+  assert(port.start(true, true, ssid, "lab-passphrase", "fixture-only-token", stop));
+  emit(WIFI_EVENT, WIFI_EVENT_STA_START);
+  assert(port.poll(stop));
+  emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED);
+  now_us += 30'000'000;
+  assert(port.poll(stop) && wifi_disconnects == 0);
+  now_us += 1'000'000;
+  assert(port.poll(stop) && wifi_disconnects == 1);
+  emit(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED); // The driver's own report of it.
+  wifi_protocols = 0;
+  assert(port.poll(stop) && wifi_disconnects == 1 && wifi_protocols == 0);
+  now_us += 1'000'000;
+  assert(port.poll(stop) && wifi_protocols != 0); // A new attempt.
+  emit(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED);
+  emit(IP_EVENT, IP_EVENT_STA_GOT_IP);
+  assert(port.poll(stop));
+  emit_clock_sync();
+  assert(port.poll(stop) && port.live_network_ready() && wifi_disconnects == 1);
+}
+
 int main() {
   lost_time_replies();
+  silent_connection();
   refused_connections();
   const std::atomic_bool stop{false};
   const std::array<uint8_t, 3> ssid{'l', 'a', 'b'};

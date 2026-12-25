@@ -322,7 +322,8 @@ bool run_conversation(const K151AdmittedConversation& approval,
     report.start();
     watch_main_loop();
   }
-  std::int64_t operating_since_us = 0;
+  std::int64_t operating_since_us = 0, network_seen_us = esp_timer_get_time();
+  constexpr std::int64_t kNetworkRestartUs = 15LL * 60 * 1'000'000;
   for (;;) {
     const auto progress = owner.poll();
     main_loop_rounds.fetch_add(1);
@@ -332,6 +333,10 @@ bool run_conversation(const K151AdmittedConversation& approval,
       if (operating_since_us == 0) operating_since_us = esp_timer_get_time();
       if (esp_timer_get_time() - operating_since_us > 60'000'000) restart_count = 0;
     }
+    if (progress.phase != Phase::voice || progress.voice != NativeVoiceStep::waiting_network)
+      network_seen_us = esp_timer_get_time();
+    // Attempts are repeated all the time. A driver that stays stuck needs a restart.
+    else if (esp_timer_get_time() - network_seen_us > kNetworkRestartUs) break;
     if (progress.phase != Phase::setup) entropy.finish();
     if (progress.phase == Phase::cloud_off) {
       const auto mode = approval.mode == K151ConversationBuildMode::one_paid_turn

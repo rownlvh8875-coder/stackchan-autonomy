@@ -71,6 +71,8 @@ inline constexpr int WIFI_PROTOCOL_11B = 1, WIFI_PROTOCOL_11G = 2, WIFI_PROTOCOL
 inline int wifi_protocols = 0;
 inline esp_err_t esp_wifi_set_protocol(int, uint8_t protocols) { wifi_protocols = protocols; return ESP_OK; }
 inline esp_err_t esp_wifi_connect() { return ESP_OK; }
+inline int wifi_disconnects = 0;
+inline esp_err_t esp_wifi_disconnect() { ++wifi_disconnects; return ESP_OK; }
 inline esp_err_t esp_wifi_stop() { return ESP_OK; }
 inline esp_err_t esp_wifi_deinit() { return ESP_OK; }
 inline esp_err_t esp_netif_sntp_init(const esp_sntp_config_t*) { return ESP_OK; }

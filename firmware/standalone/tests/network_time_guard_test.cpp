@@ -122,5 +122,16 @@ int main() {
     assert(!t.tick(1100)); // monotonic rollback => fatal
     assert(t.phase()==ConnectivityPhase::fault);
   }
+  {
+    // An attempt without an address ends; a connection with one does not.
+    NetworkTimeGuard t;
+    assert(t.arm(true,true,0) && !t.attempt_expired(99999));
+    auto token=t.claim_connect(0);
+    assert(token && !t.attempt_expired(30000) && t.attempt_expired(30001));
+    assert(t.associated(*token,5000) && t.attempt_expired(30001));
+    assert(t.ip_acquired(*token,30001) && !t.attempt_expired(99999));
+    t.disconnected(99999);
+    assert(!t.attempt_expired(200000));
+  }
   std::cout<<"network time policy: PASS (RAM secret, retry, clock, STOP)\n";
 }
