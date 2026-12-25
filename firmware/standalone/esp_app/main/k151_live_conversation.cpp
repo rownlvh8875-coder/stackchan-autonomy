@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "k151_live_conversation.hpp"
 
+#include <ctime>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -20,7 +21,8 @@ K151LiveConversation::K151LiveConversation(
       voice_(session, ledger, talk_, agent, speaker, stop, consent, trusted_time,
              {[] { return static_cast<uint64_t>(esp_timer_get_time() / 1000); },
               [] { vTaskDelay(pdMS_TO_TICKS(5)); },
-              [&network] { return !network.live_network_ready(); }}) {}
+              [&network] { return !network.live_network_ready(); },
+              [this](uint64_t now_ms) { question_opened(now_ms, static_cast<uint64_t>(std::time(nullptr))); }}) {}
 
 K151LiveConversation::~K151LiveConversation() { (void)shutdown(); }
 

@@ -149,7 +149,8 @@ struct Robot {
         std::chrono::steady_clock::now() - began).count() / 100);
   }
   LiveVoice voice{session, ledger, talk, agent, speaker, stop, consent, time,
-                  {[this] { return now(); }, [] { std::this_thread::sleep_for(200us); }, [this] { return lost.load(); }}};
+                  {[this] { return now(); }, [] { std::this_thread::sleep_for(200us); }, [this] { return lost.load(); },
+                   [this](uint64_t) { connect(); }}};
   std::atomic_bool quit{false};
   std::thread network{[this] {
     while (!quit.load())
@@ -159,7 +160,7 @@ struct Robot {
 
   Robot() {
     speaker.now = [this] { return now(); };
-    assert(ledger.restore_budget_for_setup(true) && ledger.set_turns_per_minute(6));
+    assert(ledger.restore_budget_for_setup(true) && ledger.use_live_limits());
     assert(talk.prepare());
     agent.attach(kv);
     session.boot(now(), true, true);
@@ -192,7 +193,7 @@ struct Robot {
     if (!voice.question_started(epoch, unix_now)) return false;
     std::vector<int16_t> speech(seconds * 24000, 500);
     for (std::size_t at = 480; at <= speech.size(); at += 480) voice.hear(std::span(speech).first(at));
-    return voice.answer(epoch, now(), speech.size(), [] { return true; });
+    return voice.answer(epoch, now(), speech, [] { return true; });
   }
 };
 
@@ -211,7 +212,7 @@ void plain_answer() {
   // The whole question left as sound between its two marks, once.
   assert(r.link.count("activityStart") == 1 && r.link.count("activityEnd") == 1 && r.link.count("audio/pcm;rate=16000") == 20);
   assert(r.agent.conversation_open() && r.agent.turns() == 1 && !r.ledger.permit_active());
-  assert(r.ledger.reserved_conversations() == 1);
+  assert(r.ledger.live_questions() == 1);
   // The next question uses the same connection.
   answer_with(r, {"heard:인구는?", "said:약 47만 명이에요.|pcm:9000|done"});
   assert(r.ask() && r.link.opens == 1 && r.speaker.sound == 45120 && r.agent.turns() == 2);
@@ -301,7 +302,7 @@ void failures() {
   {
     Robot r; // No connection at all.
     r.link.can_open = false;
-    assert(!r.ask() && r.session.cloud_failed() && !r.ledger.permit_active());
+    assert(!r.ask() && r.session.cloud_failed() && !r.ledger.permit_active() && r.link.opens == 2);
     assert(r.session.recover_cloud_failure(r.now()));
     r.link.can_open = true;
     answer_with(r, {"heard:다시|said:네.|pcm:7200|done"});
@@ -322,13 +323,24 @@ void failures() {
     assert(r.ask() && r.speaker.sound == 12000 && r.session.state() == State::cooldown);
   }
   {
-    Robot r; // The service never answers.
+    Robot r; // The service never answers, not even the second time.
     assert(!r.ask() && r.session.cloud_failed() && !r.talk.usable());
+    assert(r.link.opens == 2 && r.link.count("activityEnd") == 2 && r.ledger.live_questions() == 1);
+  }
+  {
+    Robot r; // It ignores the first question. The robot asks again by itself.
+    bool ignored = false;
+    r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd && std::exchange(ignored, true))
+        link.incoming.push_back("heard:몇 시야?|said:세 시예요.|pcm:12000|done");
+    };
+    assert(r.ask() && r.speaker.sound == 12000 && r.link.opens == 2 && r.ledger.live_questions() == 1);
+    assert(r.link.count("audio/pcm;rate=16000") == 40 && r.agent.turns() == 1);
   }
   {
     Robot r; // Wi-Fi was already gone: nothing is charged.
     r.lost = true;
-    assert(!r.ask() && r.session.cloud_failed() && r.ledger.reserved_conversations() == 0);
+    assert(!r.ask() && r.session.cloud_failed() && r.ledger.live_questions() == 0);
   }
   {
     Robot r; // STOP while waiting.
@@ -342,6 +354,46 @@ void failures() {
     answer_with(r, {"heard:여보 밥 먹자", "done"});
     assert(r.ask() && r.speaker.plays == 0 && r.session.state() == State::cooldown && !r.agent.conversation_open());
   }
+}
+
+void limits() {
+  Kv kv;
+  PersistentGuard ledger(kv);
+  assert(!ledger.use_live_limits() && ledger.restore_budget_for_setup(true) && ledger.set_turns_per_minute(6));
+  const auto paid = kv.data["budget"];
+  assert(ledger.use_live_limits());
+  uint64_t now = kUnix, epoch = 0;
+  const auto ask = [&](PersistentGuard& guard) {
+    ++epoch;
+    const bool ok = guard.admit_builtin_wake(epoch, true, true) && guard.reserve(now, true, true, epoch);
+    guard.cancel_permit();
+    return ok;
+  };
+  for (int i = 0; i < 15; ++i) assert(ask(ledger));
+  assert(!ask(ledger) && ledger.standby_wait_seconds(now) == 60);
+  assert(kv.data["budget"] == paid && ledger.reserved_conversations() == 0); // The paid record is untouched.
+  int used = 15;
+  while (used < 1000) {
+    now += 5; // Twelve a minute for more than an hour.
+    if (ask(ledger)) ++used;
+  }
+  now += 60;
+  const auto wait = ledger.standby_wait_seconds(now);
+  assert(wait && *wait > 22 * 3600 && *wait <= 25 * 3600 && !ask(ledger));
+  // A restart keeps the day's count.
+  PersistentGuard again(kv);
+  assert(again.restore_budget_for_setup(false) && again.use_live_limits() && again.live_questions() == 1000 && !ask(again));
+  now += *wait;
+  assert(again.standby_wait_seconds(now) == 0 && ask(again) && again.live_questions() < 1000);
+  assert(!again.standby_wait_seconds(now - 1)); // The clock went back.
+  // Without the free service the old limits stay.
+  PersistentGuard paid_only(kv);
+  assert(paid_only.restore_budget_for_setup(false) && paid_only.set_turns_per_minute(6));
+  for (int i = 0; i < 6; ++i) assert(ask(paid_only));
+  assert(!ask(paid_only));
+  kv.data["live_usage"][20] ^= 1;
+  PersistentGuard damaged(kv);
+  assert(damaged.restore_budget_for_setup(false) && !damaged.use_live_limits() && damaged.fatal());
 }
 
 void wire() {
@@ -362,7 +414,7 @@ void wire() {
 int main(int argc, char** argv) {
   const std::string_view only = argc > 1 ? argv[1] : "";
   const std::pair<std::string_view, void (*)()> cases[]{
-      {"wire", wire}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
+      {"wire", wire}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
       {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}};
   int ran = 0;
   for (const auto& [name, run] : cases)

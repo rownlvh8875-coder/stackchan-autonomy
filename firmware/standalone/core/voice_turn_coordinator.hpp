@@ -94,7 +94,7 @@ class VoiceTurnCoordinator final {
         return abort();
       active_ = false; // No more microphone reads while cloud stages run.
       const bool okay = live_ ?
-          live_->answer(epoch_, now_ms, capture_.recorded().size(), live_readiness) :
+          live_->answer(epoch_, now_ms, capture_.recorded(), live_readiness) :
           entry_.answer_captured(capture_, epoch_, now_ms, unix_seconds, models, live_readiness);
       if (live_) capture_.reset();
       if (!okay) return recoverable(live_readiness, now_ms) ? VoiceTurnStep::failed : abort();

@@ -160,7 +160,7 @@ bool K151VoiceRuntime::start_live() {
   if (!api_.agent().attached()) return false; // Bounded trials keep the reviewed three requests.
   live_ = std::make_unique<K151LiveConversation>(session_, ledger_, api_.agent(), speaker_, network_, owner_,
                                                  consent_, stop_, network_.admission_flag());
-  if (!live_->start(models_.speech)) return false;
+  if (!ledger_.use_live_limits() || !live_->start(models_.speech)) return false;
   turn_.use_live(&live_->voice());
   return true;
 }

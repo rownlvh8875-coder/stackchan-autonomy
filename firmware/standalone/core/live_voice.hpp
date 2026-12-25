@@ -23,6 +23,8 @@ class LiveVoice final {
   // Enough sound to start with, and to go on with after a gap.
   static constexpr std::size_t kStartSamples = 24000 / 4;
   static constexpr uint64_t kAnswerWaitMs = 15000;
+  // Now and then the service takes a question and never reacts. Ask once more.
+  static constexpr uint64_t kSilentMs = 5000;
   static constexpr uint64_t kLongestGapMs = 3000;
   static constexpr std::size_t kMaxSpokenSamples = 19 * 24000;
 
@@ -30,6 +32,7 @@ class LiveVoice final {
     std::function<uint64_t()> now_ms;
     std::function<void()> pause; // A few milliseconds for the other tasks.
     std::function<bool()> link_lost;
+    std::function<void(uint64_t)> connect; // Opens a new conversation after close().
   };
 
   LiveVoice(Session& session, PersistentGuard& ledger, LiveTalk& talk, GptAgent& agent,
@@ -60,7 +63,7 @@ class LiveVoice final {
     sent_ += fresh.size();
   }
 
-  bool answer(uint64_t epoch, uint64_t now_ms, std::size_t recorded_samples,
+  bool answer(uint64_t epoch, uint64_t now_ms, std::span<const int16_t> recorded,
               const std::function<bool()>& live_readiness) {
     if (session_.state() != State::record || session_.epoch() != epoch) return false;
     if (!charged_ || link_lost()) {
@@ -68,12 +71,13 @@ class LiveVoice final {
       return give_up();
     }
     charged_ = false;
-    TurnTrace::begin(static_cast<uint32_t>(recorded_samples / 24U));
+    TurnTrace::begin(static_cast<uint32_t>(recorded.size() / 24U));
     if (!session_.recorded(now_ms, epoch, true, true, time_.load()) ||
         !session_.transcribed(now_ms, epoch, true)) return give_up();
     talk_.end_question();
     agent_.live_question();
     const uint64_t asked = now_ms;
+    bool repeated = false;
     for (;;) {
       now_ms = ports_.now_ms();
       if (!allowed() || (!link_lost() && live_readiness && !live_readiness())) {
@@ -92,7 +96,23 @@ class LiveVoice final {
         finish_conversation(now_ms);
         return closed;
       }
+      const bool silent = turn == Turn::waiting && !talk_.alive() && now_ms - asked >= kSilentMs;
+      if (!repeated && !link_lost() && ports_.connect && !talk_.alive() && (silent || turn == Turn::failed)) {
+        // The same question on a new connection. It was charged once and stays so.
+        repeated = true;
+        TurnTrace::set(TurnTrace::Part::request, silent ? 1 : 2);
+        talk_.close();
+        ports_.connect(now_ms);
+        talk_.begin_question();
+        sent_ = 0;
+        charged_ = true;
+        hear(recorded);
+        charged_ = false;
+        talk_.end_question();
+        continue;
+      }
       if (turn != Turn::waiting || now_ms - asked >= kAnswerWaitMs) {
+        TurnTrace::set(TurnTrace::Part::transport, 10U + static_cast<uint32_t>(talk_.phase()) + (talk_.alive() ? 10U : 0U));
         (void)session_.thought(now_ms, epoch, false);
         return give_up();
       }

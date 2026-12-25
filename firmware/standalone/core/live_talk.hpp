@@ -179,6 +179,11 @@ class LiveTalk final {
     const std::lock_guard<std::mutex> lock(mutex_);
     replies_.push_back(livewire::tool_response(call.id, call.name, result));
   }
+  // Whether the service has reacted to this question at all.
+  bool alive() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return alive_;
+  }
   std::string heard() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return heard_;
@@ -283,6 +288,8 @@ class LiveTalk final {
     if (news.setup_complete && phase_ == Phase::opening) phase_ = Phase::open;
     if (news.going_away) going_away_ = true;
     if (turn_ == Turn::waiting) {
+      alive_ |= !news.heard.empty() || !news.said.empty() || !pcm_.empty() || !news.calls.empty() ||
+                news.turn_complete;
       if (heard_.size() + news.heard.size() <= kMaxTranscript) heard_ += news.heard;
       if (said_.size() + news.said.size() <= kMaxTranscript) said_ += news.said;
       if (!pcm_.empty() && !answer_.push(pcm_)) turn_ = Turn::failed;
@@ -312,7 +319,7 @@ class LiveTalk final {
     answer_.clear();
     calls_.clear();
     wipe_text();
-    start_wanted_ = end_wanted_ = called_ = false;
+    start_wanted_ = end_wanted_ = called_ = alive_ = false;
   }
   void wipe_text() {
     wipe(heard_);
@@ -338,7 +345,7 @@ class LiveTalk final {
   Turn turn_ = Turn::none;
   std::string setup_, heard_, said_;
   bool open_wanted_ = false, close_wanted_ = false;
-  bool start_wanted_ = false, end_wanted_ = false, called_ = false, going_away_ = false;
+  bool start_wanted_ = false, end_wanted_ = false, called_ = false, going_away_ = false, alive_ = false;
   PcmRing question_, answer_;
   std::deque<LiveCall> calls_;
   std::deque<std::string> replies_;
