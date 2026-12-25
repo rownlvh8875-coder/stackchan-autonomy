@@ -403,12 +403,12 @@ void turn_taking() {
     auto result = converse(r, {1000});
     assert(result.answered && result.about(600) && r.speaker.sound == 12000);
     answer_with(r, {"heard:오늘 회의했어.", "said:그랬군요.|pcm:12000|done"});
-    assert((result = converse(r, {1000})).answered && result.about(800));
+    assert((result = converse(r, {1000})).answered && result.about(1000));
     answer_with(r, {"heard:회의를 했는데", "said:네.|pcm:12000|done"});
     assert((result = converse(r, {1000})).answered && result.about(1400));
     // One short word is enough.
     answer_with(r, {"heard:응.", "said:좋아요.|pcm:12000|done"});
-    assert((result = converse(r, {120})).answered && result.about(800));
+    assert((result = converse(r, {120})).answered && result.about(1000));
     assert(r.link.count("activityStart") == 4 && r.link.count("activityEnd") == 4 && r.ledger.live_questions() == 4);
   }
   {

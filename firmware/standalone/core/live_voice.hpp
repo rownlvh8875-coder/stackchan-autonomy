@@ -61,7 +61,7 @@ class LiveVoice final {
   // Ask already in a short pause. The words then say whether the owner is done,
   // and the answer is ready by the time the microphone closes.
   static constexpr std::size_t kAskPause = 25, kGoesOnFrames = 3; // 20 ms frames.
-  static constexpr std::size_t kStatementFrames = 40, kUnfinishedFrames = 70;
+  static constexpr std::size_t kStatementFrames = 50, kUnfinishedFrames = 70;
 
   // The whole recording so far. Only the new part is sent.
   void hear(std::span<const int16_t> recorded) {
