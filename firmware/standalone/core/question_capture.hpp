@@ -143,6 +143,10 @@ class QuestionCapture final {
     return state_ == CaptureResult::ready ?
         std::span<const int16_t>(samples_.get(), used_) : std::span<const int16_t>{};
   }
+  // Everything kept since the first syllable, also while the question goes on.
+  std::span<const int16_t> recorded() const {
+    return started_ ? std::span<const int16_t>(samples_.get(), used_) : std::span<const int16_t>{};
+  }
   CaptureResult status() const { return state_; }
   Start start_policy() const { return start_; }
   void reset(Start start) {

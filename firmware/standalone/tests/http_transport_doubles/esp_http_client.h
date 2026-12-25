@@ -47,6 +47,7 @@ int esp_http_client_get_status_code(esp_http_client_handle_t);
 esp_http_client_transport_t esp_http_client_get_transport_type(esp_http_client_handle_t);
 bool esp_http_client_is_chunked_response(esp_http_client_handle_t);
 int esp_http_client_read(esp_http_client_handle_t, char*, int);
+int esp_http_client_read_response(esp_http_client_handle_t, char*, int);
 bool esp_http_client_is_complete_data_received(esp_http_client_handle_t);
 esp_err_t esp_http_client_close(esp_http_client_handle_t);
 esp_err_t esp_http_client_cleanup(esp_http_client_handle_t);

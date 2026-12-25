@@ -1,6 +1,6 @@
 """Build the settings sector that lets the robot start without local input.
 
-The record holds the Wi-Fi password and OpenAI key in plain form. Never print,
+The record holds the Wi-Fi password and one OpenAI or Google key in plain form. Never print,
 log or commit it. The robot reads it from the last sector of its OTA1 slot.
 """
 
@@ -11,7 +11,8 @@ import zlib
 SECTOR = 4096
 SLOT_OFFSET, SLOT_BYTES = 0x510000, 5_177_344
 ADDRESS = SLOT_OFFSET + SLOT_BYTES - SECTOR
-SPEECH_MODELS = {"gpt-realtime-2.1-mini": 1}
+# The second one hears the question and speaks the answer in one connection.
+SPEECH_MODELS = {"gpt-realtime-2.1-mini": 1, "gemini-4-live": 2}
 PAID_VOICE, FOLLOW_UP = 1, 2
 
 
@@ -37,7 +38,7 @@ def build_sector(
     if len(secret) == 64 and not all(c in "0123456789abcdefABCDEF" for c in password):
         raise ValueError("a 64-character Wi-Fi key must be hexadecimal")
     if not 16 <= len(key) <= 220 or any(not 0x21 <= b <= 0x7E for b in key):
-        raise ValueError("the OpenAI key format is not usable")
+        raise ValueError("the API key format is not usable")
     if not 2 <= turns_per_minute <= 6:
         raise ValueError("turns per minute must be 2 to 6")
     flags = PAID_VOICE * paid_voice | FOLLOW_UP * follow_up

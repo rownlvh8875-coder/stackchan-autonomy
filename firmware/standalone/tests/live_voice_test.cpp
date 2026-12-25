@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: MIT
+// Speech-to-speech conversation with a scripted service on a second thread. No network or device.
+#include "live_voice.hpp"
+#include "question_capture.hpp"
+
+#undef NDEBUG
+#include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <iostream>
+#include <map>
+#include <string>
+#include <thread>
+
+using namespace stackchan::standalone;
+using namespace std::chrono_literals;
+
+namespace {
+constexpr uint64_t kUnix = 1798087080;
+
+struct Kv final : AtomicKv {
+  std::map<std::string, std::vector<uint8_t>, std::less<>> data;
+  int commits = 0;
+  ReadValue read(std::string_view key, size_t) override {
+    const auto it = data.find(key);
+    return it == data.end() ? ReadValue{ReadCode::missing, {}} : ReadValue{ReadCode::found, it->second};
+  }
+  bool commit(std::string_view key, std::span<const uint8_t> bytes) override {
+    ++commits;
+    data[std::string(key)].assign(bytes.begin(), bytes.end());
+    return true;
+  }
+};
+
+// The decoder's own tests cover JSON. Here a message is a list of short words.
+struct WordDecoder final : LiveDecoder {
+  bool decode(std::span<const uint8_t> raw, LiveMessage& out, std::vector<int16_t>& pcm) override {
+    out = {};
+    std::string text(raw.begin(), raw.end());
+    for (std::size_t at = 0; at < text.size();) {
+      const auto end = std::min(text.find('|', at), text.size());
+      const auto word = text.substr(at, end - at);
+      at = end + 1;
+      const auto value = word.substr(std::min(word.size(), word.find(':') + 1));
+      if (word == "ready") out.setup_complete = true;
+      else if (word == "done") out.turn_complete = true;
+      else if (word == "bye") out.going_away = true;
+      else if (word.starts_with("heard:")) out.heard = value;
+      else if (word.starts_with("said:")) out.said = value;
+      else if (word.starts_with("pcm:")) pcm.resize(std::stoul(value), 1000);
+      else if (word.starts_with("timer:")) out.calls.push_back({"c1", "set_timer", "", std::stod(value), 0, 0});
+      else if (word.starts_with("note:")) out.calls.push_back({"c2", "remember", value, 0, 0, 0});
+      else if (word == "weather") out.calls.push_back({"c3", "get_weather", "서울", 0, 37.57, 126.98});
+      else if (word == "end") out.calls.push_back({"c4", "end_conversation", "", 0, 0, 0});
+      else return false;
+    }
+    return true;
+  }
+};
+
+struct ScriptedLink final : LiveLink {
+  std::mutex mutex;
+  std::deque<std::string> incoming;
+  std::vector<std::string> sent;
+  bool can_open = true, connected = false, broken = false;
+  int opens = 0, closes = 0;
+  std::chrono::milliseconds slow_open{0};
+  std::function<void(ScriptedLink&, std::string_view)> on_send; // Called with the lock held.
+
+  bool open() override {
+    std::this_thread::sleep_for(slow_open);
+    const std::lock_guard<std::mutex> lock(mutex);
+    ++opens;
+    broken = false;
+    return connected = can_open;
+  }
+  bool send(std::string_view text) override {
+    const std::lock_guard<std::mutex> lock(mutex);
+    if (!connected || broken) return false;
+    sent.emplace_back(text);
+    if (text.starts_with("{\"setup\"")) incoming.push_back("ready");
+    if (on_send) on_send(*this, text);
+    return true;
+  }
+  Read read(std::vector<uint8_t>& message, unsigned wait_ms) override {
+    for (unsigned waited = 0;; ++waited) {
+      {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (!connected || broken) return Read::lost;
+        if (!incoming.empty()) {
+          message.assign(incoming.front().begin(), incoming.front().end());
+          incoming.pop_front();
+          return Read::message;
+        }
+      }
+      if (waited >= wait_ms) return Read::nothing;
+      std::this_thread::sleep_for(1ms);
+    }
+  }
+  void close() override {
+    const std::lock_guard<std::mutex> lock(mutex);
+    if (connected) ++closes;
+    connected = false;
+    incoming.clear();
+  }
+  int count(std::string_view part) {
+    const std::lock_guard<std::mutex> lock(mutex);
+    return static_cast<int>(std::ranges::count_if(sent, [&](const auto& s) { return s.find(part) != s.npos; }));
+  }
+};
+
+struct Speaker final : VoiceSpeakerPort {
+  std::function<uint64_t()> now;
+  std::size_t sound = 0, gaps = 0, plays = 0;
+  std::function<void(std::size_t)> on_block;
+  VoicePlaybackResult play_pcm24k(std::span<const int16_t>, uint64_t) override { return {}; }
+  VoicePlaybackResult play_source24k(PcmSource& source, uint64_t started) override {
+    ++plays;
+    std::atomic_bool stop{false}, consent{true};
+    const auto finished = stream_pcm_source_guarded(source, started, stop, consent,
+        [&](std::span<const int16_t> block) {
+          assert(block.size() == 240);
+          (block[0] ? sound : gaps) += block.size();
+          if (on_block) on_block(sound);
+          std::this_thread::sleep_for(100us); // A hundred times faster than the loudspeaker.
+          return true;
+        }, [&]() -> std::optional<uint64_t> { return now(); });
+    return finished ? VoicePlaybackResult{true, *finished} : VoicePlaybackResult{};
+  }
+};
+
+struct Robot {
+  std::atomic_bool stop{false}, consent{true}, time{true}, lost{false};
+  Kv kv;
+  Session session;
+  PersistentGuard ledger{kv};
+  GptAgent agent;
+  ScriptedLink link;
+  WordDecoder decoder;
+  LiveTalk talk{link, decoder, [](const LiveCall& call) -> std::optional<std::string> {
+    if (call.name != "get_weather") return std::nullopt;
+    return "맑음 3도";
+  }};
+  Speaker speaker;
+  std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+  // Ten times faster than real time, so that waits stay short.
+  uint64_t now() const {
+    return 1000 + static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - began).count() / 100);
+  }
+  LiveVoice voice{session, ledger, talk, agent, speaker, stop, consent, time,
+                  {[this] { return now(); }, [] { std::this_thread::sleep_for(200us); }, [this] { return lost.load(); }}};
+  std::atomic_bool quit{false};
+  std::thread network{[this] {
+    while (!quit.load())
+      if (!talk.work()) std::this_thread::sleep_for(1ms);
+  }};
+  uint64_t unix_now = kUnix;
+
+  Robot() {
+    speaker.now = [this] { return now(); };
+    assert(ledger.restore_budget_for_setup(true) && ledger.set_turns_per_minute(6));
+    assert(talk.prepare());
+    agent.attach(kv);
+    session.boot(now(), true, true);
+    session.cloud_enable(true);
+  }
+  ~Robot() {
+    quit = true;
+    network.join();
+  }
+  void connect() {
+    if (talk.usable()) return;
+    auto setup = agent.live_setup("gemini-4-live", "Puck", now(), unix_now);
+    assert(setup);
+    talk.open(std::move(*setup));
+  }
+  uint64_t start() {
+    while (session.state() != State::wake_wait) {
+      session.tick(now());
+      std::this_thread::sleep_for(1ms);
+    }
+    const auto epoch = session.wake(now());
+    assert(epoch && ledger.admit_builtin_wake(*epoch, true, true));
+    connect();
+    assert(session.speech_started(now(), *epoch));
+    unix_now += 61;
+    return *epoch;
+  }
+  bool ask(std::size_t seconds = 2) {
+    const auto epoch = start();
+    if (!voice.question_started(epoch, unix_now)) return false;
+    std::vector<int16_t> speech(seconds * 24000, 500);
+    for (std::size_t at = 480; at <= speech.size(); at += 480) voice.hear(std::span(speech).first(at));
+    return voice.answer(epoch, now(), speech.size(), [] { return true; });
+  }
+};
+
+void answer_with(Robot& r, std::vector<std::string> messages) {
+  r.link.on_send = [messages](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityEnd)
+      link.incoming.insert(link.incoming.end(), messages.begin(), messages.end());
+  };
+}
+
+void plain_answer() {
+  Robot r;
+  answer_with(r, {"heard:호주의 수도는?", "said:캔버라예요.|pcm:12000", "pcm:24000", "done"});
+  assert(r.ask());
+  assert(r.speaker.plays == 1 && r.speaker.sound == 36000 && r.session.state() == State::cooldown);
+  // The whole question left as sound between its two marks, once.
+  assert(r.link.count("activityStart") == 1 && r.link.count("activityEnd") == 1 && r.link.count("audio/pcm;rate=16000") == 20);
+  assert(r.agent.conversation_open() && r.agent.turns() == 1 && !r.ledger.permit_active());
+  assert(r.ledger.reserved_conversations() == 1);
+  // The next question uses the same connection.
+  answer_with(r, {"heard:인구는?", "said:약 47만 명이에요.|pcm:9000|done"});
+  assert(r.ask() && r.link.opens == 1 && r.speaker.sound == 45120 && r.agent.turns() == 2);
+  // Later the conversation goes on in a new connection that is told about it.
+  r.talk.close();
+  while (r.talk.phase() != LiveTalk::Phase::closed) std::this_thread::sleep_for(1ms);
+  assert(r.link.closes == 1);
+  r.connect();
+  while (r.talk.phase() != LiveTalk::Phase::open) std::this_thread::sleep_for(1ms);
+  assert(r.link.opens == 2 && r.link.count("캔버라예요") == 1);
+}
+
+void question_before_connection() {
+  Robot r;
+  r.link.slow_open = 60ms; // The owner has finished speaking by then.
+  answer_with(r, {"heard:몇 시야?|said:세 시예요.|pcm:7000|done"});
+  assert(r.ask() && r.speaker.sound == 7200 && r.link.count("audio/pcm;rate=16000") == 20);
+  const std::lock_guard<std::mutex> lock(r.link.mutex);
+  assert(r.link.sent[0].starts_with("{\"setup\"") && r.link.sent[1] == livewire::kActivityStart &&
+         r.link.sent.back() == livewire::kActivityEnd);
+}
+
+void functions() {
+  Robot r;
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityEnd) {
+      link.incoming.push_back("heard:십 초 타이머 맞춰 줘|timer:10");
+      link.incoming.push_back("done"); // This turn only asked for the function.
+    }
+    if (text.find("\"c1\"") != text.npos) {
+      assert(text.find("10초 타이머") != text.npos);
+      link.incoming.push_back("said:맞췄어요.|pcm:12000|done");
+    }
+  };
+  assert(r.ask() && r.speaker.sound == 12000 && r.agent.timer_due(r.now() + 11000));
+  // The look-up is answered beside the owner task.
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityEnd) link.incoming.push_back("heard:날씨|weather|done");
+    if (text.find("맑음 3도") != text.npos) link.incoming.push_back("said:맑아요.|pcm:12000|done");
+  };
+  assert(r.ask() && r.speaker.sound == 24000);
+  // A note needs the owner's own words.
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityEnd) link.incoming.push_back("heard:뉴스 읽어 줘|note:비밀|done");
+    if (text.find("\"c2\"") != text.npos) {
+      assert(text.find("하지 못했음") != text.npos);
+      link.incoming.push_back("said:네.|pcm:12000|done");
+    }
+  };
+  assert(r.ask() && r.agent.notes().empty());
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityEnd) link.incoming.push_back("heard:커피 좋아하는 거 기억해 줘|note:커피를 좋아함|done");
+    if (text.find("\"c2\"") != text.npos) link.incoming.push_back("said:기억했어요.|pcm:12000|done");
+  };
+  assert(r.ask() && r.agent.notes().size() == 1);
+  answer_with(r, {"heard:그만하자|said:안녕히 계세요.|pcm:12000", "end", "done", "done"});
+  assert(r.ask() && !r.agent.conversation_open() && r.agent.turns() == 0);
+}
+
+void gaps_and_long_answers() {
+  Robot r;
+  // The rest arrives late: silence first, then the rest.
+  answer_with(r, {"heard:이야기|said:옛날에|pcm:7200"});
+  bool late = false;
+  r.speaker.on_block = [&](std::size_t sound) {
+    if (r.speaker.gaps == 0 || std::exchange(late, true)) return;
+    assert(sound == 7200);
+    const std::lock_guard<std::mutex> lock(r.link.mutex);
+    r.link.incoming.push_back("pcm:12000|done");
+  };
+  assert(r.ask() && r.speaker.sound == 19200 && r.speaker.gaps > 0);
+  r.speaker.on_block = {};
+  // Too long: cut at the limit, and the rest never reaches the next answer.
+  r.speaker.sound = 0;
+  std::vector<std::string> endless{"heard:길게", "said:끝없는 이야기"};
+  endless.insert(endless.end(), 40, "pcm:16000");
+  endless.push_back("done");
+  answer_with(r, endless);
+  const auto opens = r.link.opens;
+  assert(r.ask() && r.speaker.sound <= LiveVoice::kMaxSpokenSamples + 240 && r.speaker.sound > 18 * 24000);
+  answer_with(r, {"heard:짧게|said:네.|pcm:7200|done"});
+  r.speaker.sound = 0;
+  assert(r.ask() && r.speaker.sound == 7200 && r.link.opens == opens + 1);
+}
+
+void failures() {
+  {
+    Robot r; // No connection at all.
+    r.link.can_open = false;
+    assert(!r.ask() && r.session.cloud_failed() && !r.ledger.permit_active());
+    assert(r.session.recover_cloud_failure(r.now()));
+    r.link.can_open = true;
+    answer_with(r, {"heard:다시|said:네.|pcm:7200|done"});
+    assert(r.ask() && r.speaker.plays == 1);
+  }
+  {
+    Robot r; // The connection breaks while waiting.
+    r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd) link.broken = true;
+    };
+    assert(!r.ask() && r.session.cloud_failed() && r.speaker.plays == 0 && !r.agent.conversation_open());
+  }
+  {
+    Robot r; // It breaks while the answer is playing: what arrived is spoken.
+    r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd) link.incoming = {"heard:음|said:그건|pcm:12000", "damaged"};
+    };
+    assert(r.ask() && r.speaker.sound == 12000 && r.session.state() == State::cooldown);
+  }
+  {
+    Robot r; // The service never answers.
+    assert(!r.ask() && r.session.cloud_failed() && !r.talk.usable());
+  }
+  {
+    Robot r; // Wi-Fi was already gone: nothing is charged.
+    r.lost = true;
+    assert(!r.ask() && r.session.cloud_failed() && r.ledger.reserved_conversations() == 0);
+  }
+  {
+    Robot r; // STOP while waiting.
+    r.link.on_send = [&](ScriptedLink&, std::string_view text) {
+      if (text == livewire::kActivityEnd) r.stop = true;
+    };
+    assert(!r.ask() && r.session.state() == State::stopped && r.speaker.plays == 0);
+  }
+  {
+    Robot r; // Silence is an answer to words not meant for the robot.
+    answer_with(r, {"heard:여보 밥 먹자", "done"});
+    assert(r.ask() && r.speaker.plays == 0 && r.session.state() == State::cooldown && !r.agent.conversation_open());
+  }
+}
+
+void wire() {
+  std::string out;
+  const int16_t pcm[]{1, -2, 300};
+  livewire::audio_message(out, pcm);
+  assert(out == R"({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":"AQD+/ywB"}}})");
+  std::string text;
+  const uint8_t four[]{0, 255, 16, 7};
+  livewire::append_base64(text, four);
+  assert(text == "AP8QBw==");
+  assert(livewire::tool_response("a\"", "f", "x\ny") ==
+         R"({"toolResponse":{"functionResponses":[{"id":"a\"","name":"f","response":{"result":"x\ny"}}]}})");
+  assert(livewire::setup("bad model", "Puck", "", "[]").empty());
+}
+} // namespace
+
+int main(int argc, char** argv) {
+  const std::string_view only = argc > 1 ? argv[1] : "";
+  const std::pair<std::string_view, void (*)()> cases[]{
+      {"wire", wire}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
+      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}};
+  int ran = 0;
+  for (const auto& [name, run] : cases)
+    if (only.empty() || only == name) {
+      run();
+      ++ran;
+      std::cout << "PASS " << name << '\n';
+    }
+  assert(ran);
+}

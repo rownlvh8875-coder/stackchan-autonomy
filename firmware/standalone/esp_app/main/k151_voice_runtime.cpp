@@ -13,11 +13,10 @@
 
 namespace stackchan::standalone {
 namespace {
-bool turn_psram_available() {
+bool turn_psram_available(std::size_t free, std::size_t largest) {
   multi_heap_info_t heap{};
   heap_caps_get_info(&heap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  return heap.total_free_bytes >= kRequiredPsramFree &&
-         heap.largest_free_block >= kRequiredLargestPsramBlock &&
+  return heap.total_free_bytes >= free && heap.largest_free_block >= largest &&
          heap.largest_free_block <= heap.total_free_bytes;
 }
 } // namespace
@@ -65,11 +64,20 @@ bool K151VoiceRuntime::authorized() const {
   return owner_.load() && consent_.load() && budget_writes_.load() && !stop_.load();
 }
 
+bool K151VoiceRuntime::psram_ready() const {
+  return live_ ? turn_psram_available(kLivePsramFree, kLiveLargestPsramBlock)
+               : turn_psram_available(kRequiredPsramFree, kRequiredLargestPsramBlock);
+}
+
+bool K151VoiceRuntime::heap_ready() const {
+  return k151_mic_wake_internal_heap_available() ||
+         (live_ && live_->connected() && k151_live_internal_heap_available());
+}
+
 bool K151VoiceRuntime::admission_ready() const {
   return authorized() && codec_.playback_available() && !audio_.stopped() &&
          ledger_.has_budget() && !ledger_.fatal() &&
-         network_.live_network_ready() && k151_mic_wake_internal_heap_available() &&
-         authorized();
+         network_.live_network_ready() && heap_ready() && authorized();
 }
 
 bool K151VoiceRuntime::live_ready() const {
@@ -79,7 +87,7 @@ bool K151VoiceRuntime::live_ready() const {
   const bool before_capture = audio_.state() == AudioState::idle &&
       (session_.state() == State::wake_wait || session_.state() == State::ready ||
        session_.state() == State::cooldown);
-  if (phase_ != Phase::operating || (before_capture && !turn_psram_available()) ||
+  if (phase_ != Phase::operating || (before_capture && !psram_ready()) ||
       !admission_ready()) return false;
   switch (session_.state()) {
     case State::transcribe: return publish_status(K151VoiceStatus::transcribing);
@@ -106,6 +114,9 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
   extras.question_opened = [this](bool opened) {
     follow_up_open_ = opened;
     api_.agent().question_opened(opened);
+    const auto now_us = esp_timer_get_time();
+    if (live_ && now_us >= 0)
+      live_->question_opened(static_cast<uint64_t>(now_us / 1000), static_cast<uint64_t>(std::time(nullptr)));
   };
   extras.alarm_due = [this](uint64_t now) { return api_.agent().timer_due(now); };
   extras.network_down = [this] { return !network_.live_network_ready(); };
@@ -130,17 +141,27 @@ bool K151VoiceRuntime::start(VoiceModelConfig models, std::span<const uint8_t> m
 }
 
 bool K151VoiceRuntime::start_voice() {
-  if (!k151_mic_wake_internal_heap_available() || !turn_psram_available() ||
+  if (!k151_mic_wake_internal_heap_available() || !psram_ready() ||
       !network_.live_network_ready() || !audio_.initialize(authorized(), evidence_.verified()) ||
       !admission_ready()) return false;
   // Use the same checked read-only pack as the receive-only trial, so the
   // factory partition layout does not need a separate model partition.
   if (!model_.prepare_embedded(owner_, stop_, std::exchange(model_pack_, {}))) return false;
   const auto now_us = esp_timer_get_time();
-  if (now_us < 0 || !turn_psram_available() || !model_.ready() || !admission_ready()) return false;
+  if (now_us < 0 || !start_live() || !psram_ready() || !model_.ready() || !admission_ready()) return false;
   session_.boot(static_cast<uint64_t>(now_us / 1000), true, model_.ready());
   session_.cloud_enable(true); // This local start already checked paid consent.
   phase_ = Phase::operating;
+  return true;
+}
+
+bool K151VoiceRuntime::start_live() {
+  if (!live_speech_model(models_.speech)) return true;
+  if (!api_.agent().attached()) return false; // Bounded trials keep the reviewed three requests.
+  live_ = std::make_unique<K151LiveConversation>(session_, ledger_, api_.agent(), speaker_, network_, owner_,
+                                                 consent_, stop_, network_.admission_flag());
+  if (!live_->start(models_.speech)) return false;
+  turn_.use_live(&live_->voice());
   return true;
 }
 
@@ -164,7 +185,10 @@ NativeVoiceStep K151VoiceRuntime::poll() {
     if (now_us >= 0 && unix_time >= 0) {
       const auto step = loop_.poll(static_cast<uint64_t>(now_us / 1000),
                                   static_cast<uint64_t>(unix_time), models_);
-      if (api_.model_check() && authorized()) {
+      // Nothing stays connected once the robot waits to be called again.
+      if (live_ && (step == NativeVoiceStep::listening || step == NativeVoiceStep::budget_wait ||
+                    step == NativeVoiceStep::waiting_network)) live_->rest();
+      if ((api_.model_check() || (live_ && live_->model_check())) && authorized()) {
         (void)loop_.cancel();
         return release_ports() && authorized() ? NativeVoiceStep::model_check
                                                : NativeVoiceStep::stopped;
@@ -217,6 +241,10 @@ bool K151VoiceRuntime::finish_trial() {
 bool K151VoiceRuntime::release_ports() {
   phase_ = Phase::stopped;
   model_pack_ = {};
+  // A network step that never ends still uses this object. Leave it to the restart.
+  if (live_ && !live_->shutdown()) (void)live_.release();
+  turn_.use_live(nullptr);
+  live_.reset();
   api_.end_agent_session(); // Conversation text never outlives the session.
   session_.cloud_enable(false);
   const bool codec_released = audio_.state() == AudioState::cold || codec_.shutdown();

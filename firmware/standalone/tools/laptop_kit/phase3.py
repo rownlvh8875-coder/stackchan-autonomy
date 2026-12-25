@@ -22,6 +22,13 @@ HEAD = SOURCE_HEAD[:12]
 REVIEW = HERE / f"review-{HEAD}"
 ENV = LOCAL.parent / ".env"
 BUILT = BUILD / "private-head.txt"
+# "gemini" chooses the free Google speech-to-speech service with GEMINI_API_KEY.
+# Writing it here is the owner's agreement that Google may use the conversations.
+SERVICE = HERE / "voice-service.txt"
+
+
+def gemini():
+    return SERVICE.exists() and SERVICE.read_text(encoding="utf-8").strip() == "gemini"
 
 
 def ensure_build():
@@ -139,6 +146,7 @@ def child_operator(mode, wifi_source):
                 "--reuse-openai-env",
                 str(ENV),
                 "--installed-settings",
+                *(["--live-model", "gemini-4-live"] if gemini() else []),
             ],
             wifi=wifi,
         )
@@ -271,6 +279,8 @@ def start_and_talk(python):
 
 def check_voice_chain(python):
     """Send the robot's three requests from the PC before touching the robot."""
+    if gemini():
+        return True  # Those three paid requests are not used.
     print("\n 듣기, 답, 말하기 요청을 로봇과 같은 형식으로 확인합니다.", flush=True)
     tools()
     from speech_check import make_lines
@@ -359,6 +369,7 @@ def install():
                     "trial_budget_must_be_missing"
                 ],
                 "store_settings_unencrypted": True,
+                "google_free_tier_data_use": gemini(),
                 "turns_per_minute": 6,
                 "follow_up_listening": True,
                 "approved_at": answered,

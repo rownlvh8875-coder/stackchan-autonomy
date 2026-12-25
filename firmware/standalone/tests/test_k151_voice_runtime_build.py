@@ -80,6 +80,7 @@ def _build_runtime(folder, cjson=None):
         args
         + [
             str(BASE / "tests/k151_voice_runtime_test.cpp"),
+            str(BASE / "tests/live_conversation_stub.cpp"),
             str(APP / "k151_voice_runtime.cpp"),
             str(APP / "k151_voice_api_adapter.cpp"),
             str(APP / "k151_voice_bootstrap.cpp"),

@@ -30,10 +30,21 @@ class GuardedVoiceSpeaker final : public VoiceSpeakerPort {
 
   VoicePlaybackResult play_pcm24k(std::span<const int16_t> pcm,
                                  uint64_t started_ms) override {
+    if (pcm.empty() || pcm.size() > OfflineVoiceCycle::kMaxSynthFrames) return {};
+    return play(started_ms, [&] { return sink_.play_pcm24k(pcm, started_ms); });
+  }
+  VoicePlaybackResult play_source24k(PcmSource& source, uint64_t started_ms) override {
+    return play(started_ms, [&] { return sink_.play_source24k(source, started_ms); });
+  }
+
+  bool latched() const { return latched_; }
+
+ private:
+  template <typename Transfer>
+  VoicePlaybackResult play(uint64_t started_ms, Transfer&& transfer) {
     // Deny input before any amp/codec command or lock acquisition.
     if (latched_ || stop_.load() || !consent_.load() ||
-        guard_.state() != AudioState::idle || guard_.stopped() ||
-        pcm.empty() || pcm.size() > OfflineVoiceCycle::kMaxSynthFrames)
+        guard_.state() != AudioState::idle || guard_.stopped())
       return {};
     bool expected = false;
     if (!busy_.compare_exchange_strong(expected, true)) return {};
@@ -44,7 +55,7 @@ class GuardedVoiceSpeaker final : public VoiceSpeakerPort {
 
     // The sink MUST check STOP between each hardware block. Its return is
     // not sufficient proof of DMA drain; AudioGuard handles drain+mute.
-    VoicePlaybackResult result = sink_.play_pcm24k(pcm, started_ms);
+    VoicePlaybackResult result = transfer();
     if (stop_.load() || !consent_.load() || !result.complete ||
         result.finished_ms < started_ms)
       return stop_and_latch();
@@ -62,9 +73,6 @@ class GuardedVoiceSpeaker final : public VoiceSpeakerPort {
     return result;
   }
 
-  bool latched() const { return latched_; }
-
- private:
   VoicePlaybackResult stop_and_latch() {
     latched_ = true;
     guard_.stop();  // Best-effort immediate mic/amp mute; no false PASS.

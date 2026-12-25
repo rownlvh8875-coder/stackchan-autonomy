@@ -16,4 +16,12 @@ inline bool k151_mic_wake_internal_heap_available() {
          heap.largest_free_block <= heap.total_free_bytes;
 }
 
+// The same check while a speech-to-speech connection is open.
+inline bool k151_live_internal_heap_available() {
+  multi_heap_info_t heap{};
+  heap_caps_get_info(&heap, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  return heap.total_free_bytes >= kLiveInternalFree && heap.largest_free_block >= kLiveLargestInternalBlock &&
+         heap.largest_free_block <= heap.total_free_bytes;
+}
+
 }  // namespace stackchan::standalone

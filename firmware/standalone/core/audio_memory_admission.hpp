@@ -30,6 +30,14 @@ inline constexpr size_t kRequiredLargestPsramBlock =
 inline constexpr size_t kRequiredInternalFree = 128 * 1024;
 inline constexpr size_t kRequiredLargestInternalBlock = 32 * 1024;
 
+// Speech to speech keeps one question and two fixed rings, no whole answer. The
+// connection stays open while the robot listens to the next question, so part of
+// the internal memory is already in use then.
+inline constexpr size_t kLivePsramFree = kQuestionPcmBytes + kUnmeasuredOverheadReserve;
+inline constexpr size_t kLiveLargestPsramBlock = kQuestionPcmBytes + 64 * 1024;
+inline constexpr size_t kLiveInternalFree = 64 * 1024;
+inline constexpr size_t kLiveLargestInternalBlock = 16 * 1024;
+
 struct AudioMemorySnapshot {
   bool live_capability_metrics_measured = false;
   bool pcm_allocator_proven_psram = false;

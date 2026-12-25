@@ -92,7 +92,10 @@ def _settings(args, files, consent):
     turns, follow_up = consent.get("turns_per_minute"), consent.get("follow_up_listening")
     if type(turns) is not int or type(follow_up) is not bool:
         raise ValueError("conversation options were not approved")
-    api_key = load_openai_key(args.reuse_openai_env)
+    live = args.live_model
+    if live and consent.get("google_free_tier_data_use") is not True:
+        raise ValueError("use of the conversation by the free service was not approved")
+    api_key = load_openai_key(args.reuse_openai_env, "GEMINI_API_KEY" if live else "OPENAI_API_KEY")
     wifi = args.wifi() if callable(args.wifi) else None
     if not api_key or not wifi:
         raise ValueError("local settings unavailable")
@@ -105,7 +108,7 @@ def _settings(args, files, consent):
         ssid=wifi[0],
         password=wifi[1],
         api_key=api_key,
-        speech_model=files.speech_model,
+        speech_model=live or files.speech_model,
         paid_voice=consent.get("continuous_paid_voice") is True,
         follow_up=follow_up,
         turns_per_minute=turns,
@@ -311,7 +314,14 @@ def main(argv=None, wifi=load_connected_wifi):
         action="store_true",
         help="Write approved settings to the robot unencrypted, so it needs no local input",
     )
+    parser.add_argument(
+        "--live-model",
+        choices=["gemini-4-live"],
+        help="Use the free Google speech-to-speech service and GEMINI_API_KEY for the settings",
+    )
     args = parser.parse_args(argv)
+    if args.live_model and not args.installed_settings:
+        parser.error("a live model needs --installed-settings")
     if args.installed_settings and (args.restore or args.reuse_openai_env is None):
         parser.error("installed settings need --install or --setup and a local .env")
     args.wifi = wifi

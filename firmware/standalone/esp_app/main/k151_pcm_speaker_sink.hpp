@@ -32,27 +32,34 @@ class K151PcmSpeakerSink final : public VoiceSpeakerPort {
     if (!owner_.load() || !codec_.prepared()) return {};
     // The caller MUST use the same esp_timer-based monotonic millisecond
     // clock for started_ms; no conversion from UTC or another timer.
-    const auto finished = stream_pcm_chunks_guarded(
+    return finish(stream_pcm_chunks_guarded(
         pcm, started_ms, stop_, consent_,
-        [this](std::span<const int16_t> chunk) {
-          MouthLevel::hear(chunk);
-          return owner_.load() && codec_.prepared() && codec_.play_mono_24k(chunk);
-        },
-        []() -> std::optional<uint64_t> {
-          const int64_t now_us = esp_timer_get_time();
-          if (now_us < 0) return std::nullopt;
-          return static_cast<uint64_t>(now_us / 1000);
-        });
-    MouthLevel::rest();
-    if (!finished || !codec_.wait_for_tx_tail(owner_, consent_, stop_)) return {};
-    const int64_t now_us = esp_timer_get_time();
-    if (now_us < 0 || !owner_.load() || !consent_.load() || stop_.load()) return {};
-    const auto observed_ms = static_cast<uint64_t>(now_us / 1000);
-    return observed_ms >= *finished ? VoicePlaybackResult{true, observed_ms} :
-                                      VoicePlaybackResult{};
+        [this](std::span<const int16_t> chunk) { return write(chunk); }, clock));
+  }
+  VoicePlaybackResult play_source24k(PcmSource& source, uint64_t started_ms) override {
+    if (!owner_.load() || !codec_.prepared()) return {};
+    return finish(stream_pcm_source_guarded(
+        source, started_ms, stop_, consent_,
+        [this](std::span<const int16_t> chunk) { return write(chunk); }, clock));
   }
 
  private:
+  static std::optional<uint64_t> clock() {
+    const int64_t now_us = esp_timer_get_time();
+    if (now_us < 0) return std::nullopt;
+    return static_cast<uint64_t>(now_us / 1000);
+  }
+  bool write(std::span<const int16_t> chunk) {
+    MouthLevel::hear(chunk);
+    return owner_.load() && codec_.prepared() && codec_.play_mono_24k(chunk);
+  }
+  VoicePlaybackResult finish(std::optional<uint64_t> finished) {
+    MouthLevel::rest();
+    if (!finished || !codec_.wait_for_tx_tail(owner_, consent_, stop_)) return {};
+    const auto observed_ms = clock();
+    if (!observed_ms || !owner_.load() || !consent_.load() || stop_.load()) return {};
+    return *observed_ms >= *finished ? VoicePlaybackResult{true, *observed_ms} : VoicePlaybackResult{};
+  }
   K151CodecPort& codec_;
   const std::atomic_bool& stop_;
   const std::atomic_bool& consent_;

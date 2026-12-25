@@ -2,7 +2,10 @@
 // Host-testable bounded PCM16 streaming guard; NO physical I2S or DMA proof.
 #pragma once
 
+#include "audio_wipe.hpp"
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -50,6 +53,43 @@ std::optional<uint64_t> stream_pcm_chunks_guarded(
     last_ms = *after;
   }
   return last_ms;
+}
+
+// Sound that is still arriving. next() fills one block and never waits.
+class PcmSource {
+ public:
+  enum class Block { sound, gap, end };
+  virtual ~PcmSource() = default;
+  virtual Block next(std::span<int16_t> block) = 0;
+};
+
+// The same guard for sound that is still arriving. A gap plays as silence, so
+// the amplifier's clock never stops. The source decides when a gap is too long.
+template <typename Writer, typename Clock>
+std::optional<uint64_t> stream_pcm_source_guarded(
+    PcmSource& source, uint64_t started_ms,
+    const std::atomic_bool& physical_stop, const std::atomic_bool& consent,
+    Writer&& writer, Clock&& clock) {
+  if (started_ms > std::numeric_limits<uint64_t>::max() - kPcmOutputDeadlineMs) return std::nullopt;
+  const uint64_t deadline_ms = started_ms + kPcmOutputDeadlineMs;
+  uint64_t last_ms = started_ms;
+  std::array<int16_t, kPcmOutputChunkSamples> block{};
+  ScopedPcmWipe clear{block};
+  const auto allowed = [&] {
+    if (physical_stop.load() || !consent.load()) return false;
+    const std::optional<uint64_t> now = clock();
+    if (!now || *now < last_ms || *now > deadline_ms) return false;
+    last_ms = *now;
+    return true;
+  };
+  for (size_t played = 0;; played += block.size()) {
+    if (!allowed()) return std::nullopt;
+    block.fill(0);
+    const auto got = played < kPcmOutputMaxSamples ? source.next(block) : PcmSource::Block::end;
+    if (got == PcmSource::Block::end) return played ? std::optional<uint64_t>(last_ms) : std::nullopt;
+    if (got == PcmSource::Block::gap) block.fill(0);
+    if (!writer(std::span<const int16_t>(block)) || !allowed()) return std::nullopt;
+  }
 }
 
 } // namespace stackchan::standalone

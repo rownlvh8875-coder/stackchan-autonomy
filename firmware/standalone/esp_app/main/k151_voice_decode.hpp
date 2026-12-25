@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 #include "gpt_agent.hpp"
+#include "live_wire.hpp"
 namespace stackchan::standalone {
 class K151VoiceDecoder final {
  public:
@@ -52,5 +53,11 @@ class K151RealtimeSpeechExchange final {
   std::string response_id_;
   std::string item_id_;
   std::vector<uint8_t> pcm_;
+};
+
+// Server messages of the speech-to-speech service.
+class K151LiveDecoder final : public LiveDecoder {
+ public:
+  bool decode(std::span<const uint8_t> json, LiveMessage& out, std::vector<int16_t>& pcm24k) override;
 };
 }  // namespace stackchan::standalone
