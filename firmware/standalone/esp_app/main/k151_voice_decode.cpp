@@ -271,11 +271,13 @@ bool K151VoiceDecoder::agent_reply(std::span<const uint8_t> raw, AgentReply& rep
  const cJSON* number = get(memory, "number");
  const cJSON* timer = get(turn.get(), "timer");
  const cJSON* seconds = get(timer, "seconds");
+ const cJSON* volume = get(turn.get(), "volume");
  const auto timer_action = string_value(get(timer, "action"));
  const auto face = robot_face(string_value(get(turn.get(), "face")));
  const auto action = string_value(get(memory, "action"));
  if (!turn || !cJSON_IsString(get(turn.get(), "speech")) || !cJSON_IsBool(end) ||
-     !cJSON_IsString(note) || !cJSON_IsNumber(number) || !cJSON_IsNumber(seconds) || !face)
+     !cJSON_IsString(note) || !cJSON_IsNumber(number) || !cJSON_IsNumber(seconds) ||
+     !cJSON_IsNumber(volume) || !face)
   return false;
  if (action == "remember") reply.action = AgentMemoryAction::remember;
  else if (action == "forget") reply.action = AgentMemoryAction::forget;
@@ -286,6 +288,10 @@ bool K151VoiceDecoder::agent_reply(std::span<const uint8_t> raw, AgentReply& rep
  else if (timer_action != "none") return false;
  if (seconds->valuedouble >= 1 && seconds->valuedouble <= double(agent::kMaxTimerSeconds))
   reply.timer_seconds = static_cast<uint32_t>(seconds->valuedouble);
+ // 0 keeps the loudness. Anything else that is not a step is refused aloud.
+ if (volume->valuedouble != 0)
+  reply.volume = volume->valuedouble >= 1 && volume->valuedouble <= speaker::kMaxLevel ?
+      static_cast<uint8_t>(volume->valuedouble) : uint8_t{255};
  reply.face = *face;
  reply.speech = std::string(string_value(get(turn.get(), "speech")));
  reply.note = std::string(string_value(note));

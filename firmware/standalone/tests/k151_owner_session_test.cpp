@@ -130,6 +130,7 @@ bool K151LcdPanel::start(i2c_master_bus_handle_t bus, bool requested) {
   return lcd = scenario != "panel_failed";
 }
 bool K151LcdPanel::shutdown() { assert(!view && !usb); lcd = false; return true; }
+bool K151FaceTask::stop() { return true; } // Drawing has its own harness.
 bool K151SetupLvgl::attach(K151LcdPanel&, bool verified, bool lock, bool local) {
   assert(lvgl && lcd && verified && lock && local);
   return view = scenario != "view_failed";

@@ -17,7 +17,7 @@ struct AudioHooks {
   std::function<bool()> init_peripherals;
   std::function<bool()> mic_on;
   std::function<bool()> mic_flush;
-  std::function<bool()> amp_low_volume_on;
+  std::function<bool()> amp_on;
   std::function<bool()> playback_drain;
 };
 
@@ -53,7 +53,7 @@ class AudioGuard {
   }
   bool playback_begin() {
     if (state_ != AudioState::idle || stop_latched_) return false;
-    if (!call(hooks_.mic_off) || !call(hooks_.amp_low_volume_on)) return fault();
+    if (!call(hooks_.mic_off) || !call(hooks_.amp_on)) return fault();
     state_ = AudioState::playback;
     return true;
   }

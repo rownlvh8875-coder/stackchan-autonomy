@@ -15,6 +15,7 @@ class IsolatedNvs : public AtomicKv {
  public:
   static constexpr std::string_view kTrialCheckpointKey = "trial_ckpt";
   static constexpr std::string_view kAgentNotesKey = "agent_notes";
+  static constexpr std::string_view kAgentVolumeKey = "agent_volume";
   IsolatedNvs() = default;
   // Live device-local latches for budget initialization and durable charging.
   // All flags must outlive this store. The profile approval is separate.

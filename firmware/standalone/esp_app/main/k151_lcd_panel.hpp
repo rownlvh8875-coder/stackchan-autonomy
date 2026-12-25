@@ -11,9 +11,11 @@
 namespace stackchan::standalone {
 
 class K151DisplayStop;
+class K151FaceScreen;
 class K151SetupLvgl;
 
-// Single board/LVGL owner task. LVGL and the borrowed I2C1 bus must outlive
+// Single board/LVGL owner task. During a conversation the owner lends drawing
+// to K151FaceTask and takes it back before any other use or shutdown. LVGL and the borrowed I2C1 bus must outlive
 // the panel. Shut down voice and its IRQ monitor before releasing display
 // I/O. Only the owner uses SPI3. A completed SPI frame is transport
 // evidence. Physical panel identity and readability require a local check.
@@ -33,12 +35,12 @@ class K151LcdPanel final {
 
  private:
   friend class K151DisplayStop;
+  friend class K151FaceScreen;
   friend class K151SetupLvgl;
   bool read_contact_count(uint8_t& count) const;
   bool read_touch_report(std::array<uint8_t, 6>& report) const;
   bool read_touch_point(uint8_t& count, int& x, int& y) const;
   bool handoff_stop_input(i2c_master_bus_handle_t bus, const std::atomic_bool& expected_stop);
-  bool present_voice_status_rows();
   bool present_center_status_rows();
   bool present_rows(unsigned first, unsigned end);
   bool locate_panel(i2c_master_bus_handle_t bus);
@@ -71,7 +73,7 @@ class K151LcdPanel final {
   bool touch_reset_changed_ = false;
   bool p0_drive_changed_ = false;
   bool stop_input_handed_off_ = false;
-  bool fault_ = false;
+  std::atomic_bool fault_{false}; // Set by the drawing task, read by the owner.
 };
 
 } // namespace stackchan::standalone

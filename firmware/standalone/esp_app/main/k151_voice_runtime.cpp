@@ -6,6 +6,7 @@
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
+#include "turn_trace.hpp"
 #include <ctime>
 #include <esp_timer.h>
 #include <utility>
@@ -31,7 +32,16 @@ K151VoiceRuntime::K151VoiceRuntime(
       owner_(local_owner), consent_(paid_consent), budget_writes_(budget_writes), stop_(stop),
       evidence_(evidence), board_bus_(board_bus),
       show_status_(std::move(show_status)),
-      audio_(k151_audio_hooks(codec_, owner_, stop_, consent_, evidence_, board_bus_)),
+      audio_([this] {
+        auto hooks = k151_audio_hooks(codec_, owner_, stop_, consent_, evidence_, board_bus_);
+        hooks.amp_on = [this, amp_on = std::move(hooks.amp_on)] {
+          // The owner's loudness. Trials without the agent stay at the quiet setting.
+          if (api_.agent().attached()) codec_.set_level(api_.agent().volume());
+          TurnTrace::set(TurnTrace::Part::volume, static_cast<uint32_t>(codec_.volume()));
+          return amp_on();
+        };
+        return hooks;
+      }()),
       mic_(codec_), sink_(codec_, stop, paid_consent, local_owner),
       speaker_(audio_, sink_, stop, paid_consent, busy_,
                []() -> std::optional<uint64_t> {

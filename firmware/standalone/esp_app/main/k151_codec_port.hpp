@@ -11,6 +11,7 @@
 #include <driver/i2s_tdm.h>
 #include <esp_codec_dev.h>
 #include <esp_codec_dev_defaults.h>
+#include "speaker_level.hpp"
 #include "k151_bounded_i2s.hpp"
 #include "k151_codec_control.hpp"
 #include "k151_mic_only_evidence.hpp"
@@ -44,7 +45,10 @@ class K151CodecPort final {
   bool capture_mono_24k(std::span<int16_t> mono);  // <= 10ms PCM; 20ms driver wait + 40ms postcheck.
   static bool playback_enabled_by_build();
   bool playback_available() const;
-  bool speaker_on_low_volume(const std::atomic_bool& consent);
+  // Applies from the next start of the speaker. Hardware trials keep the quiet default.
+  void set_level(uint8_t level) { if (speaker::valid(level)) volume_ = speaker::driver_volume(level); }
+  int volume() const { return volume_; }
+  bool speaker_on(const std::atomic_bool& consent);
   bool speaker_off(const std::atomic_bool* consent = nullptr);
   bool play_mono_24k(std::span<const int16_t> mono); // <= 10ms PCM; not wall-clock latency.
   bool wait_for_tx_tail(const std::atomic_bool& owner, const std::atomic_bool& consent,
@@ -153,6 +157,7 @@ class K151CodecPort final {
   bool input_open_ = false;
   bool output_open_ = false;
   bool tx_tail_registered_ = false;
+  int volume_ = speaker::kBenchVolume;
   OutputData output_data_ = OutputData::empty;
   K151MicWakeStage prepare_stage_ = K151MicWakeStage::admission;
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE

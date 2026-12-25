@@ -60,6 +60,7 @@ GOOD = json.dumps(
         "face": "happy",
         "memory": {"action": "none", "text": "", "number": 0},
         "timer": {"action": "none", "seconds": 0},
+        "volume": 0,
         "end_conversation": False,
     }
 )
@@ -75,6 +76,8 @@ def test_preflight_question_and_reply_contract():
         _reply(GOOD, status="incomplete"),
         _reply(GOOD, extra=[{"type": "function_call"}]),
         _reply('{"speech": "a"}'),
+        _reply(GOOD.replace('"volume": 0', '"volume": 11')),
+        _reply(GOOD.replace('"volume": 0', '"volume": true')),
         _reply("plain"),
         b"x" * (tool.MAX_REPLY_BYTES + 1),
     ):

@@ -380,11 +380,11 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
       }
       if (reg == 0x05 && !(bytes[1] & 0x10)) {
         assert(exercise_playback() && tx.enabled && !rx.enabled && !local_stop);
-        assert((amp_registers[0x04][1] & 0x43) == 0x40 && amp_registers[0x0c][0] == 0x60);
+        assert((amp_registers[0x04][1] & 0x43) == 0x40 && amp_registers[0x0c][0] == 0x30);
         speaker_unmuted = true;
         ++speaker_unmutes;
       }
-      if (reg == 0x0c) assert(bytes[0] == 0x60);
+      if (reg == 0x0c) assert(bytes[0] == 0x30); // The driver's first setting; volume is a double.
       stored = {bytes[0], bytes[1]};
       if (reg == 0x05 && (bytes[1] & 0x10) && speaker_unmuted &&
           mode=="speaker_probe_stop_setting_standby")
@@ -1120,7 +1120,7 @@ int main(int argc,char** argv) {
     K151CodecPort codec;
     assert(codec.prepare(local_owner, local_stop, {true, true}));
     assert(codec.start_aec_reference());
-    assert(!codec.speaker_on_low_volume(local_owner));
+    assert(!codec.speaker_on(local_owner));
     assert(aec_amp_volume_calls == (mode == "aec_prepare_amp_format_valid" ? 1u : 0u));
     const uint16_t expected = mode == "aec_prepare_amp_format_stale_rate" ? 0x3c08 :
         mode == "aec_prepare_amp_format_stale_width" ? 0x3c45 :
@@ -1690,7 +1690,7 @@ int main(int argc,char** argv) {
     // A reset must leave the driver's settings as they were.
     if (amp_resets)
       assert((amp_format == std::array<uint8_t, 2>{0x12, 0x34} &&
-              amp_boost == std::array<uint8_t, 2>{0x06, 0x73} && amp_registers[0x0c][0] == 0x60));
+              amp_boost == std::array<uint8_t, 2>{0x06, 0x73} && amp_registers[0x0c][0] == 0x30));
     if (!two_turns && !recovers)
       assert(startup.settling_uvls_us == 570 && startup.clock_ready_after_uvls_us >= 2000);
     assert(sink.play_pcm24k(reply, static_cast<uint64_t>(speaker_clock_us / 1000)).complete);
@@ -1775,7 +1775,7 @@ int main(int argc,char** argv) {
     assert(port.prepare_microphone_only(local_owner,local_stop,verified));
     assert(port.prepared() && !rx.enabled && controls_created==1 && created==1);
     assert(!port.prepare(local_owner,local_stop,{true,true}) &&
-           !port.speaker_on_low_volume(local_owner));
+           !port.speaker_on(local_owner));
     if(mode=="mic_only_stop_open") {
       assert(!port.microphone_on() && port.faulted() && !rx.enabled && gains==0);
       assert(!port.shutdown());return 0;
@@ -1895,7 +1895,7 @@ int main(int argc,char** argv) {
   }
   if (mode.starts_with("duplex_board_")) {
     assert(!port.prepare(local_owner, local_stop, {true, true}));
-    assert(port.faulted() && !port.prepared() && !port.speaker_on_low_volume(local_owner));
+    assert(port.faulted() && !port.prepared() && !port.speaker_on(local_owner));
     assert(!port.shutdown() && !bus.alive);
     if (mode=="duplex_board_wrong_pmic" || mode=="duplex_board_wrong_mode") {
       assert(reset_writes==0 && channels_created==0 && output_latch==0xa7);

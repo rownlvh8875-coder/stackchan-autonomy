@@ -44,7 +44,6 @@ static_assert(k151::kProbeAddresses[k151::index(k151::Device::mic_es7210)] ==
 #endif
 static_assert(k151::kProbeAddresses[k151::index(k151::Device::amp_aw88298)] ==
               (AW88298_CODEC_DEFAULT_ADDR >> 1));
-constexpr int kLowVolume = 10;
 constexpr int kInputGain = 30;
 constexpr int kI2cPort = 1;
 constexpr int kBoardReadTimeoutMs = 30;
@@ -721,7 +720,7 @@ bool K151CodecPort::playback_available() const {
   return playback_enabled_by_build() && !microphone_only() && tx_tail_registered_ && prepared();
 }
 
-bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
+bool K151CodecPort::speaker_on(const std::atomic_bool& consent) {
   using Stage = K151SpeakerStartupStage;
   speaker_startup_ = {Stage::admission};
   if (!playback_available() || input_open_ || output_open_) return false;
@@ -756,7 +755,7 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
     return consent.load() && prepared() && data_port_.ready(ESP_CODEC_DEV_TYPE_OUT);
   };
   speaker_startup_.stage = Stage::volume;
-  if (!allowed() || esp_codec_dev_set_out_vol(out_dev_, kLowVolume) != 0) return fail();
+  if (!allowed() || esp_codec_dev_set_out_vol(out_dev_, volume_) != 0) return fail();
 #ifdef STACKCHAN_K151_SPEAKER_PROBE
   const auto read_voltage = [&]() -> k151::VoltageReading {
     if (!amp_observer_) return {k151::PowerSample::not_seen};
@@ -768,7 +767,7 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
     if (!status) return std::nullopt;
     return (*status & aw88298_protection::undervoltage) != 0;
   };
-  speaker_startup_ = out_control_.start_aw88298_low_volume(
+  speaker_startup_ = out_control_.start_aw88298(
       allowed, esp_timer_get_time, [] { vTaskDelay(1); }, read_voltage, read_followup);
 #else
   // The robot reads low supply and boost over-current here with a full battery,
@@ -790,7 +789,7 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
   TurnTrace::set(TurnTrace::Part::amp_after_init, amp_after_init_);
   for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
     TurnTrace::set(TurnTrace::Part::amp_tries, static_cast<uint32_t>(attempt));
-    speaker_startup_ = out_control_.start_aw88298_low_volume(
+    speaker_startup_ = out_control_.start_aw88298(
         allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000, kSettling);
     if (speaker_startup_.stage == Stage::wait_clock) {
       // Still muted and powered down here. These registers can only be read.
@@ -832,7 +831,7 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
         out_control_.request_aw88298_standby()) {
       muted_probe_spent = 0;
       for (int rest = 0; rest < kSupplyRestMs && allowed(); ++rest) vTaskDelay(pdMS_TO_TICKS(1));
-      speaker_startup_ = out_control_.start_aw88298_low_volume(
+      speaker_startup_ = out_control_.start_aw88298(
           allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000, kSettling);
     }
   }

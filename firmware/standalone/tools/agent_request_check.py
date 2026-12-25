@@ -60,6 +60,8 @@ def check_reply(raw: bytes) -> dict:
         or turn["face"] not in FACES
         or timer["action"] not in TIMERS
         or not isinstance(timer["seconds"], int)
+        or type(turn["volume"]) is not int
+        or not 0 <= turn["volume"] <= 10
         or not isinstance(turn["end_conversation"], bool)
     ):
         raise ValueError("the structured answer does not match the robot's schema")
@@ -70,6 +72,7 @@ def check_reply(raw: bytes) -> dict:
         "memory_action": memory["action"],
         "face": turn["face"],
         "timer": [timer["action"], timer["seconds"]],
+        "volume": turn["volume"],
         "web_searches": searches,
         "reply_bytes": len(raw),
         "input_tokens": usage.get("input_tokens"),

@@ -14,12 +14,21 @@ struct Kv final : AtomicKv {
   std::vector<uint8_t> data;
   bool fail_commit = false, lose_write = false, fail_read = false;
   int commits = 0;
+  std::vector<uint8_t> volume;
   ReadValue read(std::string_view key, size_t max) override {
+    if (key == "agent_volume") {
+      assert(max == 2);
+      return volume.empty() ? ReadValue{ReadCode::missing, {}} : ReadValue{ReadCode::found, volume};
+    }
     assert(key == "agent_notes" && max == agent::kMaxNotesBytes);
     if (fail_read) return {ReadCode::failure, {}};
     return data.empty() ? ReadValue{ReadCode::missing, {}} : ReadValue{ReadCode::found, data};
   }
   bool commit(std::string_view key, std::span<const uint8_t> bytes) override {
+    if (key == "agent_volume") {
+      if (!fail_commit) volume.assign(bytes.begin(), bytes.end());
+      return !fail_commit;
+    }
     assert(key == "agent_notes" && bytes.size() <= agent::kMaxNotesBytes);
     ++commits;
     if (fail_commit) return false;
@@ -180,6 +189,41 @@ static void notes() {
   assert(!agent::decode_notes(wire));
 }
 
+static void loudness() {
+  Kv kv;
+  const auto level = [&kv] { GptAgent robot; robot.attach(kv); return robot.volume(); };
+  GptAgent a;
+  a.attach(kv);
+  assert(a.volume() == speaker::kDefaultLevel);
+  auto r = say("소리를 키웠어요.");
+  r.volume = 9;
+  assert(has(ask(a, "소리 좀 키워 줘"), "지금은 7단계다"));
+  assert(a.accept(r, 1000) == "소리를 키웠어요." && a.volume() == 9 && level() == 9);
+  assert(has(ask(a, "소리 줄여 줘"), "지금은 9단계다"));
+  // A timer and the loudness may come in one sentence.
+  r.volume = 4;
+  r.timer = AgentTimerAction::set;
+  r.timer_seconds = 60;
+  assert(a.accept(r, 1000) && a.volume() == 4 && level() == 4 && a.timer_due(61'000));
+  r.timer = AgentTimerAction::none;
+  // Only the owner's own words may change it, and only to a real step.
+  (void)ask(a, "오늘 날씨 어때");
+  r.volume = 10;
+  assert(has(*a.accept(r, 1000), "소리 키워 줘") && a.volume() == 4);
+  (void)ask(a, "소리 백으로 해 줘");
+  r.volume = 255;
+  assert(has(*a.accept(r, 1000), "10단계까지") && a.volume() == 4 && level() == 4);
+  // Used at once, but never reported as kept when the write failed.
+  kv.fail_commit = true;
+  (void)ask(a, "더 크게 말해 줘");
+  r.volume = 6;
+  assert(has(*a.accept(r, 1000), "저장하지 못해서") && a.volume() == 6 && level() == 4);
+  for (const std::vector<uint8_t>& broken : {std::vector<uint8_t>{7}, {0, 255}, {11, 244}, {5, 5}}) {
+    kv.volume = broken;
+    assert(level() == speaker::kDefaultLevel);
+  }
+}
+
 static void extras() {
   Kv kv;
   GptAgent a;
@@ -278,6 +322,7 @@ int main() {
   context();
   notes();
   extras();
+  loudness();
   recovery();
   std::cout << "GPT agent offline PASS\n";
 }

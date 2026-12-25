@@ -68,7 +68,7 @@ struct FakeCodec {
     microphone = false;
     return true;
   }
-  bool speaker_on_low_volume() {
+  bool speaker_on() {
     events.push_back("speaker_on");
     ++speaker_on_calls;
     if (!ready || microphone) return false;

@@ -348,10 +348,6 @@ bool K151LcdPanel::present_now() {
   return false;
 }
 
-bool K151LcdPanel::present_voice_status_rows() {
-  return stop_input_handed_off_ && present_center_status_rows();
-}
-
 bool K151LcdPanel::present_center_status_rows() {
   // Only refresh the centered status label during time-sensitive polling.
   return present_rows(kHeight / 2 - 30, kHeight / 2 + 30);

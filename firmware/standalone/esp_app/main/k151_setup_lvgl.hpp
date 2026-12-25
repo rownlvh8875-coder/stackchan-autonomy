@@ -3,6 +3,7 @@
 #pragma once
 
 #include "setup_screen_model.hpp"
+#include "k151_face_screen.hpp"
 #include "k151_voice_status.hpp"
 #include "owner_unlock.hpp"
 #include "robot_face.hpp"
@@ -20,7 +21,7 @@ enum class K151OwnerStorageStatus : uint8_t { verified, budget_unavailable, save
 class K151SetupLvgl final {
  public:
   static const char* compiled_link_marker();
-  K151SetupLvgl(const std::atomic_bool& physical_stop) : stop_(physical_stop) {}
+  K151SetupLvgl(const std::atomic_bool& physical_stop) : stop_(physical_stop), screen_(physical_stop) {}
   K151SetupLvgl(const K151SetupLvgl&) = delete;
   K151SetupLvgl& operator=(const K151SetupLvgl&) = delete;
 
@@ -53,8 +54,6 @@ class K151SetupLvgl final {
   bool present_head_setup_phase(TouchConsentPhase phase);
   bool present_saved_setup();
   bool present_installed_setup();
-  bool present_face(RobotFace face, const char* caption);
-  void hide_face();
   bool present_model_check();
   enum class UnlockScreen : uint8_t { enter, enroll, deriving, enroll_deriving };
   enum class UnlockFailure : uint8_t {
@@ -85,8 +84,7 @@ class K151SetupLvgl final {
   lv_obj_t* title_ = nullptr;
   lv_obj_t* first_ = nullptr;
   lv_obj_t* second_ = nullptr;
-  std::array<lv_obj_t*, 3> face_{}; // Left eye, right eye, mouth.
-  bool face_visible_ = false;
+  K151FaceScreen screen_; // Covers the setup labels during a conversation.
   uint64_t last_review_ms_ = 0;
   uint64_t hold_since_ms_ = 0;
   ReviewPhase review_ = ReviewPhase::idle;
@@ -97,7 +95,6 @@ class K151SetupLvgl final {
   bool voice_approved_ = false;
   std::optional<K151VoiceStatus> voice_status_;
   uint32_t displayed_wait_seconds_ = 0;
-  char countdown_[32]{}; // LVGL borrows this text until the next status.
   std::optional<UnlockScreen> unlock_screen_;
   OwnerCodeInput unlock_input_;
   std::array<lv_obj_t*, 37> unlock_labels_{};

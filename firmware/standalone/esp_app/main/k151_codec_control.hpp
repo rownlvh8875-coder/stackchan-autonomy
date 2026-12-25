@@ -195,7 +195,7 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
   // on failure, including revocation detected during the unmute transaction.
   template <typename Allowed, typename Clock, typename Pause, typename VoltageRead = std::nullptr_t,
             typename StatusRead = std::nullptr_t>
-  [[nodiscard]] K151SpeakerStartupDiagnostic start_aw88298_low_volume(Allowed allowed, Clock clock,
+  [[nodiscard]] K151SpeakerStartupDiagnostic start_aw88298(Allowed allowed, Clock clock,
       Pause pause, VoltageRead read_voltage = nullptr, StatusRead read_followup = nullptr,
       int64_t settle_limit_us = 2'000,
       uint16_t settling_flags = aw88298_protection::undervoltage) {
@@ -387,7 +387,8 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
   }
  private:
   static constexpr uint8_t kPowerVerified = 1, kMuteVerified = 2, kAttenuationVerified = 4;
-  static constexpr uint8_t kMinAttenuation = 0x60, kMaxAttenuation = 0xc0;
+  // 0.5 dB per count. The loudest owner step needs about 0x04; full output is never used.
+  static constexpr uint8_t kMinAttenuation = 0x04, kMaxAttenuation = 0xc0;
 
   bool force_standby_register(int reg) {
     std::array<uint8_t, 2> value{};

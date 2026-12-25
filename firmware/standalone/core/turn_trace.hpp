@@ -31,8 +31,9 @@ class TurnTrace final {
   // 0x90, 0x30, then 0x94, 0x95, 0x97, then expander 0x02 to 0x05, then 0x11 to 0x13.
   // The next four are the muted output test: result (1 cleared, 2 stayed, 3 other
   // fault, 4 failed), time on in us, and the status while on and after.
-  // The last four are the whole time of each cloud stage and, within them, the time
-  // spent opening connections.
+  // The next four are the whole time of each cloud stage and, within them, the time
+  // spent opening connections. The last three are the driver volume of the answer
+  // and, since the question ended, the pictures of the face drawn and the slowest one.
   enum class Part : uint8_t { stage, http, request, transport, bridge, audio_ms, tls, mbedtls,
     cert, sock, lookup_ms, connect_ms, connected, heap_free, heap_largest, signal, attempts, sent, turn, level,
     idle_sent, idle_got, idle_ms, busy_sent, busy_got, busy_ms,
@@ -42,8 +43,9 @@ class TurnTrace final {
     amp_after_reset, amp_after_init, amp_vdd, amp_temp, amp_pvdd,
     board_power, board_ldo, board_pins, board_modes,
     amp_probe, amp_probe_us, amp_probe_on, amp_probe_off,
-    stt_ms, gpt_ms, tts_ms, connecting_ms };
-  static constexpr std::size_t kParts = 56;
+    stt_ms, gpt_ms, tts_ms, connecting_ms,
+    volume, face_frames, face_slowest_ms };
+  static constexpr std::size_t kParts = 59;
 
   static void begin(uint32_t audio_ms, uint32_t level = 0) {
     const auto next = turn() + 1;

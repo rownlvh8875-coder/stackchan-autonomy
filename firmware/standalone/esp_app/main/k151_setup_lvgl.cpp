@@ -4,10 +4,8 @@
 #include "k151_lcd_panel.hpp"
 #include <algorithm>
 #include <array>
-#include <cstdio>
 
 namespace stackchan::standalone {
-extern const lv_font_t k151_model_check_font;
 namespace {
 constexpr uint64_t kReviewHoldMs = 1000;
 constexpr uint64_t kReviewMaxGapMs = HeadTouchConsent::kMaxSampleGapMs;
@@ -30,8 +28,14 @@ bool K151SetupLvgl::attach(K151LcdPanel& panel, bool exact_panel_verified,
   if (!screen) return false;
   root_ = lv_obj_create(screen);
   if (!root_) return false;
+  lv_obj_set_style_bg_color(screen, lv_color_hex(face::kBackground), LV_PART_MAIN);
   lv_obj_set_size(root_, 300, 180);
   lv_obj_center(root_);
+  lv_obj_set_style_bg_color(root_, lv_color_hex(face::kBackground), LV_PART_MAIN);
+  lv_obj_set_style_border_width(root_, 0, LV_PART_MAIN);
+  // The unlock labels are children of the screen and inherit this too.
+  lv_obj_set_style_text_color(screen, lv_color_hex(face::kEye), LV_PART_MAIN);
+  lv_obj_set_style_text_color(root_, lv_color_hex(face::kEye), LV_PART_MAIN);
   title_ = lv_label_create(root_);
   first_ = lv_label_create(root_);
   second_ = lv_label_create(root_);
@@ -42,8 +46,7 @@ bool K151SetupLvgl::attach(K151LcdPanel& panel, bool exact_panel_verified,
   lv_obj_align(title_, LV_ALIGN_TOP_MID, 0, 20);
   lv_obj_align(first_, LV_ALIGN_CENTER, 0, 0);
   lv_obj_align(second_, LV_ALIGN_BOTTOM_MID, 0, -24);
-  if (present(TouchConsentPhase::hold, OwnerSetupPhase::hold, false, false, true))
-    return true;
+  if (screen_.notice(panel, face::Mood::asleep, "깨어나는 중", "")) return true;
   (void)detach(true);
   return false;
 }
@@ -51,7 +54,7 @@ bool K151SetupLvgl::attach(K151LcdPanel& panel, bool exact_panel_verified,
 bool K151SetupLvgl::present(TouchConsentPhase touch, OwnerSetupPhase owner,
                             bool trusted_input_ready, bool sensor_read_failed,
                             bool lvgl_lock_held) {
-  if (!attached() || panel_->stop_input_handed_off_ || !lvgl_lock_held) return false;
+  if (!attached() || panel_->stop_input_handed_off_ || !lvgl_lock_held || !screen_.close()) return false;
   sas_visible_ = false;
   if (review_ != ReviewPhase::idle) review_ = ReviewPhase::closed;
   const SetupScreenFrame frame = setup_screen_frame(
@@ -84,6 +87,7 @@ bool K151SetupLvgl::present_pairing_sas(std::string_view code,
 bool K151SetupLvgl::begin_head_setup(bool save_after_pairing) {
   if (!attached() || panel_->stop_input_handed_off_ || review_ != ReviewPhase::idle ||
       sas_visible_ || stop_.load()) return false;
+  if (!screen_.close()) return false;
   lv_label_set_text_static(title_, "SETUP PRESENCE");
   lv_label_set_text_static(first_, head_setup_status(TouchConsentPhase::hold));
   lv_label_set_text_static(second_, "Follow PC and screen");
@@ -103,6 +107,7 @@ bool K151SetupLvgl::present_head_setup_phase(TouchConsentPhase phase) {
 bool K151SetupLvgl::present_saved_setup() {
   if (!attached() || panel_->stop_input_handed_off_ || review_ != ReviewPhase::idle ||
       sas_visible_ || stop_.load()) return false;
+  if (!screen_.close()) return false;
   lv_label_set_text_static(title_, "SAVED SETUP READY");
   lv_label_set_text_static(first_, "Cloud still OFF");
   lv_label_set_text_static(second_, "Review paid voice next");
@@ -112,13 +117,8 @@ bool K151SetupLvgl::present_saved_setup() {
 }
 
 bool K151SetupLvgl::present_model_check() {
-  if (!attached() || stop_.load()) return false;
-  hide_face();
-  lv_label_set_text(title_, "VOICE ON HOLD");
-  lv_obj_set_style_text_font(first_, &k151_model_check_font, LV_PART_MAIN);
-  lv_label_set_text_static(first_, "모델 확인 필요");
-  lv_label_set_text(second_, "Check model and access in setup");
-  return panel_->present_now() && !stop_.load();
+  return attached() && screen_.notice(*panel_, face::Mood::oops, "AI 모델 확인이 필요해요",
+                                      "PC에서 모델 이름과 사용 권한을 확인해 주세요");
 }
 
 bool K151SetupLvgl::add_unlock_label(lv_obj_t* screen, const char* label, int x, int y) {
@@ -135,7 +135,7 @@ bool K151SetupLvgl::present_unlock(UnlockScreen mode, const OwnerCode* generated
   if (!attached() || panel_->stop_input_handed_off_ || stop_.load() || sas_visible_ ||
       (mode == UnlockScreen::enroll) != (generated != nullptr)) return false;
   auto* screen = lv_display_get_screen_active(panel_->display());
-  if (!screen) return false;
+  if (!screen || !screen_.close()) return false;
   clear_unlock();
   unlock_screen_ = mode;
   lv_label_set_text_static(title_, "");
@@ -217,10 +217,7 @@ bool K151SetupLvgl::finish_unlock(bool restored) {
 bool K151SetupLvgl::present_installed_setup() {
   if (!attached() || panel_->stop_input_handed_off_ || review_ != ReviewPhase::idle ||
       sas_visible_ || stop_.load()) return false;
-  lv_label_set_text_static(title_, "STACKCHAN");
-  lv_label_set_text_static(first_, "Starting");
-  lv_label_set_text_static(second_, "Tap the screen to stop");
-  if (!panel_->present_now() || stop_.load()) return false;
+  if (!screen_.notice(*panel_, face::Mood::asleep, "깨어나는 중", "")) return false;
   review_ = ReviewPhase::closed;
   return true;
 }
@@ -228,6 +225,10 @@ bool K151SetupLvgl::present_installed_setup() {
 bool K151SetupLvgl::present_unlock_failure(UnlockFailure failure) {
   clear_unlock();
   if (!attached() || stop_.load()) return false;
+  if (failure == UnlockFailure::installed_settings)
+    return screen_.notice(*panel_, face::Mood::oops, "저장된 설정을 읽지 못했어요",
+                          "PC에서 설치 프로그램을 다시 실행해 주세요");
+  if (!screen_.close()) return false;
   const char* detail = nullptr;
   switch (failure) {
     case UnlockFailure::input_timeout: detail = "Saved tap timed out"; break;
@@ -235,12 +236,11 @@ bool K151SetupLvgl::present_unlock_failure(UnlockFailure failure) {
     case UnlockFailure::key_timeout: detail = "Lock key took too long"; break;
     case UnlockFailure::canceled: detail = "Setup canceled"; break;
     case UnlockFailure::voice_approval_timeout: detail = "Voice approval timed out"; break;
-    case UnlockFailure::installed_settings: detail = "Installed settings unreadable"; break;
+    case UnlockFailure::installed_settings: return false; // Shown above.
   }
   lv_label_set_text_static(title_, "SETUP NOT SAVED");
   lv_label_set_text_static(first_, detail);
-  lv_label_set_text_static(second_, failure == UnlockFailure::installed_settings
-      ? "Run the PC installer again" : "Restart for setup");
+  lv_label_set_text_static(second_, "Restart for setup");
   return panel_->present_now() && !stop_.load();
 }
 
@@ -281,7 +281,7 @@ bool K151SetupLvgl::begin_voice_review(uint64_t now, bool allow_first_budget, bo
   } else if (reboot_trial == RebootTrialBoot::after_reboot) {
     title = "TRIAL: TWO PAID TURNS";
     transmits = "Send question audio to OpenAI\nVerify and update NVS budget";
-    confirmation = "Saw Reboot ready?\nHold 1 sec and release";
+    confirmation = "Saw the restart request?\nHold 1 sec and release";
   }
   lv_label_set_text(title_, title);
   lv_label_set_text(first_, transmits);
@@ -309,111 +309,15 @@ bool K151SetupLvgl::approve_unlocked_voice() {
   return voice_approved_;
 }
 
-void K151SetupLvgl::hide_face() {
-  for (auto*& part : face_) {
-    if (part) lv_obj_delete(part);
-    part = nullptr;
-  }
-  face_visible_ = false;
-}
-
-bool K151SetupLvgl::present_face(RobotFace face, const char* caption) {
-  // Width, height, x and y of the left eye, then the mouth. The right eye
-  // mirrors the left one. All positions are relative to the root's center.
-  struct Shape { int16_t eye_w, eye_h, eye_y, mouth_w, mouth_h, mouth_y, shift; };
-  constexpr std::array<Shape, kRobotFaceNames.size()> shapes{{
-      {30, 30, -42, 70, 8, 14, 0},    // neutral
-      {42, 12, -42, 84, 30, 14, 0},   // happy
-      {24, 24, -30, 44, 6, 26, 0},    // sad
-      {42, 42, -42, 32, 32, 20, 0},   // surprised
-      {30, 12, -50, 30, 6, 14, 18},   // thinking
-  }};
-  const auto index = static_cast<size_t>(face);
-  if (index >= shapes.size() || !root_) return false;
-  hide_face();
-  const auto& shape = shapes[index];
-  for (auto*& part : face_) {
-    part = lv_obj_create(root_);
-    if (!part) {
-      hide_face();
-      return false;
-    }
-    lv_obj_set_style_bg_color(part, lv_color_hex(0x202020), LV_PART_MAIN);
-    lv_obj_set_style_border_width(part, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(part, 21, LV_PART_MAIN);
-  }
-  lv_obj_set_size(face_[0], shape.eye_w, shape.eye_h);
-  lv_obj_set_size(face_[1], shape.eye_w, shape.eye_h);
-  lv_obj_set_size(face_[2], shape.mouth_w, shape.mouth_h);
-  lv_obj_align(face_[0], LV_ALIGN_CENTER, -62 + shape.shift, shape.eye_y);
-  lv_obj_align(face_[1], LV_ALIGN_CENTER, 62 + shape.shift, shape.eye_y);
-  lv_obj_align(face_[2], LV_ALIGN_CENTER, shape.shift, shape.mouth_y);
-  lv_label_set_text_static(title_, "");
-  lv_label_set_text_static(first_, "");
-  lv_label_set_text_static(second_, caption);
-  face_visible_ = true;
-  return true;
-}
-
 bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_seconds,
                                          RobotFace face) {
   if (!voice_approved_ || !attached() || !panel_->stop_input_handed_off_) return false;
   if ((status == K151VoiceStatus::budget_wait) != (wait_seconds != 0) || wait_seconds > 86400)
     return false;
   if (voice_status_ == status && displayed_wait_seconds_ == wait_seconds) return !stop_.load();
-  const char* text = nullptr;
-  switch (status) {
-    case K151VoiceStatus::awaiting_quiet: text = "Wait for quiet"; break;
-    case K151VoiceStatus::budget_wait:
-      std::snprintf(countdown_, sizeof(countdown_), "Turn limit. Wait %lus",
-                    static_cast<unsigned long>(wait_seconds));
-      text = countdown_;
-      break;
-    case K151VoiceStatus::connecting: text = "Connecting to Wi-Fi"; break;
-    case K151VoiceStatus::listening: text = "Say Hi StackChan"; break;
-    case K151VoiceStatus::question: text = "Say your question"; break;
-    case K151VoiceStatus::transcribing: text = "Transcribing question"; break;
-    case K151VoiceStatus::generating: text = "Generating answer"; break;
-    case K151VoiceStatus::synthesizing: text = "Synthesizing speech"; break;
-    case K151VoiceStatus::playing: text = "Playing AI voice"; break;
-    case K151VoiceStatus::returning: text = "Returning to standby"; break;
-    case K151VoiceStatus::trial_finished: text = "Standby verified. Trial ended."; break;
-    case K151VoiceStatus::reboot_ready: text = "Reboot ready. Power off and on."; break;
-    case K151VoiceStatus::checking_budget: text = "Checking saved budget"; break;
-    case K151VoiceStatus::budget_verified: text = "Previous budget verified"; break;
-    case K151VoiceStatus::synchronizing_time: text = "Wi-Fi ready. Syncing clock"; break;
-    case K151VoiceStatus::starting_audio: text = "Starting mic and wake model"; break;
-    case K151VoiceStatus::recording: text = "Recording question"; break;
-    case K151VoiceStatus::no_question: text = "No question captured"; break;
-    case K151VoiceStatus::turn_failed: text = "No answer. Call me again"; break;
-    case K151VoiceStatus::follow_up: text = "Listening. Go on"; break;
-    case K151VoiceStatus::alarm: text = "Timer done"; break;
-  }
-  if (!text) return false;
-  const bool first = !voice_status_;
-  if (first) {
-    if (status != K151VoiceStatus::connecting &&
-        status != K151VoiceStatus::checking_budget) return false;
-    lv_label_set_text(title_, "STACKCHAN VOICE");
-    lv_label_set_text(second_, "Tap the screen to stop");
-  }
-  // Draw a face only while no microphone deadline is running: a full frame
-  // takes longer than the centered status band.
-  const bool speaking = status == K151VoiceStatus::playing;
-  const bool leaving_face = face_visible_ && !speaking;
-  if (leaving_face) {
-    hide_face();
-    lv_label_set_text_static(title_, "STACKCHAN VOICE");
-    lv_label_set_text_static(second_, "Tap the screen to stop");
-  }
-  if (speaking) {
-    if (!present_face(face, "Tap the screen to stop")) return false;
-  } else {
-    lv_label_set_text_static(first_, text);
-  }
-  if (!(first || speaking || leaving_face ? panel_->present_now()
-                                          : panel_->present_voice_status_rows()) || stop_.load())
-    return false;
+  if (!voice_status_ && status != K151VoiceStatus::connecting &&
+      status != K151VoiceStatus::checking_budget) return false;
+  if (!screen_.show(*panel_, status, wait_seconds, face) || stop_.load()) return false;
   voice_status_ = status;
   displayed_wait_seconds_ = wait_seconds;
   return true;
@@ -423,27 +327,22 @@ bool K151SetupLvgl::present_owner_storage_status(K151OwnerStorageStatus status) 
   if (!voice_status_ || !voice_approved_ || !attached() ||
       !panel_->stop_input_handed_off_ || stop_.load()) return false;
   if (status == K151OwnerStorageStatus::verified) {
-    // The runtime updates only the centered status rows after the first frame.
-    lv_label_set_text_static(second_, "Setup saved on robot\nTap the screen to stop");
-  } else {
-    lv_label_set_text_static(title_, "SETUP SAVE UNVERIFIED");
-    lv_label_set_text_static(first_, status == K151OwnerStorageStatus::budget_unavailable
-        ? "Budget storage unavailable" : "Secure record not verified");
-    lv_label_set_text_static(second_, "Voice did not start");
+    screen_.setup_saved();
+    return screen_.show(*panel_, *voice_status_, displayed_wait_seconds_, RobotFace::neutral);
   }
-  return panel_->present_now() && !stop_.load();
+  return screen_.notice(*panel_, face::Mood::oops,
+                        status == K151OwnerStorageStatus::budget_unavailable
+                            ? "사용 기록을 읽지 못했어요" : "설정 저장을 확인하지 못했어요",
+                        "음성을 시작하지 않았어요");
 }
 
 bool K151SetupLvgl::present_voice_failure(const char* restart_code) {
   if (!voice_status_ || !voice_approved_ || !attached() || !panel_->stop_input_handed_off_)
     return false;
-  // The audio/network owners are closed. Keep the last acknowledged status line.
-  if (face_visible_) lv_label_set_text_static(first_, "Playing AI voice");
-  hide_face();
-  lv_label_set_text_static(title_, restart_code ? "RESTARTING SOON" : "VOICE TRIAL STOPPED");
-  if (restart_code) lv_label_set_text(second_, restart_code);
-  else lv_label_set_text_static(second_, "Note the last stage");
-  return panel_->present_now() && !stop_.load();
+  // The audio and network owners are closed. A trial names the last stage.
+  return screen_.notice(*panel_, face::Mood::oops,
+                        restart_code ? "문제가 생겨 곧 다시 시작해요" : "음성 시험이 멈췄어요",
+                        restart_code ? restart_code : K151FaceScreen::caption(*voice_status_));
 }
 
 void K151SetupLvgl::wait_for_fresh_contact(uint64_t now) {
@@ -502,15 +401,14 @@ bool K151SetupLvgl::show_final_touch_prompt() {
 }
 
 bool K151SetupLvgl::detach(bool lvgl_lock_held) {
-  if (!lvgl_lock_held) return false;
+  // Nobody else may draw or use the display's bus after this point.
+  if (!lvgl_lock_held || !screen_.close()) return false;
   if (unlock_screen_) {
     clear_unlock();
     if (panel_ && panel_->ready()) (void)panel_->present_now();
   }
   if (root_ && panel_ && panel_->display()) lv_obj_delete(root_);
   root_ = title_ = first_ = second_ = nullptr;
-  face_.fill(nullptr); // Deleted with their parent.
-  face_visible_ = false;
   panel_ = nullptr;
   sas_visible_ = false;
   review_ = ReviewPhase::closed;

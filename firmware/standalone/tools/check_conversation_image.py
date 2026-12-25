@@ -31,6 +31,10 @@ POLICY_B_BASIS = "functional_evidence_accepted_by_owner"
 POLICY_B_MARKER = POLICY_B_BASIS.encode("ascii") + b"\0"
 
 
+def _screen_text(text: str) -> bytes:
+    return text.encode() + b"\0"
+
+
 def verify_reboot_trial_marker(app: bytes) -> None:
     if REBOOT_TRIAL_MARKER not in app or any(
         marker in app
@@ -120,14 +124,17 @@ def inspect_image(
     elif PUBLIC_MARKER not in app:
         # ESP_LOGW wraps this marker in its format string, including a newline.
         raise ValueError("missing public conversation marker")
-    markers = (b"Say Hi StackChan\0",)
+    markers = (_screen_text("“하이 스택챈” 하고 불러 주세요"),)
     if local_reboot_trial:
-        markers += (b"Reboot ready. Power off and on.\0", b"Previous budget verified\0")
+        markers += (
+            _screen_text("전원을 껐다가 다시 켜 주세요"),
+            _screen_text("이전 기록을 확인했어요"),
+        )
     if not local_continuous and (not local_reboot_trial or policy_b):
-        markers += (b"Standby verified. Trial ended.\0",)
+        markers += (_screen_text("시험이 끝났어요"),)
     for marker in markers:
         if marker not in app:
-            raise ValueError(f"missing expected conversation marker {marker!r}")
+            raise ValueError(f"missing expected conversation marker {marker.decode()!r}")
     verify_realtime_transport(app, require_owner_model=policy_b)
     kind = "CONVERSATION_REVIEW_NO_RELEASE"
     if local_reboot_trial:
@@ -159,6 +166,7 @@ def inspect_image(
         result.update(
             runtime_budget_write_scope="sc_gpt/budget",
             runtime_agent_notes_write_scope="sc_gpt/agent_notes",
+            runtime_agent_volume_write_scope="sc_gpt/agent_volume",
             runtime_owner_setup_write_scope="sc_owner/owner_cfg_v2",
             setup_first_frame_wait_seconds=60,
             automatic_factory_restore=False,

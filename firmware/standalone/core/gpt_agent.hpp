@@ -7,6 +7,7 @@
 #include "openai_http_wire.hpp"
 #include "persistent_store.hpp"
 #include "robot_face.hpp"
+#include "speaker_level.hpp"
 
 #include <array>
 #include <cstdint>
@@ -32,6 +33,7 @@ struct AgentReply {
   RobotFace face = RobotFace::neutral;
   AgentTimerAction timer = AgentTimerAction::none;
   uint32_t timer_seconds = 0;
+  uint8_t volume = 0; // New loudness step, or 0 to keep it.
   bool end_conversation = false;
 };
 
@@ -50,6 +52,7 @@ inline constexpr unsigned kMaxOutputTokens = 1200;
 inline constexpr unsigned kMaxToolCalls = 2;
 inline constexpr uint32_t kMinTimerSeconds = 5, kMaxTimerSeconds = 12U * 3600U;
 inline constexpr std::string_view kNotesKey = "agent_notes";
+inline constexpr std::string_view kVolumeKey = "agent_volume";
 
 struct Point { uint32_t value = 0; size_t length = 0; };
 
@@ -195,6 +198,22 @@ inline bool asks_about_memory(std::string_view question) {
     if (question.find(word) != std::string_view::npos) return true;
   return false;
 }
+// The same rule for the loudness, which stays after a restart.
+inline bool asks_about_volume(std::string_view question) {
+  for (const std::string_view word : {"소리", "볼륨", "음량", "크게", "작게", "키워", "키우", "줄여", "줄이",
+                                      "올려", "내려", "낮춰", "높여", "시끄", "조용", "안 들", "안들", "잘 들"})
+    if (question.find(word) != std::string_view::npos) return true;
+  return false;
+}
+
+inline std::array<uint8_t, 2> encode_volume(uint8_t level) {
+  return {level, static_cast<uint8_t>(~level)};
+}
+inline std::optional<uint8_t> decode_volume(std::span<const uint8_t> wire) {
+  if (wire.size() != 2 || !speaker::valid(wire[0]) || wire[1] != static_cast<uint8_t>(~wire[0]))
+    return std::nullopt;
+  return wire[0];
+}
 } // namespace agent
 
 class GptAgent final {
@@ -210,10 +229,14 @@ class GptAgent final {
   void attach(AtomicKv& store) {
     store_ = &store;
     reload();
+    const auto saved = store.read(agent::kVolumeKey, agent::encode_volume(1).size());
+    const auto level = saved.code == ReadCode::found ? agent::decode_volume(saved.bytes) : std::nullopt;
+    volume_ = level.value_or(speaker::kDefaultLevel);
   }
   bool attached() const { return store_ != nullptr; }
   bool notes_available() const { return notes_ok_; }
   const std::vector<std::string>& notes() const { return notes_; }
+  uint8_t volume() const { return volume_; }
   size_t turns() const { return history_.size(); }
 
   std::optional<std::string> request_body(std::string_view model, std::string_view question,
@@ -231,7 +254,8 @@ class GptAgent final {
         R"("search_context_size":"low","user_location":{"type":"approximate","country":"KR",)"
         R"("timezone":"Asia/Seoul"}}],"text":{"format":{"type":"json_schema",)"
         R"("name":"stackchan_turn","strict":true,"schema":{"type":"object",)"
-        R"("additionalProperties":false,"required":["speech","face","memory","timer","end_conversation"],)"
+        R"("additionalProperties":false,"required":["speech","face","memory","timer","volume",)"
+        R"("end_conversation"],)"
         R"("properties":{"speech":{"type":"string"},"face":{"type":"string",)"
         R"("enum":["neutral","happy","sad","surprised","thinking"]},"memory":{"type":"object",)"
         R"("additionalProperties":false,"required":["action","text","number"],"properties":{)"
@@ -239,7 +263,7 @@ class GptAgent final {
         R"("text":{"type":"string"},"number":{"type":"integer"}}},)"
         R"("timer":{"type":"object","additionalProperties":false,"required":["action","seconds"],)"
         R"("properties":{"action":{"type":"string","enum":["none","set","cancel"]},)"
-        R"("seconds":{"type":"integer"}}},)"
+        R"("seconds":{"type":"integer"}}},"volume":{"type":"integer"},)"
         R"("end_conversation":{"type":"boolean"}}}}},"instructions":)" +
         json_quote(instructions(now_ms, unix_seconds)) + ",\"input\":[";
     for (const auto& turn : history_) {
@@ -259,13 +283,12 @@ class GptAgent final {
     face_ = reply.face;
     if (question_.empty()) return std::nullopt;
     std::string speech = agent::speakable(reply.speech, agent::kMaxSpokenChars);
-    if (reply.action != AgentMemoryAction::none) {
-      const auto refused = apply(reply);
-      if (!refused.empty()) speech = std::string(refused);
-    } else if (!speech.empty() && reply.timer != AgentTimerAction::none) {
-      const auto refused = apply_timer(reply, now_ms);
-      if (!refused.empty()) speech = std::string(refused);
-    }
+    std::string_view refused;
+    if (reply.action != AgentMemoryAction::none) refused = apply(reply);
+    if (refused.empty() && !speech.empty() && reply.timer != AgentTimerAction::none)
+      refused = apply_timer(reply, now_ms);
+    if (refused.empty() && !speech.empty() && reply.volume) refused = apply_volume(reply.volume);
+    if (!refused.empty()) speech = std::string(refused);
     if (speech.empty()) {
       agent::wipe(question_);
       return std::nullopt;
@@ -336,6 +359,8 @@ class GptAgent final {
         "그 밖에는 none, 빈 text, number 0이다. 비밀번호, 카드번호, 주민등록번호는 저장하지 않는다.\n"
         "타이머를 부탁받으면 timer.action을 set, seconds를 5에서 43200 사이 초로 하고, 취소는 cancel로 한다. "
         "그 밖에는 none, 0이다. 타이머는 하나뿐이고 새로 맞추면 바뀐다.\n"
+        "사용자가 말소리를 키우거나 줄여 달라고 할 때만 volume에 새 단계를 1에서 10 사이로 넣고, 그 밖에는 0이다. "
+        "정도를 말하지 않으면 2단계 바꾼다. 지금은 " + std::to_string(volume_) + "단계다.\n"
         "face는 답의 분위기에 맞는 표정이다.\n"
         "사용자가 대화를 끝내거나 새로 시작하자고 하면 end_conversation을 true로 한다.\n"
         "움직이기, 사진, 전화, 기기 제어는 아직 할 수 없다. 했다고 말하지 않는다.\n"
@@ -390,6 +415,18 @@ class GptAgent final {
     return "";
   }
 
+  std::string_view apply_volume(uint8_t level) {
+    if (!agent::asks_about_volume(question_))
+      return "소리를 바꾸려면 소리 키워 줘, 또는 소리 줄여 줘라고 말씀해 주세요.";
+    if (!speaker::valid(level)) return "소리는 1단계에서 10단계까지 바꿀 수 있어요.";
+    if (level == volume_) return "";
+    volume_ = level; // Heard in this answer, even if it cannot be kept.
+    const auto wire = agent::encode_volume(level);
+    if (!store_ || !store_->commit(agent::kVolumeKey, wire))
+      return "소리는 바꿨지만 저장하지 못해서, 다시 켜면 돌아가요.";
+    return "";
+  }
+
   bool save(const std::vector<std::string>& next) {
     const auto wire = agent::encode_notes(next);
     const bool committed = store_->commit(agent::kNotesKey, wire);
@@ -423,6 +460,7 @@ class GptAgent final {
   uint64_t last_ms_ = 0;
   std::optional<uint64_t> timer_at_ms_;
   RobotFace face_ = RobotFace::neutral;
+  uint8_t volume_ = speaker::kDefaultLevel;
   bool open_ = false;
   bool follow_up_ = false;
 };

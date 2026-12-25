@@ -19,7 +19,7 @@ inline AudioHooks k151_audio_hooks(K151CodecPort& codec, const std::atomic_bool&
       },
       [&codec]() { return codec.start_fresh_capture(); },
       [&codec]() { return codec.capture_idle(); },
-      [&codec, &consent]() { return codec.speaker_on_low_volume(consent); },
+      [&codec, &consent]() { return codec.speaker_on(consent); },
       [&codec]() { return codec.drain_output_before_mute(); },
   };
 }

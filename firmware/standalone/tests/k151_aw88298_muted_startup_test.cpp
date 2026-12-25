@@ -92,14 +92,14 @@ int write(const audio_codec_ctrl_if_t* h, int reg, int address_bytes, void* inpu
   } else if (activating && reg == 0x05 && (word & 0x10) == 0) {
     assert(word == (registers[0x05] & ~0x10));
     assert((registers[0x01] & 0x0131) == 0x0111 && allowed && now_us >= 4000);
-    assert((registers[0x0c] >> 8) >= 0x60 && (registers[0x0c] >> 8) <= 0xc0);
+    assert((registers[0x0c] >> 8) >= 0x04 && (registers[0x0c] >> 8) <= 0xc0);
     unmuted = true;
     if (scenario == "start_revoked_at_unmute") allowed = false;
     if (scenario == "start_clock_lost_at_unmute") registers[0x01] = 0x0120;
   } else if (scenario != "raw") {
     if (reg == 0x04) assert((word & 0x43) == 0x03);
     if (reg == 0x05) assert((word & 0x10) != 0);
-    if (reg == 0x0c) assert((word >> 8) >= 0x60 && (word >> 8) <= 0xc0);
+    if (reg == 0x0c) assert((word >> 8) >= 0x04 && (word >> 8) <= 0xc0);
   }
   if (scenario == "write_failure" && reg == 0x05) return ESP_CODEC_DEV_WRITE_FAIL;
   if (standby_request && reg == 0x05) {
@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
     assert(amp->set_vol(amp, 0.0f) == ESP_CODEC_DEV_OK);
     assert(guarded.muted_startup_verified());
     assert((registers[0x04] & 0x43) == 0x03 && (registers[0x05] & 0x10) != 0);
-    assert((registers[0x0c] >> 8) >= 0x60);
+    assert((registers[0x0c] >> 8) >= 0x04);
     if (scenario.starts_with("uvls_")) {
       using Stage = K151SpeakerStartupStage;
       using Power = k151::PowerSample;
@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
                                 scenario.starts_with("uvls_followup_");
       registers[0x01] = standby_uvls ? 0x4000 : 0;
       activating = true;
-      const auto result = guarded.start_aw88298_low_volume(
+      const auto result = guarded.start_aw88298(
           [] { return allowed; }, [] { return now_us; }, [] { assert(false); }, [&] {
             ++reads;
             assert((registers[0x04] & 0x43) == 0x42 && (registers[0x05] & 0x10));
@@ -239,14 +239,14 @@ int main(int argc, char** argv) {
       registers[0x00] = 0x1852;
       registers[0x01] = 0;
       registers[0x05] |= 0x2000; // Unrelated bits must survive the masked writes.
-      if (scenario == "start_excess_gain") registers[0x0c] = 0x5f64;
+      if (scenario == "start_excess_gain") registers[0x0c] = 0x0364;
       if (scenario == "start_revoked_initially") allowed = false;
       const int before = writes;
       activating = true;
       using Stage = K151SpeakerStartupStage;
       using Exit = K151ClockWaitExit;
       using Sample = K151ClockWaitSample;
-      const auto startup = guarded.start_aw88298_low_volume(
+      const auto startup = guarded.start_aw88298(
           [] { return allowed; }, [] { return now_us; }, [] {
             if (scenario == "start_clock_reversed") --now_us;
             else if (scenario != "start_frozen_clock")

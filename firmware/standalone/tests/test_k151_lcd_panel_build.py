@@ -31,6 +31,7 @@ def lcd_binary(tmp_path_factory):
             str(BASE / "tests/k151_lcd_panel_test.cpp"),
             str(APP / "k151_lcd_panel.cpp"),
             str(APP / "k151_setup_lvgl.cpp"),
+            str(APP / "k151_face_screen.cpp"),
             "-o",
             str(binary),
         ],

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "k151_codec_port.hpp"
+#include "mouth_level.hpp"
 #include "offline_voice_cycle.hpp"
 #include "pcm_chunk_guard.hpp"
 
@@ -34,6 +35,7 @@ class K151PcmSpeakerSink final : public VoiceSpeakerPort {
     const auto finished = stream_pcm_chunks_guarded(
         pcm, started_ms, stop_, consent_,
         [this](std::span<const int16_t> chunk) {
+          MouthLevel::hear(chunk);
           return owner_.load() && codec_.prepared() && codec_.play_mono_24k(chunk);
         },
         []() -> std::optional<uint64_t> {
@@ -41,6 +43,7 @@ class K151PcmSpeakerSink final : public VoiceSpeakerPort {
           if (now_us < 0) return std::nullopt;
           return static_cast<uint64_t>(now_us / 1000);
         });
+    MouthLevel::rest();
     if (!finished || !codec_.wait_for_tx_tail(owner_, consent_, stop_)) return {};
     const int64_t now_us = esp_timer_get_time();
     if (now_us < 0 || !owner_.load() || !consent_.load() || stop_.load()) return {};

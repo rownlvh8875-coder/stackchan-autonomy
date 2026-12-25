@@ -156,6 +156,7 @@ std::vector<uint8_t> durable_budget, durable_profile{0x7b}, staged;
 std::vector<uint8_t> durable_startup;
 std::vector<uint8_t> durable_checkpoint;
 std::vector<uint8_t> durable_notes;
+std::vector<uint8_t> durable_volume;
 size_t nvs_free_entries = 300;
 bool staged_notes = false;
 constexpr std::array<uint8_t, 32> kCombinedId{0x37};
@@ -437,6 +438,13 @@ extern "C" esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* ou
     *len = durable_notes.size();
     return ESP_OK;
   }
+  if (std::string_view{key} == IsolatedNvs::kAgentVolumeKey) {
+    assert(handle == 1 && (conversation_case() ? agent_conversation() : scenario.starts_with("bootstrap_")));
+    if (durable_volume.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    if (out) std::memcpy(out, durable_volume.data(), durable_volume.size());
+    *len = durable_volume.size();
+    return ESP_OK;
+  }
   const bool checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
   const auto plain_key = startup_nvs_case() ? "setup_startup" : "budget";
   assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == plain_key));
@@ -556,6 +564,7 @@ TouchConsentEvent K151HeadTouchOwner::poll_once(uint64_t) {
   return TouchConsentEvent::owner_window_open;
 }
 bool K151HeadTouchOwner::detach() { owner_mode_ = false; return !setup_usb; }
+bool K151FaceTask::stop() { return true; } // Drawing has its own harness.
 bool K151SetupLvgl::attach(K151LcdPanel&, bool exact, bool lock, bool local) {
   return exact && lock && local && lvgl_on;
 }
@@ -730,10 +739,14 @@ bool K151CodecPort::capture_mono_24k(std::span<int16_t> pcm) {
   std::fill(pcm.begin(), pcm.end(), question_frame ? level : 0);
   return true;
 }
-bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& given_consent) {
+bool K151CodecPort::speaker_on(const std::atomic_bool& given_consent) {
   assert((conversation_case() || &given_consent == &consent) &&
          given_consent && !stop_source() && capture_idle() &&
          (calls == 3 * (plays + 1) + failed_calls || (installed_conversation() && plays == 2)));
+  // The owner's saved loudness, or the quiet setting of the hardware trials.
+  const auto level = durable_volume.empty() ? speaker::kDefaultLevel : durable_volume[0];
+  if (agent_conversation()) assert(volume() == speaker::driver_volume(level));
+  else if (conversation_case()) assert(volume() == speaker::kBenchVolume);
 #ifdef STACKCHAN_TEST_REALTIME_WIRE
   assert(!speech_connected && speech_requested);
 #endif
@@ -875,8 +888,8 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
   const std::string_view transcript = agent_memory() ? R"({"text":"내 자리를 기억해 줘"})"
                                                      : R"({"text":"test question"})";
   const std::string_view answer =
-      agent_memory() ? R"({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"speech\":\"test reply\",\"face\":\"happy\",\"memory\":{\"action\":\"remember\",\"text\":\"자리는 창가\",\"number\":0},\"timer\":{\"action\":\"none\",\"seconds\":0},\"end_conversation\":false}"}]}]})" :
-      agent_conversation() ? R"({"status":"completed","error":null,"output":[{"type":"reasoning","summary":[]},{"type":"web_search_call","status":"completed","action":{"type":"search"}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"speech\":\"test reply\",\"face\":\"happy\",\"memory\":{\"action\":\"none\",\"text\":\"\",\"number\":0},\"timer\":{\"action\":\"set\",\"seconds\":30},\"end_conversation\":false}","annotations":[]}]}]})" :
+      agent_memory() ? R"({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"speech\":\"test reply\",\"face\":\"happy\",\"memory\":{\"action\":\"remember\",\"text\":\"자리는 창가\",\"number\":0},\"timer\":{\"action\":\"none\",\"seconds\":0},\"volume\":0,\"end_conversation\":false}"}]}]})" :
+      agent_conversation() ? R"({"status":"completed","error":null,"output":[{"type":"reasoning","summary":[]},{"type":"web_search_call","status":"completed","action":{"type":"search"}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"speech\":\"test reply\",\"face\":\"happy\",\"memory\":{\"action\":\"none\",\"text\":\"\",\"number\":0},\"timer\":{\"action\":\"set\",\"seconds\":30},\"volume\":0,\"end_conversation\":false}","annotations":[]}]}]})" :
       R"({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"test reply"}]}]})";
   assert(call_in_turn == 0 || agent_memory() || req.text == "test question");
   assert(req.model == (call_in_turn == 0 ? "gpt-transcribe" : "gpt-6-luna"));
@@ -1384,8 +1397,10 @@ void exercise_conversation() {
     assert(port.init_without_erase());
     nvs_free_entries = 40;
     assert(!port.commit(IsolatedNvs::kAgentNotesKey, next) && durable_notes == before);
+    assert(!port.commit(IsolatedNvs::kAgentVolumeKey, agent::encode_volume(2)) && durable_volume[0] == 3);
     nvs_free_entries = 300;
     display_press();
+    assert(!port.commit(IsolatedNvs::kAgentVolumeKey, agent::encode_volume(2)) && durable_volume[0] == 3);
     assert(!port.commit(IsolatedNvs::kAgentNotesKey, next) && durable_notes == before);
     assert(conversation.poll().phase == Phase::stopped && !board_bus_registered);
     return;
@@ -1649,6 +1664,7 @@ void exercise_bootstrap() {
 int main(int argc, char** argv) {
   assert(argc == 2);
   scenario = argv[1];
+  if (agent_memory()) durable_volume = {3, 252};
   if (head_nvs_case()) {
     constexpr K151HeadInitNvs::ImageIdentity image{7};
     constexpr HeadInitEvidence failure{8, HeadInitOutcome::config_failed,

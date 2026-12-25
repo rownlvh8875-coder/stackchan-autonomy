@@ -172,12 +172,12 @@ static void agent_replies() {
  };
  const std::string search = R"({"type":"web_search_call","status":"completed","action":{"type":"search"}},)";
  const std::string plan = R"({"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"찾는 중"}]},)";
- const std::string turn = R"({"speech":"맑아요.","face":"sad","memory":{"action":"forget","text":"","number":3},"timer":{"action":"set","seconds":180},"end_conversation":true})";
+ const std::string turn = R"({"speech":"맑아요.","face":"sad","memory":{"action":"forget","text":"","number":3},"timer":{"action":"set","seconds":180},"volume":8,"end_conversation":true})";
  AgentReply reply;
  assert(K151VoiceDecoder::agent_reply(bytes(wrap(plan + search + search + message(turn))), reply));
  assert(reply.speech == "맑아요." && reply.action == AgentMemoryAction::forget &&
         reply.note_number == 3 && reply.end_conversation && reply.face == stackchan::standalone::RobotFace::sad &&
-        reply.timer == stackchan::standalone::AgentTimerAction::set && reply.timer_seconds == 180);
+        reply.timer == stackchan::standalone::AgentTimerAction::set && reply.timer_seconds == 180 && reply.volume == 8);
  assert(K151VoiceDecoder::agent_reply(bytes(wrap(message("그냥 문장입니다."))), reply));
  assert(reply.speech == "그냥 문장입니다." && reply.action == AgentMemoryAction::none);
  assert(K151VoiceDecoder::agent_reply(bytes(wrap(R"({"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"no"}]})")), reply) && !reply.speech.empty());
@@ -185,16 +185,17 @@ static void agent_replies() {
       wrap(""), wrap(search.substr(0, search.size() - 1)), wrap(message(turn) + "," + message(turn)),
       wrap(R"({"type":"function_call","name":"danger"},)" + message(turn)),
       wrap(message(R"({"speech":"a"})")), wrap(message(R"({"speech":"a","memory":{)")),
-      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"format","text":"","number":0},"timer":{"action":"none","seconds":0},"end_conversation":false})")),
-      wrap(message(R"({"speech":"a","face":"angry","memory":{"action":"none","text":"","number":0},"timer":{"action":"none","seconds":0},"end_conversation":false})")),
-      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"none","text":"","number":0},"timer":{"action":"start","seconds":9},"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"format","text":"","number":0},"timer":{"action":"none","seconds":0},"volume":0,"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","face":"angry","memory":{"action":"none","text":"","number":0},"timer":{"action":"none","seconds":0},"volume":0,"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"none","text":"","number":0},"timer":{"action":"start","seconds":9},"volume":0,"end_conversation":false})")),
       wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"none","text":"","number":0},"end_conversation":false})")),
-      wrap(message(R"({"speech":"a","speech":"b","face":"happy","memory":{"action":"none","text":"","number":0},"timer":{"action":"none","seconds":0},"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"none","text":"","number":0},"timer":{"action":"none","seconds":0},"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","speech":"b","face":"happy","memory":{"action":"none","text":"","number":0},"timer":{"action":"none","seconds":0},"volume":0,"end_conversation":false})")),
       std::string(R"({"status":"incomplete","output":[]})"), std::string(40, '[')}) {
   assert(!K151VoiceDecoder::agent_reply(bytes(bad), reply));
  }
  // An out-of-range number never selects a note.
- assert(K151VoiceDecoder::agent_reply(bytes(wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"forget","text":"","number":-1e9},"timer":{"action":"set","seconds":1e12},"end_conversation":false})"))), reply) && reply.note_number == 0 && reply.timer == stackchan::standalone::AgentTimerAction::set && reply.timer_seconds == 0);
+ assert(K151VoiceDecoder::agent_reply(bytes(wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"forget","text":"","number":-1e9},"timer":{"action":"set","seconds":1e12},"volume":1e9,"end_conversation":false})"))), reply) && reply.note_number == 0 && reply.timer == stackchan::standalone::AgentTimerAction::set && reply.timer_seconds == 0 && reply.volume == 255);
 }
 
 int main(){

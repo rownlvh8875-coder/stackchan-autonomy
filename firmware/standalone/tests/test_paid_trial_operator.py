@@ -586,8 +586,8 @@ def test_combined_exercise_requires_each_observation_and_returns_to_usb(failed_s
             event[0] == "prompt" and "재부팅 뒤 첫" in event[1] for event in operator.events
         )
     if failed_stage is None:
-        assert operator.prompt("Previous budget verified")[2] >= 62
-        final_prompt = operator.prompt("Standby verified. Trial ended.")[1]
+        assert operator.prompt("이전 기록을 확인했어요")[2] >= 62
+        final_prompt = operator.prompt("시험이 끝났어요")[1]
         assert "답변을 끝까지 듣고" in final_prompt
         assert "터치" not in final_prompt
 
