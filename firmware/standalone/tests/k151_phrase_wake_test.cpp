@@ -39,7 +39,7 @@ int chunk(model_iface_data_t*) { return 512; }
 int threshold(model_iface_data_t*, float value) {
   calls += 't';
   assert(value > 0 && value < 1);
-  return 1;
+  return -1; // As the library does: the logarithm of the threshold.
 }
 esp_mn_state_t detect(model_iface_data_t*, int16_t*) { return state; }
 void destroy(model_iface_data_t*) { calls += 'd'; }

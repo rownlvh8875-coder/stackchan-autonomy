@@ -69,7 +69,9 @@ bool K151PhraseWakePort::open(const void* pack) {
   for (const auto& sound : kNameSounds)
     if (esp_mn_commands_phoneme_add(++id, sound.label, sound.phonemes) != ESP_OK) return false;
   if (esp_mn_commands_update() != nullptr) return false; // A list of refused phrases.
-  return iface_->set_det_threshold(data_, kNameThreshold) >= 0;
+  // Returns the logarithm of the threshold, not a result code.
+  (void)iface_->set_det_threshold(data_, kNameThreshold);
+  return true;
 }
 
 bool K151PhraseWakePort::ready() const { return data_ && !faulted_; }
