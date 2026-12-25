@@ -135,6 +135,8 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
     talk_first_.tried(now, unix_seconds);
     return publish_status(K151VoiceStatus::playing) && live_->voice().speak_first(now, unix_seconds);
   };
+  extras.talked_over = [this] { return live_ && codec_.talked_over(); };
+  extras.went_on = [this](bool meant) { codec_.interruption_meant(meant); };
   return loop_.configure(std::move(extras));
 }
 
@@ -172,9 +174,11 @@ bool K151VoiceRuntime::start_live() {
   live_ = std::make_unique<K151LiveConversation>(session_, ledger_, api_.agent(), speaker_, network_, owner_,
                                                  consent_, stop_, network_.admission_flag(),
                                                  [this] { (void)publish_status(K151VoiceStatus::playing); },
-                                                 [this] { return look(); });
+                                                 [this] { return look(); },
+                                                 [this] { return codec_.talked_over(); });
   if (!ledger_.use_live_limits() || !live_->start(models_.speech)) return false;
   turn_.use_live(&live_->voice());
+  (void)codec_.listen_while_speaking(); // Without it, answers cannot be interrupted.
   return true;
 }
 

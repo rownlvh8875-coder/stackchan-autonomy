@@ -449,6 +449,9 @@ class GptAgent final {
     if (!history_.empty())
       text += "\n" + std::to_string((now_ms - last_ms_) / 60'000U) + "분 전까지 나눈 대화:";
     for (const auto& turn : history_) text += "\n사용자: " + turn.first + "\n너: " + turn.second;
+    if (interrupted_ && !history_.empty())
+      text += "\n방금 상대가 네 말을 끊고 말하기 시작했다. 들리는 말의 앞부분이 잘려 있을 수 있다. 그만하라는 말이면 짧게 알겠다고만 "
+              "한다. 새 이야기면 거기에 답하고, 하던 말은 부탁받을 때만 잇는다. 뜻을 알 수 없으면 짧게 되묻는다.";
     auto body = livewire::setup(model, voice, text, kLiveFunctions);
     agent::wipe(text);
     if (body.empty()) return std::nullopt;
@@ -498,10 +501,12 @@ class GptAgent final {
   bool live_speaking(std::string_view heard, std::string_view said) {
     return std::exchange(face_, speech::feeling(heard, said)) != face_;
   }
-  void live_answered(std::string_view heard, std::string_view said, uint64_t now_ms) {
+  // `spoken` is how much of the words was heard before somebody interrupted, in percent.
+  void live_answered(std::string_view heard, std::string_view said, uint64_t now_ms, unsigned spoken = 100) {
     face_ = RobotFace::neutral;
+    interrupted_ = spoken < 100;
     const auto question = agent::speakable(heard, agent::kMaxHistoryQuestionChars);
-    const auto answer = agent::speakable(said, agent::kMaxHistoryQuestionChars);
+    const auto answer = spoken_part(said, spoken);
     if (live_ended_) {
       forget_history();
     } else if (!question.empty() && !answer.empty()) {
@@ -517,9 +522,10 @@ class GptAgent final {
            "물어볼 만한 일이 있으면 그 일을, 없으면 때에 맞는 가벼운 이야기를 한 문장으로 꺼낸다. 아직 오지 않은 일은 지난 "
            "일처럼 묻지 않는다. 이 안내는 말하지 않는다.)";
   }
-  void live_spoke_first(std::string_view said, uint64_t now_ms) {
+  void live_spoke_first(std::string_view said, uint64_t now_ms, unsigned spoken = 100) {
     face_ = RobotFace::neutral;
-    const auto words = agent::speakable(said, agent::kMaxHistoryQuestionChars);
+    interrupted_ = spoken < 100;
+    const auto words = spoken_part(said, spoken);
     if (!words.empty()) {
       history_.emplace_back("(네가 먼저 말을 걸었다)", words);
       if (history_.size() > agent::kLiveTurns) drop_oldest();
@@ -530,7 +536,7 @@ class GptAgent final {
   }
   // Monotonic time of the last answer, or 0.
   uint64_t last_talk_ms() const { return last_ms_; }
-  void live_failed() { open_ = live_ended_ = false; }
+  void live_failed() { open_ = live_ended_ = interrupted_ = false; }
 
   // The owner never heard this answer, so later turns must not refer to it.
   void drop_unheard_turn() {
@@ -553,6 +559,12 @@ class GptAgent final {
   }
 
  private:
+  static std::string spoken_part(std::string_view said, unsigned percent) {
+    if (percent >= 100) return agent::speakable(said, agent::kMaxHistoryQuestionChars);
+    auto end = said.size() * percent / 100;
+    while (end && (static_cast<unsigned char>(said[end]) & 0xc0) == 0x80) --end;
+    return agent::speakable(said.substr(0, end), agent::kMaxHistoryQuestionChars) + "... (여기서 말이 끊겼다)";
+  }
   static constexpr std::string_view kLiveFunctions =
       R"([{"name":"get_weather","description":"지금 날씨와 사흘 예보를 찾는다. 장소를 말하지 않으면 서울이다.",)"
       R"("parameters":{"type":"OBJECT","properties":{"place":{"type":"STRING"},"latitude":{"type":"NUMBER"},)"
@@ -731,6 +743,7 @@ class GptAgent final {
   uint8_t volume_ = speaker::kDefaultLevel;
   bool open_ = false;
   bool follow_up_ = false;
+  bool interrupted_ = false;
   bool live_ended_ = false;
 };
 

@@ -290,6 +290,8 @@ class Session {
     cooldown(now);
     return true;
   }
+  // Somebody is already speaking: listen without the pause after an answer.
+  void go_on() { if (state_ == State::cooldown) deadline_ = last_ms_; }
   void stop() { ++epoch_; state_ = State::stopped; deadline_ = 0; cloud_failed_ = false; }
   // Only an unanswered cloud stage may return to a new wake word. STOP, clock
   // rollback, budget storage and playback faults never set this flag.

@@ -791,6 +791,8 @@ bool K151CodecPort::wait_for_tx_tail(const std::atomic_bool&, const std::atomic_
 bool K151CodecPort::drain_output_before_mute() {
   return std::exchange(pending_pcm, false) && amp_open;
 }
+bool K151CodecPort::listen_while_speaking() { std::abort(); } // Only with the live service.
+void K151CodecPort::interruption_meant(bool) { std::abort(); }
 bool K151CodecPort::speaker_off(const std::atomic_bool*) { amp_open = false; return true; }
 bool K151CodecPort::shutdown() {
   assert(!mic_open && !amp_open);
@@ -857,6 +859,8 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t>) {
       (continuous_conversation() && !installed_conversation() && mic_opens == 3);
   return hear_wake ? NativeWakeResult::detected : NativeWakeResult::none;
 }
+uint64_t K151PhraseWakePort::loud_ms() const { return 0; }
+std::vector<uint8_t> k151_take_picture(i2c_master_bus_handle_t, const std::atomic_bool&) { std::abort(); }
 void K151PhraseWakePort::close() {
   if (model_loaded) ++model_stops;
   model_loaded = false;

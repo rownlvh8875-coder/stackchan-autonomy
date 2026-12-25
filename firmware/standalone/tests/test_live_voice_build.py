@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 CASES = (
     "wire limits plain_answer question_before_connection functions gaps_and_long_answers failures "
-    "turn_taking faces long_talk looking speaking_first"
+    "turn_taking faces long_talk looking interrupted speaking_first"
 ).split()
 
 

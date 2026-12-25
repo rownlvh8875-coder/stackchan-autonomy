@@ -47,7 +47,9 @@ class QuestionCapture final {
   static constexpr uint32_t kSpeechOverNoise = 3;
   // Soft first syllables come before the level is reached. Keep this much.
   static constexpr size_t kLeadSamples = 25 * kFrame; // 500 ms
-  enum class Start { immediate, after_quiet };
+  // going_on: somebody is already speaking, to a robot that has just fallen silent.
+  // Listens at once, as sensitively as for the question before.
+  enum class Start { immediate, after_quiet, going_on };
   using Buffer = std::unique_ptr<int16_t[], void (*)(int16_t*)>;
   // Return exactly this many samples with their matching deleter, or an empty buffer.
   using Allocator = Buffer (*)(size_t samples) noexcept;
@@ -184,7 +186,7 @@ class QuestionCapture final {
     end_frames_ = kPatientEndFrames;
     words_ = false;
     noise_ = 0;
-    speech_power_ = static_cast<uint64_t>(min_rms_) * min_rms_;
+    speech_power_ = start_ == Start::going_on ? usual_power_ : static_cast<uint64_t>(min_rms_) * min_rms_;
     started_ = false;
     state_ = initial_state();
   }
@@ -215,10 +217,11 @@ class QuestionCapture final {
   void adapt_to_noise() {
     constexpr auto lowest = static_cast<uint64_t>(kLowestMinRms) * kLowestMinRms;
     const uint64_t wanted = noise_ / kInitialQuietFrames * kSpeechOverNoise * kSpeechOverNoise;
-    speech_power_ = std::min(speech_power_, std::max(wanted, lowest));
+    usual_power_ = speech_power_ = std::min(speech_power_, std::max(wanted, lowest));
   }
   uint32_t min_rms_;
   uint64_t speech_power_ = static_cast<uint64_t>(min_rms_) * min_rms_;
+  uint64_t usual_power_ = speech_power_;
   uint64_t noise_ = 0;
   Allocator allocate_;
   Start start_;

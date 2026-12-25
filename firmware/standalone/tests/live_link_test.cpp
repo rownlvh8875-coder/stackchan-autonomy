@@ -160,10 +160,10 @@ static void setup_is_json() {
   const auto* setup = cJSON_GetObjectItem(root, "setup");
   assert(std::string_view(cJSON_GetObjectItem(setup, "model")->valuestring) == "models/gemini-4-live");
   const auto* list = cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(setup, "tools"), 0), "functionDeclarations");
-  assert(cJSON_GetArraySize(list) == 8);
+  assert(cJSON_GetArraySize(list) == 10);
   cJSON_Delete(root);
   // Every function that the model is offered can be run.
-  for (const char* name : {"set_timer", "cancel_timer", "remember", "forget", "forget_all", "set_volume", "end_conversation"}) {
+  for (const char* name : {"set_timer", "cancel_timer", "remember", "forget", "forget_all", "set_volume", "set_habit", "end_conversation"}) {
     assert(body->find("\"name\":\"" + std::string(name) + "\"") != std::string::npos);
     LiveCall call{"x", name, "", 0, 0, 0};
     assert(agent.live_call(call, "기억 소리", 1000).find("할 수 없는") == std::string::npos);

@@ -135,7 +135,9 @@ class Controller {
     shot_.done = xSemaphoreCreateBinary();
     shot_.buffer = esp_cam_ctlr_alloc_buffer(handle_, kBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
     if (!shot_.done || !shot_.buffer) return Step::memory;
-    const esp_cam_ctlr_evt_cbs_t callbacks{next_buffer, picture_done};
+    esp_cam_ctlr_evt_cbs_t callbacks{};
+    callbacks.on_get_new_trans = next_buffer;
+    callbacks.on_trans_finished = picture_done;
     if (esp_cam_ctlr_register_event_callbacks(handle_, &callbacks, &shot_) != ESP_OK) return Step::controller;
     enabled_ = esp_cam_ctlr_enable(handle_) == ESP_OK;
     started_ = enabled_ && esp_cam_ctlr_start(handle_) == ESP_OK;

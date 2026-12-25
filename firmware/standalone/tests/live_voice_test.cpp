@@ -152,8 +152,9 @@ struct Robot {
   LiveVoice voice{session, ledger, talk, agent, speaker, stop, consent, time,
                   {[this] { return now(); }, [] { std::this_thread::sleep_for(200us); }, [this] { return lost.load(); },
                    [this](uint64_t) { connect(); }, [this] { faces.push_back(agent.face()); },
-                   [this] { ++looks; return picture; }, [] { return kUnix; }}};
+                   [this] { ++looks; return picture; }, [] { return kUnix; }, [this] { return talked_over; }}};
   int looks = 0;
+  bool talked_over = false;
   std::vector<uint8_t> picture{0xff, 0xd8, 0xff};
   std::vector<RobotFace> faces;
   std::atomic_bool quit{false};
@@ -536,6 +537,23 @@ void looking() {
   }
 }
 
+void interrupted() {
+  Robot r;
+  answer_with(r, {"heard:옛날이야기 해 줘|said:옛날 옛적에 산골 마을에 나무꾼이 살았어요.|pcm:96000"}); // More would follow.
+  r.speaker.on_block = [&](std::size_t sound) { r.talked_over = sound >= 48000; };
+  assert(r.ask() && r.speaker.sound == 48000 && r.agent.conversation_open());
+  r.talked_over = false;
+  r.speaker.on_block = nullptr;
+  answer_with(r, {"heard:아니 날씨|said:맑아요.|pcm:12000|done"});
+  assert(r.ask() && r.speaker.sound == 60000 && r.link.opens == 2); // The old answer is gone.
+  assert(r.link.count("옛날 옛적에 산골 마") == 1 && r.link.count("나무꾼이") == 0);
+  assert(r.link.count("여기서 말이 끊겼다") == 1 && r.link.count("네 말을 끊고") == 1);
+  // Only the question right after it is about an interruption.
+  r.talk.close();
+  while (r.talk.phase() != LiveTalk::Phase::closed) std::this_thread::sleep_for(1ms);
+  assert(r.ask() && r.link.opens == 3 && r.link.count("네 말을 끊고") == 1);
+}
+
 void speaking_first() {
   Robot r;
   const auto now = r.now();
@@ -632,7 +650,7 @@ int main(int argc, char** argv) {
   const std::string_view only = argc > 1 ? argv[1] : "";
   const std::pair<std::string_view, void (*)()> cases[]{
       {"wire", wire}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
-      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}, {"looking", looking}, {"speaking_first", speaking_first}};
+      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}, {"looking", looking}, {"interrupted", interrupted}, {"speaking_first", speaking_first}};
   int ran = 0;
   for (const auto& [name, run] : cases)
     if (only.empty() || only == name) {

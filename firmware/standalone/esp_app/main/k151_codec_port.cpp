@@ -5,6 +5,7 @@
 // Nothing invokes hardware operations from app_main.
 #include "k151_codec_port.hpp"
 #include "end_trace.hpp"
+#include "over_trace.hpp"
 #include "turn_trace.hpp"
 #include "k151_board_bus.hpp"
 #include "k151_contract.hpp"
@@ -23,10 +24,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <new>
 #include <utility>
 #include <driver/i2c_master.h>
 #include <esp_attr.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_rom_sys.h>
 #include <esp_timer.h>
@@ -74,9 +78,10 @@ bool IRAM_ATTR observe_codec_tx_tail(i2s_chan_handle_t, i2s_event_data_t* event,
 
 // The recognizer needs unbroken sound. This only counts what was lost.
 DRAM_ATTR std::atomic<uint32_t> lost_blocks{0};
+DRAM_ATTR std::atomic_bool ear_only{false}; // Losing some of that sound does no harm.
 #ifndef STACKCHAN_K151_AEC_REFERENCE_PROBE
 bool IRAM_ATTR count_lost_block(i2s_chan_handle_t, i2s_event_data_t*, void*) {
-  lost_blocks.fetch_add(1, std::memory_order_relaxed);
+  if (!ear_only.load(std::memory_order_relaxed)) lost_blocks.fetch_add(1, std::memory_order_relaxed);
   return false;
 }
 #endif
@@ -654,6 +659,7 @@ bool K151CodecPort::microphone_on() {
   if (esp_codec_dev_set_in_channel_gain(
           in_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), kInputGain) != 0 ||
       !in_control_.healthy() || !input_allowed()) return fail();
+  input_formatted_ = true;
   return true;
 }
 
@@ -857,7 +863,96 @@ bool K151CodecPort::speaker_on(const std::atomic_bool& consent) {
   TurnTrace::set(TurnTrace::Part::amp_flags, speaker_startup_.protection_flags);
   TurnTrace::set(TurnTrace::Part::amp_settle_us,
                  static_cast<uint32_t>(std::max<int32_t>(speaker_startup_.clock_ready_after_uvls_us, 0)));
-  return speaker_startup_.stage == Stage::none ? true : fail();
+  if (speaker_startup_.stage != Stage::none) return fail();
+  open_ear();
+  return true;
+}
+
+bool K151CodecPort::listen_while_speaking() {
+  if (talk_over_) return true;
+  void* memory = heap_caps_malloc(sizeof(TalkOver), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!memory) return false;
+  talk_over_ = {new (memory) TalkOver, [](TalkOver* used) {
+                  used->~TalkOver();
+                  heap_caps_free(used);
+                }};
+  return true;
+}
+
+void K151CodecPort::interruption_meant(bool meant) {
+  if (!talk_over_) return;
+  if (meant) talk_over_->trust();
+  else talk_over_->doubt();
+}
+
+// The loudspeaker's clock also drives the microphone's converter, and both use the
+// same frame. The receiving channel starts and stops by itself, so the output and
+// its protection checks stay as they are. Without this ear the robot only cannot
+// be interrupted.
+void K151CodecPort::open_ear() {
+  talked_over_ = false;
+  if (!talk_over_ || !input_formatted_ || ear_open_ || !in_codec_) return;
+  using Part = OverTrace::Part;
+  OverTrace::set(Part::answer, OverTrace::get(Part::answer) + 1);
+  for (const auto part : {Part::open, Part::blocks, Part::fired, Part::most, Part::slowest_us}) OverTrace::set(part, 0);
+  if (std::exchange(ear_volume_, volume_) != volume_) talk_over_->forget();
+  talk_over_->begin();
+  ear_blocks_ = 0;
+  ear_mic_power_ = ear_speaker_power_ = 0;
+  if (!channel_is_idle(rx_)) return;
+  ear_open_ = true;
+  ear_only = true;
+  if (in_codec_->enable(in_codec_, true) != ESP_CODEC_DEV_OK ||
+      in_codec_->set_mic_channel_gain(in_codec_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), kInputGain) !=
+          ESP_CODEC_DEV_OK ||
+      i2s_channel_enable(rx_) != ESP_OK)
+    return close_ear();
+  OverTrace::set(Part::open, 1);
+}
+
+// Takes what has arrived and never waits: the loudspeaker sets the pace.
+void K151CodecPort::hear_along() {
+  if (!ear_open_) return;
+  static_assert(kMaxFrames == TalkOver::kBlock);
+  std::array<int16_t, kMaxFrames * 2> both;
+  std::array<int16_t, kMaxFrames> mic, speaker;
+  ScopedPcmWipe clear_both{both}, clear_mic{mic};
+  for (int block = 0; block < static_cast<int>(DmaTxTail::kDescriptorCount); ++block) {
+    size_t bytes = 0;
+    if (i2s_channel_read(rx_, both.data(), sizeof(both), &bytes, 0) != ESP_OK || bytes != sizeof(both)) break;
+    if (++ear_blocks_ <= kSettleBlocks) continue;
+    for (size_t i = 0; i < kMaxFrames; ++i) {
+      mic[i] = both[2 * i];
+      speaker[i] = both[2 * i + 1];
+      ear_mic_power_ += static_cast<uint64_t>(int32_t{mic[i]} * mic[i]);
+      ear_speaker_power_ += static_cast<uint64_t>(int32_t{speaker[i]} * speaker[i]);
+    }
+    const auto from = esp_timer_get_time();
+    if (talk_over_->hear(mic, speaker) && !std::exchange(talked_over_, true))
+      OverTrace::set(OverTrace::Part::fired, ear_blocks_);
+    const auto took = static_cast<uint32_t>(esp_timer_get_time() - from);
+    if (took > OverTrace::get(OverTrace::Part::slowest_us)) OverTrace::set(OverTrace::Part::slowest_us, took);
+  }
+}
+
+void K151CodecPort::close_ear() {
+  if (!std::exchange(ear_open_, false)) return;
+  using Part = OverTrace::Part;
+  // A channel that does not stop is found again, as a fault, before the next use.
+  (void)disable_owned_channel(rx_);
+  ear_only = false;
+  if (in_codec_) (void)in_codec_->enable(in_codec_, false);
+  const auto level = [&](uint64_t power) {
+    const auto blocks = ear_blocks_ > kSettleBlocks ? ear_blocks_ - kSettleBlocks : 1U;
+    return static_cast<uint32_t>(std::sqrt(static_cast<float>(power / (uint64_t{blocks} * kMaxFrames))));
+  };
+  OverTrace::set(Part::blocks, ear_blocks_);
+  OverTrace::set(Part::most, static_cast<uint32_t>(talk_over_->most()));
+  OverTrace::set(Part::enough, static_cast<uint32_t>(talk_over_->enough()));
+  OverTrace::set(Part::mic, level(ear_mic_power_));
+  OverTrace::set(Part::speaker, level(ear_speaker_power_));
+  for (size_t band = 0; band < TalkOver::kBands; ++band)
+    OverTrace::set(Part::left, static_cast<uint32_t>(std::max(0.0F, 100.5F + 10 * std::log10(talk_over_->left()[band]))), band);
 }
 
 K151SpeakerCleanupStage K151CodecPort::wait_for_standby_switch_off(
@@ -909,6 +1004,7 @@ bool K151CodecPort::speaker_off(const std::atomic_bool* consent) {
   const auto before_close = check_switching
       ? wait_for_standby_switch_off(consent, stopping) : Cleanup::none;
   const bool standby_requested = out_control_.request_aw88298_standby();
+  close_ear();
   // Close even on a failed check, then require the final standby readback.
   const int rc = esp_codec_dev_close(out_dev_);
   const bool codec_closed = rc == 0 && data_port_.disabled(ESP_CODEC_DEV_TYPE_OUT);
@@ -951,6 +1047,7 @@ bool K151CodecPort::play_mono_24k(std::span<const int16_t> mono) {
   wipe_pcm(chunk);
   if (rc != 0 || !data_port_.ready(ESP_CODEC_DEV_TYPE_OUT)) return fail();
   output_data_ = OutputData::queued;
+  hear_along();
   return true;
 }
 
@@ -1019,6 +1116,7 @@ bool K151CodecPort::shutdown() {
   bool input_driver_closed = true;
   const bool mic_ok = close_microphone(&input_driver_closed);
   const bool speaker_ok = speaker_off();
+  close_ear();
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
   end_k151_aec_dma();
 #endif

@@ -43,6 +43,7 @@ class LiveVoice final {
     // One picture as JPEG, on the owner task, or nothing. Never kept.
     std::function<std::vector<uint8_t>()> look;
     std::function<uint64_t()> unix_seconds;
+    std::function<bool()> talked_over; // Somebody speaks over the answer that is playing.
   };
 
   LiveVoice(Session& session, PersistentGuard& ledger, LiveTalk& talk, GptAgent& agent,
@@ -173,7 +174,7 @@ class LiveVoice final {
     TurnTrace::set(TurnTrace::Part::tts_ms, static_cast<uint32_t>(source.gap_ms));
     const bool complete = played.complete && played.finished_ms >= now_ms;
     if (!session_.played(complete ? played.finished_ms : now_ms, epoch, complete)) return give_up();
-    finish_conversation(played.finished_ms);
+    finish_conversation(played.finished_ms, source.interrupted ? source.spoken() : 100);
     if (source.cut) talk_.close(); // The rest of this answer must not reach the next one.
     return true;
   }
@@ -202,7 +203,7 @@ class LiveVoice final {
     Source source(*this);
     const auto played = speaker_.play_source24k(source, now_ms);
     if (!played.complete) return give_up();
-    agent_.live_spoke_first(talk_.said(), played.finished_ms);
+    agent_.live_spoke_first(talk_.said(), played.finished_ms, source.interrupted ? source.spoken() : 100);
     if (source.cut) talk_.close();
     return true;
   }
@@ -234,6 +235,10 @@ class LiveVoice final {
         cut |= turn == Turn::failed;
         return Block::end;
       }
+      if (voice.ports_.talked_over && voice.ports_.talked_over()) {
+        interrupted = cut = true;
+        return Block::end;
+      }
       if (length >= kMaxSpokenSamples) {
         cut = true;
         return Block::end;
@@ -259,10 +264,15 @@ class LiveVoice final {
       length += block.size();
       return Block::sound;
     }
+    // About how much of the words that arrived has been heard, in percent.
+    unsigned spoken() const {
+      const auto sound = length - static_cast<std::size_t>(gap_ms) * 24;
+      return static_cast<unsigned>(sound * 100 / (sound + voice.talk_.buffered() + 1));
+    }
     LiveVoice& voice;
     std::size_t length = 0, refill = kStartSamples, waiting = 0;
     uint64_t gap_from = 0, news_at = 0, gap_ms = 0;
-    bool in_gap = false, cut = false;
+    bool in_gap = false, cut = false, interrupted = false;
   };
 
   bool allowed() const { return !stop_.load() && consent_.load() && session_.cloud_enabled(); }
@@ -289,9 +299,9 @@ class LiveVoice final {
     talk_.answer_call(call, jpeg.empty() ? "하지 못했음: 카메라가 사진을 찍지 못했음" : "사진을 한 장 찍었음", jpeg);
     wipe_audio_bytes(jpeg);
   }
-  void finish_conversation(uint64_t now_ms) {
+  void finish_conversation(uint64_t now_ms, unsigned spoken = 100) {
     ledger_.cancel_permit();
-    agent_.live_answered(talk_.heard(), talk_.said(), now_ms);
+    agent_.live_answered(talk_.heard(), talk_.said(), now_ms, spoken);
   }
 
   Session& session_;

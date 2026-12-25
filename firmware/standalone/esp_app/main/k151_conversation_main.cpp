@@ -9,6 +9,7 @@
 #include "k151_device_provision.hpp"
 #include "k151_display_stop.hpp"
 #include "end_trace.hpp"
+#include "over_trace.hpp"
 #include "turn_trace.hpp"
 #include "k151_connection_note.hpp"
 #include "nvs_port.hpp"
@@ -169,6 +170,7 @@ class RunReport final {
     if (running_) {
       report_name();
       report_look();
+      report_over();
     }
     if (!running_ || (!changed && now - sent_us_ < 2'000'000)) return;
     stage_ = stage;
@@ -212,6 +214,21 @@ class RunReport final {
                                    unsigned(LookTrace::red.load()), unsigned(LookTrace::bytes.load()));
     if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
   }
+  // How the microphone did while the robot spoke. Levels only, never sound.
+  void report_over() {
+    const auto answer = OverTrace::get(OverTrace::Part::answer);
+    if (answer == over_seen_ || !OverTrace::get(OverTrace::Part::blocks)) return;
+    over_seen_ = answer;
+    char line[200] = "\nK151_OVER_V1";
+    size_t used = std::strlen(line);
+    for (const auto value : OverTrace::read()) {
+      const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));
+      if (size <= 0 || size_t(size) + 2 > sizeof(line) - used) return;
+      used += size_t(size);
+    }
+    line[used++] = '\n';
+    (void)usb_serial_jtag_write_bytes(line, used, 0);
+  }
   // The latest question: how far it got and where it first failed.
   static void report_turn() {
     char line[800] = "\nK151_TURN_V2";
@@ -227,7 +244,7 @@ class RunReport final {
 
   bool running_ = false;
   unsigned stage_ = ~0U, shown_ = ~0U;
-  std::uint32_t turn_ = 0, name_seen_ = 0, look_seen_ = 0;
+  std::uint32_t turn_ = 0, name_seen_ = 0, look_seen_ = 0, over_seen_ = 0;
   int64_t sent_us_ = 0;
 };
 

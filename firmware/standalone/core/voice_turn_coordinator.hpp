@@ -61,7 +61,7 @@ class VoiceTurnCoordinator final {
     session_.tick(now_ms);
     if (session_.epoch() != epoch_) return abort();
     if (!speech_started_ && session_.state() == State::cooldown &&
-        capture_.start_policy() == QuestionCapture::Start::after_quiet) {
+        capture_.start_policy() != QuestionCapture::Start::immediate) {
       // A native wake without a question expired at the normal ready deadline.
       // Retire this epoch's unused permission and release the microphone.
       capture_.reset();
