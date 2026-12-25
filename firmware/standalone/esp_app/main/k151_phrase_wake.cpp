@@ -10,6 +10,12 @@
 #include <esp_mn_speech_commands.h>
 #include <psa/crypto.h>
 
+// The library turns spelled words into sounds with a 610 KB English dictionary,
+// which does not fit next to the model. Only sounds are given here, so that
+// path never runs and this definition keeps the dictionary out of the image.
+extern "C" char* flite_g2p(const char*, int);
+extern "C" char* flite_g2p(const char*, int) { return nullptr; }
+
 namespace stackchan::standalone {
 namespace {
 constexpr char kModel[] = "mn7_en";

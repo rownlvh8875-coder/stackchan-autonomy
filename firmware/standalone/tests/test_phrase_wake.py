@@ -77,3 +77,10 @@ def test_pack_rejects_a_changed_file(tmp_path):
     (tmp_path / "data").write_bytes(b"other")
     with pytest.raises(ValueError):
         phrase.build_pack(tmp_path, pin)
+
+
+def test_unused_english_dictionary_stays_out_of_the_image():
+    source = (APP / "k151_phrase_wake.cpp").read_text()
+    assert 'extern "C" char* flite_g2p(const char*, int) { return nullptr; }' in source
+    # Spelled words would need the dictionary.
+    assert not re.search(r"esp_mn_commands_(add|modify)\(", source)
