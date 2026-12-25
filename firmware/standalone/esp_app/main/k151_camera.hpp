@@ -12,7 +12,7 @@ namespace stackchan::standalone {
 
 // Numbers about the last picture, for the USB report. Never the picture.
 struct LookTrace {
-  enum class Step : uint32_t { none, sensor, controller, memory, frame, encode, done };
+  enum class Step : uint32_t { none, sensor, controller, memory, frame, encode, done, dark };
   static inline std::atomic<uint32_t> step{0}, took_ms{0}, frames{0}, bright{0}, spread{0}, blue{0}, red{0},
       bytes{0};
 };

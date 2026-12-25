@@ -32,6 +32,7 @@ constexpr int kBusTimeoutMs = 50;
 constexpr unsigned kSettleFrames = 12;
 constexpr unsigned kWaitMs = 2500;
 constexpr unsigned kQuality = 60;
+constexpr uint32_t kBlack = 18; // The sensor's darkest value is about 16.
 
 // The sensor on the shared board bus. Its supply and reset belong to board_setup.hpp.
 class Sensor {
@@ -183,6 +184,8 @@ Step take(i2c_master_bus_handle_t bus, const std::atomic_bool& stop, std::vector
   LookTrace::frames = controller.frames();
   if (!taken) return Step::frame;
   note_light(controller.picture());
+  // Nothing at all to see, as in a dark room. Such a picture need not leave the robot.
+  if (LookTrace::bright.load() <= kBlack && LookTrace::spread.load() == 0) return Step::dark;
   jpeg = encode_jpeg(controller.picture(), kWidth, kHeight, kQuality);
   return jpeg.empty() ? Step::encode : Step::done;
 }

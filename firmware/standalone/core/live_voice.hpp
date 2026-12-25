@@ -296,7 +296,7 @@ class LiveVoice final {
     // Taking a picture would interrupt the loudspeaker's clock.
     if (speaking || !ports_.look) return talk_.answer_call(call, "하지 못했음: 지금은 볼 수 없어요.");
     auto jpeg = ports_.look();
-    talk_.answer_call(call, jpeg.empty() ? "하지 못했음: 카메라가 사진을 찍지 못했음" : "사진을 한 장 찍었음", jpeg);
+    talk_.answer_call(call, jpeg.empty() ? "하지 못했음: 카메라에 아무것도 찍히지 않았음. 너무 어둡거나 카메라가 가려졌을 수 있음" : "사진을 한 장 찍었음", jpeg);
     wipe_audio_bytes(jpeg);
   }
   void finish_conversation(uint64_t now_ms, unsigned spoken = 100) {

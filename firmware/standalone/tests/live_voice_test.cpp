@@ -511,7 +511,7 @@ void looking() {
     assert(r.ask() && r.looks == 1 && r.speaker.sound == 12000);
     assert(r.link.count(R"("parts":[{"inlineData":{"mimeType":"image/jpeg","data":"/9j/"}}])") == 1);
     r.picture.clear(); // The camera failed.
-    assert(r.ask() && r.looks == 2 && r.link.count("inlineData") == 1 && r.link.count("찍지 못했음") == 1);
+    assert(r.ask() && r.looks == 2 && r.link.count("inlineData") == 1 && r.link.count("아무것도 찍히지 않았음") == 1);
   }
   {
     Robot r;
