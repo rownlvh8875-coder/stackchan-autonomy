@@ -19,10 +19,11 @@ extern "C" char* flite_g2p(const char*, int) { return nullptr; }
 namespace stackchan::standalone {
 namespace {
 constexpr char kModel[] = "mn7_en";
-constexpr std::size_t kPackBytes = 2751329;
+char kPhraseFolder[] = "fst";
+constexpr std::size_t kPackBytes = 2753755;
 constexpr std::array<uint8_t, 32> kPackSha256{
-    0x67, 0x55, 0xb8, 0xf2, 0x85, 0x44, 0x88, 0xe4, 0x29, 0xd0, 0xca, 0x54, 0x2a, 0x47, 0xd5, 0x60,
-    0x63, 0xe6, 0x4b, 0x86, 0x25, 0x59, 0x96, 0xf0, 0xc0, 0xce, 0x3f, 0x6a, 0xcf, 0x6e, 0xc6, 0x6d};
+    0x76, 0x7f, 0x03, 0xc2, 0x78, 0x4e, 0x1c, 0x88, 0x3f, 0xc1, 0x2a, 0xa5, 0xdd, 0xf8, 0x89, 0x59,
+    0x25, 0x46, 0x13, 0xb5, 0x26, 0x2d, 0x5f, 0x04, 0xae, 0x00, 0x4f, 0x49, 0x31, 0x00, 0x41, 0xf8};
 // The recognizer starts over after this long without a match.
 constexpr int kWindowMs = 6000;
 }
@@ -51,7 +52,8 @@ bool K151PhraseWakePort::open(const void* pack) {
   // The library keeps one global model list. Never take over someone else's.
   if (get_static_srmodels()) return false;
   models_ = srmodel_load(pack);
-  if (!models_ || models_->num != 1) return false;
+  // Without its second folder, "fst", the library's create() follows a null pointer.
+  if (!models_ || models_->num != 2 || esp_srmodel_exists(models_, kPhraseFolder) < 0) return false;
   char* name = esp_srmodel_filter(models_, ESP_MN_PREFIX, ESP_MN_ENGLISH);
   if (!name || std::strcmp(name, kModel) != 0) return false;
   iface_ = esp_mn_handle_from_name(name);

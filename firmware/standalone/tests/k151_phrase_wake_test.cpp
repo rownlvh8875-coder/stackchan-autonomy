@@ -19,7 +19,7 @@ struct model_iface_data_t {};
 namespace {
 std::string_view scenario;
 std::string calls; // m=models c=create a=alloc p=phrase u=update t=threshold x=clean f=free d=destroy r=release
-std::vector<uint8_t> pack(2751329);
+std::vector<uint8_t> pack(2753755);
 char name[] = "mn7_en", other[] = "mn6_en";
 char* names[]{name};
 srmodel_list_t models{};
@@ -54,9 +54,9 @@ psa_status_t psa_crypto_init() { return PSA_SUCCESS; }
 psa_status_t psa_hash_compute(psa_algorithm_t, const uint8_t* data, size_t size, uint8_t* out, size_t room,
                               size_t* made) {
   assert(data == pack.data() && size == pack.size() && room == 32);
-  constexpr uint8_t good[]{0x67, 0x55, 0xb8, 0xf2, 0x85, 0x44, 0x88, 0xe4, 0x29, 0xd0, 0xca,
-                           0x54, 0x2a, 0x47, 0xd5, 0x60, 0x63, 0xe6, 0x4b, 0x86, 0x25, 0x59,
-                           0x96, 0xf0, 0xc0, 0xce, 0x3f, 0x6a, 0xcf, 0x6e, 0xc6, 0x6d};
+  constexpr uint8_t good[]{0x76, 0x7f, 0x03, 0xc2, 0x78, 0x4e, 0x1c, 0x88, 0x3f, 0xc1, 0x2a,
+                           0xa5, 0xdd, 0xf8, 0x89, 0x59, 0x25, 0x46, 0x13, 0xb5, 0x26, 0x2d,
+                           0x5f, 0x04, 0xae, 0x00, 0x4f, 0x49, 0x31, 0x00, 0x41, 0xf8};
   std::memcpy(out, good, 32);
   if (scenario == "wrong_pack") out[31] ^= 1;
   if (scenario == "stop_while_checking") stop = true;
@@ -68,7 +68,7 @@ srmodel_list_t* srmodel_load(const void* data) {
   assert(data == pack.data());
   calls += 'm';
   held = true;
-  models.num = scenario == "two_models" ? 2 : 1;
+  models.num = scenario == "one_model" ? 1 : 2;
   return &models;
 }
 void srmodel_host_deinit(srmodel_list_t* given) {
@@ -79,6 +79,10 @@ void srmodel_host_deinit(srmodel_list_t* given) {
 char* esp_srmodel_filter(srmodel_list_t*, const char* kind, const char* language) {
   assert(std::strcmp(kind, "mn") == 0 && std::strcmp(language, "en") == 0);
   return scenario == "other_model" ? other : names[0];
+}
+int esp_srmodel_exists(srmodel_list_t*, char* wanted) {
+  assert(std::strcmp(wanted, "fst") == 0);
+  return scenario == "no_phrase_folder" ? -1 : 1;
 }
 esp_mn_iface_t* esp_mn_handle_from_name(char*) { return &iface; }
 esp_err_t esp_mn_commands_alloc(const esp_mn_iface_t* given, model_iface_data_t* data) {

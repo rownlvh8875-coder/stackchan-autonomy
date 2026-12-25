@@ -216,7 +216,7 @@ def build(name, *defines):
                 python,
                 SRC / "firmware/standalone/tools/prepare_phrase_model.py",
                 "--source",
-                app / "managed_components/espressif__esp-sr/model/multinet_model/mn7_en",
+                app / "managed_components/espressif__esp-sr/model/multinet_model",
                 "--out",
                 pack,
             ],

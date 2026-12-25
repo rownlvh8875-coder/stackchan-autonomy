@@ -54,7 +54,7 @@ jobs:
             --source firmware/standalone/esp_app/managed_components/espressif__esp-sr/model/wakenet_model/wn9l_histackchan_tts3 \
             --out firmware/standalone/resource_bench/main/srmodels.bin
           python3 firmware/standalone/tools/prepare_phrase_model.py \
-            --source firmware/standalone/esp_app/managed_components/espressif__esp-sr/model/multinet_model/mn7_en \
+            --source firmware/standalone/esp_app/managed_components/espressif__esp-sr/model/multinet_model \
             --out firmware/standalone/esp_app/phrases.bin
           APP=firmware/standalone/esp_app
           OUT="$GITHUB_WORKSPACE/$APP/build-conversation-review"

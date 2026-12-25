@@ -15,7 +15,7 @@ sys.path.insert(0, str(BASE / "tools"))
 import prepare_phrase_model as phrase  # noqa: E402
 
 CASES = (
-    "ok short_pack not_in_flash wrong_pack stop_while_checking in_use two_models other_model "
+    "ok short_pack not_in_flash wrong_pack stop_while_checking in_use one_model no_phrase_folder other_model "
     "no_memory bad_rate bad_phrase refused_phrase"
 ).split()
 
@@ -50,7 +50,7 @@ def test_firmware_accepts_only_the_pinned_pack():
     )
     assert digest == pin["sha256"] and f"kPackBytes = {pin['bytes']};" in source
     assert pin["sha256"] in (APP / "CMakeLists.txt").read_text()
-    assert f'kModel[] = "{phrase.PIN["model"]}"' in source
+    assert f'kModel[] = "{phrase.PIN["models"][0]["model"]}"' in source
 
 
 def test_name_sounds_use_the_model_letters():
@@ -63,18 +63,28 @@ def test_name_sounds_use_the_model_letters():
 
 
 def test_pack_rejects_a_changed_file(tmp_path):
-    data = b"model"
-    (tmp_path / "data").write_bytes(data)
-    digest = hashlib.sha256(data).hexdigest()
-    files = [{"file": "data", "offset": 80, "bytes": 5, "sha256": digest}]
-    pin = {"model": "m", "files": files, "pack": {"bytes": 85, "sha256": "0" * 64}}
+    def text(name):
+        return name.encode().ljust(32, b"\0")
+
+    def number(value):
+        return value.to_bytes(4, "little")
+
+    models, contents = [], {"m": b"model", "fst": b"1,A,c"}
+    for name, data in contents.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "data").write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        models.append({"model": name, "files": [{"file": "data", "bytes": 5, "sha256": digest}]})
+    pack = number(2)
+    for offset, name in ((156, "m"), (161, "fst")):
+        pack += text(name) + number(1) + text("data") + number(offset) + number(5)
+    pack += b"model1,A,c"
+    pin = {"models": models, "pack": {"bytes": len(pack), "sha256": "0" * 64}}
     with pytest.raises(ValueError):
         phrase.build_pack(tmp_path, pin)
-    pack = (1).to_bytes(4, "little") + b"m".ljust(32, b"\0") + (1).to_bytes(4, "little")
-    pack += b"data".ljust(32, b"\0") + (80).to_bytes(4, "little") + (5).to_bytes(4, "little") + data
-    pin["pack"] = {"bytes": len(pack), "sha256": hashlib.sha256(pack).hexdigest()}
+    pin["pack"]["sha256"] = hashlib.sha256(pack).hexdigest()
     assert phrase.build_pack(tmp_path, pin) == pack
-    (tmp_path / "data").write_bytes(b"other")
+    (tmp_path / "fst/data").write_bytes(b"other")
     with pytest.raises(ValueError):
         phrase.build_pack(tmp_path, pin)
 
