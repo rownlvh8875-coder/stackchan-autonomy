@@ -83,6 +83,9 @@ def child_restore():
         adapter.close()
 
 
+WIFI_SCANS = 30  # Five minutes.
+
+
 def ask_wifi():
     print(
         "\n 로봇이 쓸 2.4GHz 와이파이를 직접 입력해 주세요. 비밀번호는 화면에 보이지 않고 저장하지 않습니다."
@@ -101,6 +104,12 @@ def child_operator(mode, wifi_source):
         if wifi_source == "ask":
             return ask_wifi()
         nearby = load_24ghz_wifi()
+        for _ in range(WIFI_SCANS):  # A weak network is missing from some scans.
+            if nearby or nearby is None:
+                break
+            print(" 저장된 2.4GHz 와이파이가 아직 안 잡힙니다. 다시 찾는 중입니다.", flush=True)
+            time.sleep(6)
+            nearby = load_24ghz_wifi()
         if nearby:
             print(
                 f" 로봇이 쓸 와이파이: {nearby[0][0].decode('utf-8', 'replace')} (2.4GHz 확인)",
