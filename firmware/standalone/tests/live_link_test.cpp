@@ -87,7 +87,7 @@ int esp_transport_ws_send_raw(esp_transport_handle_t, ws_transport_opcodes_t opc
   if ((opcode & 15) == WS_TRANSPORT_OPCODES_PONG) ++pongs;
   else last_sent.assign(data, static_cast<std::size_t>(size));
   // Like the real driver, which masks the text in place and restores it.
-  auto* masked = const_cast<char*>(data);
+  volatile char* const masked = const_cast<char*>(data);
   masked[0] = static_cast<char>(masked[0] ^ 1);
   masked[0] = static_cast<char>(masked[0] ^ 1);
   return short_write ? size - 1 : size;
