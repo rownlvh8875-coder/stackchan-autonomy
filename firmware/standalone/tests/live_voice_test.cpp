@@ -523,8 +523,14 @@ void looking() {
   {
     Robot r; // Not while the loudspeaker runs.
     r.link.on_send = [](ScriptedLink& link, std::string_view text) {
-      if (text == livewire::kActivityEnd) link.incoming = {"heard:이거 뭐야?|said:어디 봐요.|pcm:12000", "look", "done"};
+      if (text == livewire::kActivityEnd) link.incoming = {"heard:이거 뭐야?|said:어디 봐요.|pcm:12000"};
       if (text.find("\"c5\"") != text.npos) link.incoming.push_back("said:지금은 못 봐요.|pcm:7200|done");
+    };
+    bool called = false;
+    r.speaker.on_block = [&](std::size_t sound) {
+      if (sound < 4800 || std::exchange(called, true)) return;
+      const std::lock_guard<std::mutex> lock(r.link.mutex);
+      r.link.incoming.insert(r.link.incoming.end(), {"look", "done"});
     };
     assert(r.ask() && r.looks == 0 && r.speaker.sound == 19200);
   }
