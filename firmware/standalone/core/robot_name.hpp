@@ -19,8 +19,8 @@ struct NameSound {
 // spelling: it hears the start of 자비스 as "ch" and the end as "z" or "s". With
 // "j" at the start, ordinary Korean speech scored higher than the name.
 // docs/GPT_AGENT.ko.md has the numbers.
-inline constexpr float kNameAlone = 0.11F;
-inline constexpr float kNameCalled = 0.1F; // 헤이 자비스: longer, so rarer in other speech.
+inline constexpr float kNameAlone = 0.1F;
+inline constexpr float kNameCalled = 0.1F; // 헤이 자비스
 inline constexpr std::array kNameSounds{
     NameSound{"CHABIZ", "pnBmZ", kNameAlone},      NameSound{"CHUBIZ", "pcBmZ", kNameAlone},
     NameSound{"CHABISA", "pnBmSc", kNameAlone},    NameSound{"CHUBISA", "pcBmSc", kNameAlone},
