@@ -18,7 +18,7 @@ enum class NativeVoiceStep {
 class NativeVoiceLoop final {
  public:
   static constexpr uint64_t kFollowUpWindowMs = 8000;
-  static constexpr unsigned kMaxFollowUps = 8;
+  static constexpr unsigned kMaxFollowUps = 20;
   // All optional. Each call runs on the audio owner task.
   struct Extras {
     std::function<bool()> follow_up_wanted;    // After an answered turn.

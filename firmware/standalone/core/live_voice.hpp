@@ -7,6 +7,8 @@
 #include "gpt_agent.hpp"
 #include "live_talk.hpp"
 #include "offline_voice_cycle.hpp"
+#include "question_capture.hpp"
+#include "spoken_korean.hpp"
 #include "turn_trace.hpp"
 
 #include <atomic>
@@ -33,6 +35,7 @@ class LiveVoice final {
     std::function<void()> pause; // A few milliseconds for the other tasks.
     std::function<bool()> link_lost;
     std::function<void(uint64_t)> connect; // Opens a new conversation after close().
+    std::function<void()> face_changed;
   };
 
   LiveVoice(Session& session, PersistentGuard& ledger, LiveTalk& talk, GptAgent& agent,
@@ -45,7 +48,7 @@ class LiveVoice final {
   // first sound leaves. False ends the session, as in the three-step path.
   bool question_started(uint64_t epoch, uint64_t unix_seconds) {
     sent_ = 0;
-    charged_ = false;
+    charged_ = asked_ = false;
     if (link_lost()) return true; // answer() fails this one question.
     if (!allowed() || !ledger_.reserve(unix_seconds, time_.load(), consent_.load(), epoch) ||
         !ledger_.authorize_step(PaidStage::transcribe, consent_.load(), time_.load()) ||
@@ -55,12 +58,41 @@ class LiveVoice final {
     talk_.begin_question();
     return true;
   }
+  // Ask already in a short pause. The words then say whether the owner is done,
+  // and the answer is ready by the time the microphone closes.
+  static constexpr std::size_t kAskPause = 25, kGoesOnFrames = 3; // 20 ms frames.
+  static constexpr std::size_t kStatementFrames = 40, kUnfinishedFrames = 70;
+
   // The whole recording so far. Only the new part is sent.
   void hear(std::span<const int16_t> recorded) {
-    if (!charged_ || recorded.size() <= sent_) return;
+    if (!charged_ || asked_ || recorded.size() <= sent_) return;
     const auto fresh = recorded.subspan(sent_, (recorded.size() - sent_) / 240 * 240);
     talk_.hear(fresh);
     sent_ += fresh.size();
+  }
+
+  // Call after hear(): how long a pause may be before this question ends.
+  struct Pause {
+    std::size_t frames = QuestionCapture::kPatientEndFrames;
+    bool words = false; // Something was understood, however short.
+  };
+  Pause pause(std::size_t quiet_frames, std::size_t voiced_frames) {
+    if (!charged_) return {};
+    if (asked_ && voiced_frames >= kGoesOnFrames) {
+      asked_ = false;
+      talk_.resume_question();
+    } else if (!asked_ && quiet_frames >= kAskPause) {
+      asked_ = true;
+      talk_.end_question();
+    }
+    if (!asked_) return {};
+    const auto heard = talk_.heard();
+    switch (speech::ending(heard)) {
+      case speech::Ending::question: return {QuestionCapture::kShortestEndFrames, true};
+      case speech::Ending::statement: return {kStatementFrames, true};
+      case speech::Ending::unfinished: return {kUnfinishedFrames, true};
+      default: return {QuestionCapture::kPatientEndFrames, !heard.empty()};
+    }
   }
 
   bool answer(uint64_t epoch, uint64_t now_ms, std::span<const int16_t> recorded,
@@ -74,7 +106,7 @@ class LiveVoice final {
     TurnTrace::begin(static_cast<uint32_t>(recorded.size() / 24U));
     if (!session_.recorded(now_ms, epoch, true, true, time_.load()) ||
         !session_.transcribed(now_ms, epoch, true)) return give_up();
-    talk_.end_question();
+    if (!std::exchange(asked_, false)) talk_.end_question();
     agent_.live_question();
     const uint64_t asked = now_ms;
     bool repeated = false;
@@ -125,6 +157,7 @@ class LiveVoice final {
       session_.stop();
       return give_up();
     }
+    show_feeling();
     Source source(*this);
     const auto played = speaker_.play_source24k(source, now_ms);
     TurnTrace::set(TurnTrace::Part::tts_ms, static_cast<uint32_t>(source.gap_ms));
@@ -137,16 +170,23 @@ class LiveVoice final {
 
   // A cancelled or failed question must not be continued by the service.
   void cancel() {
-    charged_ = false;
+    charged_ = asked_ = false;
     talk_.close();
   }
 
  private:
+  static constexpr std::size_t kFeelingSamples = 24000 / 5;
+  // The face follows the words that are being spoken.
+  void show_feeling() {
+    if (agent_.live_speaking(talk_.heard(), talk_.said()) && ports_.face_changed) ports_.face_changed();
+  }
+
   struct Source final : PcmSource {
     explicit Source(LiveVoice& voice) : voice(voice) {}
     Block next(std::span<int16_t> block) override {
       const auto now = voice.ports_.now_ms();
       voice.run_calls(now);
+      if (length % kFeelingSamples == 0) voice.show_feeling();
       const auto turn = voice.talk_.turn();
       const auto ready = voice.talk_.buffered();
       const bool last = turn != Turn::waiting;
@@ -208,6 +248,7 @@ class LiveVoice final {
   Ports ports_;
   std::size_t sent_ = 0;
   bool charged_ = false;
+  bool asked_ = false; // The service has been told that the question is over.
 };
 
 } // namespace stackchan::standalone

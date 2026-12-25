@@ -252,10 +252,12 @@ class Session {
     deadline_ = safe_add(now, question_window_ms);
     return epoch_;
   }
+  // For sound that is sent while it is spoken.
+  void allow_stories(bool enabled) { record_limit_ms_ = enabled ? 16'000 : 8'000; }
   bool speech_started(uint64_t now, uint64_t epoch) {
     if (!check(now) || !matches(epoch, State::ready)) return false;
     state_ = State::record;
-    deadline_ = safe_add(now, 8000);
+    deadline_ = safe_add(now, record_limit_ms_);
     return true;
   }
   bool recorded(uint64_t now, uint64_t epoch, bool valid_audio,
@@ -352,6 +354,7 @@ class Session {
   uint64_t epoch_ = 0;
   uint64_t last_ms_ = 0;
   uint64_t deadline_ = 0;
+  uint64_t record_limit_ms_ = 8000;
   uint64_t overall_deadline_ = 0;
 };
 

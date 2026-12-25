@@ -161,16 +161,16 @@ struct Fixture {
 
 int main() {
   {
-    Fixture x([]() noexcept -> QuestionCapture::Buffer { return {nullptr,nullptr}; });
+    Fixture x([](size_t) noexcept -> QuestionCapture::Buffer { return {nullptr,nullptr}; });
     assert(!x.controller.arm(x.epoch,1120));
     assert(x.controller.faulted() && x.session.state()==State::stopped);
     assert(x.hardware.mic_on_calls==0 && x.mic.calls==0 && x.api.calls==0);
     assert(x.ledger.reserved_conversations()==0);
   }
   {
-    Fixture x([]() noexcept {
+    Fixture x([](size_t samples) noexcept {
       stop_during_allocation->store(true);
-      return QuestionCapture::allocate_host_pcm();
+      return QuestionCapture::allocate_host_pcm(samples);
     });
     stop_during_allocation=&x.stop;
     assert(!x.controller.arm(x.epoch,1120));

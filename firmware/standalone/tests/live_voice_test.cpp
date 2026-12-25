@@ -150,7 +150,8 @@ struct Robot {
   }
   LiveVoice voice{session, ledger, talk, agent, speaker, stop, consent, time,
                   {[this] { return now(); }, [] { std::this_thread::sleep_for(200us); }, [this] { return lost.load(); },
-                   [this](uint64_t) { connect(); }}};
+                   [this](uint64_t) { connect(); }, [this] { faces.push_back(agent.face()); }}};
+  std::vector<RobotFace> faces;
   std::atomic_bool quit{false};
   std::thread network{[this] {
     while (!quit.load())
@@ -356,6 +357,126 @@ void failures() {
   }
 }
 
+// The real segmenter on scripted sound, 20 ms at a time. Loud and quiet lengths
+// alternate. Returns the pause in ms that ended the question.
+struct Heard {
+  std::size_t pause_ms = 0;
+  bool answered = false;
+  // The words travel in real time while the sound runs faster.
+  bool about(std::size_t ms) const { return pause_ms >= ms && pause_ms < ms + 200; }
+};
+Heard converse(Robot& r, std::initializer_list<int> lengths_ms) {
+  const auto epoch = r.start();
+  QuestionCapture capture;
+  capture.answer_long_questions(true);
+  std::vector<int16_t> frame(QuestionCapture::kFrame);
+  bool loud = true, started = false;
+  const auto step = [&] {
+    std::ranges::fill(frame, static_cast<int16_t>(loud ? 1000 : 3));
+    const auto event = capture.push(frame, false, false);
+    if (event == CaptureResult::speech_started && !std::exchange(started, true))
+      assert(r.voice.question_started(epoch, r.unix_now));
+    r.voice.hear(capture.recorded());
+    if (event == CaptureResult::speech_started) {
+      const auto pause = r.voice.pause(capture.pause_frames(), capture.voice_run());
+      capture.end_after(pause.frames, pause.words);
+    }
+    std::this_thread::sleep_for(loud ? 1ms : 5ms); // Faster than real time.
+    return event == CaptureResult::ready;
+  };
+  for (const int length : lengths_ms) {
+    for (int ms = 0; ms < length; ms += 20)
+      if (step()) goto ready;
+    loud = !loud;
+  }
+  loud = false;
+  while (!step()) {}
+ready:
+  const auto pause = capture.pause_frames() * 20;
+  return {pause, r.voice.answer(epoch, r.now(), capture.audio(), [] { return true; })};
+}
+
+void turn_taking() {
+  {
+    Robot r; // A finished question is answered after a short pause, others wait longer.
+    answer_with(r, {"heard:수도가 어디야?", "said:서울이에요.|pcm:12000|done"});
+    auto result = converse(r, {1000});
+    assert(result.answered && result.about(600) && r.speaker.sound == 12000);
+    answer_with(r, {"heard:오늘 회의했어.", "said:그랬군요.|pcm:12000|done"});
+    assert((result = converse(r, {1000})).answered && result.about(800));
+    answer_with(r, {"heard:회의를 했는데", "said:네.|pcm:12000|done"});
+    assert((result = converse(r, {1000})).answered && result.about(1400));
+    // One short word is enough.
+    answer_with(r, {"heard:응.", "said:좋아요.|pcm:12000|done"});
+    assert((result = converse(r, {120})).answered && result.about(800));
+    assert(r.link.count("activityStart") == 4 && r.link.count("activityEnd") == 4 && r.ledger.live_questions() == 4);
+  }
+  {
+    Robot r; // Going on after a pause takes the first answer back, with its functions.
+    int ends = 0;
+    r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd && ++ends == 1)
+        link.incoming = {"heard:십 초 타이머 맞춰 주는데|timer:10", "done"};
+      else if (text == livewire::kActivityEnd)
+        link.incoming = {"heard:아니 이십 초|timer:20", "done"};
+      if (text.find("\"c1\"") != text.npos) link.incoming.push_back("said:맞췄어요.|pcm:12000|done");
+    };
+    const auto result = converse(r, {1000, 1000, 600});
+    assert(result.answered && ends == 2 && r.speaker.sound == 12000 && r.link.count("toolResponse") == 1);
+    assert(!r.agent.timer_due(r.now() + 15000) && r.agent.timer_due(r.now() + 21000));
+    assert(r.link.count("activityStart") == 2 && r.ledger.live_questions() == 1);
+    // Both parts are one question for the conversation.
+    r.talk.close();
+    while (r.talk.phase() != LiveTalk::Phase::closed) std::this_thread::sleep_for(1ms);
+    r.connect();
+    while (r.talk.phase() != LiveTalk::Phase::open) std::this_thread::sleep_for(1ms);
+    assert(r.link.count("주는데 아니 이십 초") == 1);
+  }
+  {
+    Robot r; // The end of the old answer comes late and must not reach the new one.
+    int ends = 0;
+    r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+      if (text != livewire::kActivityEnd) return;
+      if (++ends == 1) link.incoming = {"heard:내일은|said:내일은 맑|pcm:24000"};
+      else link.incoming = {"said:아요.|pcm:24000", "done", "heard:뭐 하지?|said:산책해요.|pcm:12000", "done"};
+    };
+    assert(converse(r, {1000, 1000, 600}).answered && r.speaker.sound == 12000 && r.talk.said() == "산책해요.");
+  }
+  {
+    Robot r; // A click in the pause changes nothing.
+    answer_with(r, {"heard:몇 시야?|said:세 시예요.|pcm:12000|done"});
+    const auto result = converse(r, {1000, 540, 20});
+    assert(result.answered && r.link.count("activityEnd") == 1 && r.link.count("activityStart") == 1);
+  }
+}
+
+void faces() {
+  Robot r;
+  answer_with(r, {"heard:오늘 힘들었어|said:고생 많았어요.|pcm:12000"});
+  bool more = false;
+  r.speaker.on_block = [&](std::size_t sound) {
+    if (sound < 6000 || std::exchange(more, true)) return;
+    const std::lock_guard<std::mutex> lock(r.link.mutex);
+    r.link.incoming.push_back("said: 그래도 끝나서 다행이에요.|pcm:12000|done");
+  };
+  assert(r.ask() && r.faces == (std::vector{RobotFace::sad, RobotFace::happy}) && r.agent.face() == RobotFace::neutral);
+}
+
+void long_talk() {
+  Kv kv;
+  GptAgent agent;
+  agent.attach(kv);
+  // The longest talk still fits into one setup message.
+  std::string words;
+  for (int i = 0; i < 250; ++i) words += "\"긴";
+  for (unsigned i = 0; i < 15; ++i) agent.live_answered(words, words, 1000 + i);
+  assert(agent.turns() == agent::kLiveTurns);
+  auto setup = agent.live_setup("gemini-4-live", "Puck", 1014 + 25 * 60'000, kUnix);
+  assert(setup && setup->find("25분 전까지 나눈 대화") != setup->npos);
+  setup = agent.live_setup("gemini-4-live", "Puck", 1014 + agent::kLiveIdleMs, kUnix);
+  assert(setup && setup->find("나눈 대화") == setup->npos && agent.turns() == 0);
+}
+
 void limits() {
   Kv kv;
   PersistentGuard ledger(kv);
@@ -415,7 +536,7 @@ int main(int argc, char** argv) {
   const std::string_view only = argc > 1 ? argv[1] : "";
   const std::pair<std::string_view, void (*)()> cases[]{
       {"wire", wire}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
-      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}};
+      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}};
   int ran = 0;
   for (const auto& [name, run] : cases)
     if (only.empty() || only == name) {

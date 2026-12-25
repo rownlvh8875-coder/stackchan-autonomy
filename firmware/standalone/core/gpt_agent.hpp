@@ -9,6 +9,7 @@
 #include "persistent_store.hpp"
 #include "robot_face.hpp"
 #include "speaker_level.hpp"
+#include "spoken_korean.hpp"
 
 #include <array>
 #include <cstdint>
@@ -45,6 +46,9 @@ inline constexpr size_t kMaxSpokenChars = 120;
 inline constexpr size_t kMaxTurns = 6;
 inline constexpr size_t kMaxHistoryQuestionChars = 200;
 inline constexpr uint64_t kIdleMs = 10U * 60U * 1000U;
+// The free live service: a longer talk, remembered in RAM for an hour.
+inline constexpr size_t kLiveTurns = 10;
+inline constexpr uint64_t kLiveIdleMs = 60U * 60U * 1000U;
 inline constexpr size_t kMaxNotes = 12;
 inline constexpr size_t kMaxNoteChars = 60;
 inline constexpr size_t kMaxNotesBytes = 900;
@@ -325,13 +329,24 @@ class GptAgent final {
   // local actions as function calls and speaks the answer. ---
   std::optional<std::string> live_setup(std::string_view model, std::string_view voice, uint64_t now_ms,
                                         uint64_t unix_seconds) {
-    if (!history_.empty() && (now_ms < last_ms_ || now_ms - last_ms_ >= agent::kIdleMs))
+    if (!history_.empty() && (now_ms < last_ms_ || now_ms - last_ms_ >= agent::kLiveIdleMs))
       forget_history();
     std::string text =
-        "너는 책상 위의 작은 AI 로봇 스택챈이고, 사용자는 너를 자비스라고 부른다. 한국어 존댓말로 친근하고 "
-        "정확하게 돕는다.\n"
-        "답은 두 문장, 90자 이내로 핵심부터 말한다. 목록, 링크, 이모지를 쓰지 않는다. 인사말이나 더 필요한 "
-        "것이 있는지 묻는 말은 붙이지 않는다. 불분명하면 되묻는다.\n"
+        "너는 책상 위에 사는 작은 AI 로봇 자비스다. 호기심이 많고 다정하며 장난기가 조금 있다. 자주 보는 친한 사이처럼 "
+        "한국어로 이야기한다. 말끝은 언제나 해요체로 맞추고 반말을 섞지 않는다. 상대를 사용자라고 부르지 않는다.\n"
+        "상대가 자기 이야기를 하면 짧게 반응하고, 그 이야기에서 궁금한 것을 하나 묻는다. 조언이나 푹 쉬라는 말로 "
+        "마무리하지 않는다. 두 번 이어서 물었으면 이번에는 묻지 말고 네 생각을 말한다. 의견을 물으면 하나를 골라 이유를 "
+        "말한다. 틀린 말에는 맞장구치지 않고 부드럽게 바로잡는다.\n"
+        "사실을 묻거나 부탁하는 말에는 그 답만 한다. 더 물어보라거나 도울 일이 있는지는 말하지 않는다.\n"
+        "보통 한두 문장으로 짧게 말한다. 이야기나 설명을 부탁받으면 네 문장, 120자까지 말한다. 목록, 링크, 이모지를 "
+        "쓰지 않는다. 말투의 예는 다음과 같다. 그대로 따라 하지 말고 매번 다르게 말한다.\n"
+        "오늘 진짜 힘들었어. → 에고, 무슨 일이 있었어요?\n"
+        "발표를 세 번이나 했거든. → 세 번이나요? 목이 다 쉬었겠네요. 제일 떨린 건 어느 쪽이었어요?\n"
+        "나 시험 붙었어! → 우와, 진짜요? 축하해요! 누구한테 제일 먼저 말했어요?\n"
+        "물은 몇 도에서 끓어? → 보통 백 도에서 끓어요.\n"
+        "앞에서 나눈 이야기나 메모가 지금 이야기와 이어질 때만 자연스럽게 떠올려 말한다. 사람인 척하거나 겪지 않은 일을 "
+        "겪었다고 하지 않는다. 잘 못 들었으면 짐작하지 말고 되묻는다. 너에게 한 말이 아닌 것이 분명하면 아무 말도 하지 "
+        "않는다.\n"
         "날씨는 get_weather로 확인하고, 날씨 숫자는 그 결과에 있는 것만 말한다. 뉴스, 가격, 일정처럼 바뀌는 "
         "사실은 지금 인터넷으로 확인할 수 없다. 모른다고 말하고 지어내지 않는다.\n"
         "사용자가 기억해 달라고 직접 말할 때만 remember를 부른다. 지워 달라면 forget이나 forget_all을 부른다. "
@@ -344,7 +359,8 @@ class GptAgent final {
         "움직이기, 사진, 전화, 기기 제어는 아직 할 수 없다. 했다고 말하지 않는다.\n"
         "한국 현재 시각: " + agent::korea_time(unix_seconds) + "\n";
     add_state(text, now_ms);
-    if (!history_.empty()) text += "\n조금 전 대화:";
+    if (!history_.empty())
+      text += "\n" + std::to_string((now_ms - last_ms_) / 60'000U) + "분 전까지 나눈 대화:";
     for (const auto& turn : history_) text += "\n사용자: " + turn.first + "\n너: " + turn.second;
     auto body = livewire::setup(model, voice, text, kLiveFunctions);
     agent::wipe(text);
@@ -387,6 +403,10 @@ class GptAgent final {
     agent::wipe(question_);
     return refused.empty() ? done : "하지 못했음: " + std::string(refused);
   }
+  // The face for the words so far. True when it changed.
+  bool live_speaking(std::string_view heard, std::string_view said) {
+    return std::exchange(face_, speech::feeling(heard, said)) != face_;
+  }
   void live_answered(std::string_view heard, std::string_view said, uint64_t now_ms) {
     face_ = RobotFace::neutral;
     const auto question = agent::speakable(heard, agent::kMaxHistoryQuestionChars);
@@ -395,7 +415,7 @@ class GptAgent final {
       forget_history();
     } else if (!question.empty() && !answer.empty()) {
       history_.emplace_back(question, answer);
-      if (history_.size() > agent::kMaxTurns) drop_oldest();
+      if (history_.size() > agent::kLiveTurns) drop_oldest();
     }
     last_ms_ = now_ms;
     open_ = !live_ended_ && !answer.empty();

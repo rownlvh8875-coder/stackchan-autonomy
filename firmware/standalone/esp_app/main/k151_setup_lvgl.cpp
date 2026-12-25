@@ -314,12 +314,14 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_s
   if (!voice_approved_ || !attached() || !panel_->stop_input_handed_off_) return false;
   if ((status == K151VoiceStatus::budget_wait) != (wait_seconds != 0) || wait_seconds > 86400)
     return false;
-  if (voice_status_ == status && displayed_wait_seconds_ == wait_seconds) return !stop_.load();
+  if (voice_status_ == status && displayed_wait_seconds_ == wait_seconds && displayed_face_ == face)
+    return !stop_.load();
   if (!voice_status_ && status != K151VoiceStatus::connecting &&
       status != K151VoiceStatus::checking_budget) return false;
   if (!screen_.show(*panel_, status, wait_seconds, face) || stop_.load()) return false;
   voice_status_ = status;
   displayed_wait_seconds_ = wait_seconds;
+  displayed_face_ = face;
   return true;
 }
 

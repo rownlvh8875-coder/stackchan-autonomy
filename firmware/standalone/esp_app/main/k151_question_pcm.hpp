@@ -10,8 +10,7 @@ namespace stackchan::standalone {
 
 // Supply this allocator to the K151 turn coordinator before arming the mic.
 // A failed allocation or placement check must never spill into internal RAM.
-inline QuestionCapture::Buffer k151_allocate_question_pcm() noexcept {
-  constexpr size_t count = QuestionCapture::kMaxSamples;
+inline QuestionCapture::Buffer k151_allocate_question_pcm(size_t count) noexcept {
   QuestionCapture::Buffer pcm{
       static_cast<int16_t*>(heap_caps_malloc(count * sizeof(int16_t),
                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),

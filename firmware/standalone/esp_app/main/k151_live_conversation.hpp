@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <functional>
 #include <string>
 
 namespace stackchan::standalone {
@@ -21,7 +22,7 @@ class K151LiveConversation final {
   K151LiveConversation(Session& session, PersistentGuard& ledger, GptAgent& agent, VoiceSpeakerPort& speaker,
                        const K151WifiTimePort& network, const std::atomic_bool& owner,
                        const std::atomic_bool& consent, const std::atomic_bool& stop,
-                       const std::atomic_bool& trusted_time);
+                       const std::atomic_bool& trusted_time, std::function<void()> face_changed);
   ~K151LiveConversation();
   bool start(std::string model);
   // Connect as soon as the robot listens, while the owner is still speaking.

@@ -87,16 +87,26 @@ class VoiceTurnCoordinator final {
       speech_started_ = true;
       if (live_ && !live_->question_started(epoch_, unix_seconds)) return abort();
     }
-    if (live_) live_->hear(capture_.recorded());
+    if (live_) {
+      live_->hear(capture_.recorded());
+      if (event == CaptureResult::speech_started) {
+        const auto pause = live_->pause(capture_.pause_frames(), capture_.voice_run());
+        capture_.end_after(pause.frames, pause.words);
+      }
+    }
     if (event == CaptureResult::ready) {
       if (!speech_started_ || session_.state() != State::record ||
           !audio_.capture_end() || !ready(live_readiness))
         return abort();
       active_ = false; // No more microphone reads while cloud stages run.
+      const auto paused = static_cast<uint32_t>(capture_.pause_frames() * 20U);
       const bool okay = live_ ?
           live_->answer(epoch_, now_ms, capture_.recorded(), live_readiness) :
           entry_.answer_captured(capture_, epoch_, now_ms, unix_seconds, models, live_readiness);
-      if (live_) capture_.reset();
+      if (live_) {
+        capture_.reset();
+        TurnTrace::set(TurnTrace::Part::stt_ms, paused);
+      }
       if (!okay) return recoverable(live_readiness, now_ms) ? VoiceTurnStep::failed : abort();
       return VoiceTurnStep::answered;
     }
@@ -113,7 +123,11 @@ class VoiceTurnCoordinator final {
     capture_.answer_long_questions(enabled);
   }
   // Sends the question while it is spoken instead of in three steps afterwards.
-  void use_live(LiveVoice* live) { live_ = live; }
+  void use_live(LiveVoice* live) {
+    live_ = live;
+    capture_.allow_stories(live != nullptr);
+    session_.allow_stories(live != nullptr);
+  }
   bool faulted() const { return faulted_; }
   bool active() const { return active_; }
   bool has_question_audio() const { return !capture_.audio().empty(); }

@@ -90,7 +90,7 @@ class LiveTalk final {
  public:
   enum class Phase : uint8_t { closed, opening, open };
   enum class Turn : uint8_t { none, hearing, waiting, done, failed };
-  static constexpr std::size_t kQuestionSamples = 9 * 16000;
+  static constexpr std::size_t kQuestionSamples = 17 * 16000;
   static constexpr std::size_t kAnswerSamples = 10 * 24000;
   // Stop reading below this much room. The connection then holds the rest back.
   static constexpr std::size_t kReadRoom = 3 * 24000;
@@ -151,6 +151,23 @@ class LiveTalk final {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (turn_ == Turn::hearing) turn_ = Turn::waiting;
     end_wanted_ = turn_ == Turn::waiting;
+  }
+  // The owner goes on after end_question(). The answer so far is forgotten, and
+  // what was heard stays part of the question.
+  void resume_question() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (turn_ != Turn::waiting && turn_ != Turn::done) return;
+    if (!std::exchange(end_wanted_, false)) {
+      start_wanted_ = true;
+      if (turn_ == Turn::waiting) stale_ = true;
+    }
+    turn_ = Turn::hearing;
+    resumed_ = true;
+    answer_.clear();
+    calls_.clear();
+    replies_.clear();
+    wipe(said_);
+    called_ = alive_ = false;
   }
   Turn turn() const {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -278,19 +295,25 @@ class LiveTalk final {
       return false;
     }
     // A slow look-up must not hold the lock.
-    for (auto& call : news.calls) {
-      const auto found = look_up_ ? look_up_(call) : std::nullopt;
-      const std::lock_guard<std::mutex> lock(mutex_);
-      if (found) replies_.push_back(livewire::tool_response(call.id, call.name, *found));
-      else calls_.push_back(std::move(call));
-    }
+    std::vector<std::optional<std::string>> found;
+    for (const auto& call : news.calls) found.push_back(look_up_ ? look_up_(call) : std::nullopt);
     const std::lock_guard<std::mutex> lock(mutex_);
     if (news.setup_complete && phase_ == Phase::opening) phase_ = Phase::open;
     if (news.going_away) going_away_ = true;
-    if (turn_ == Turn::waiting) {
+    if (turn_ == Turn::waiting && !news.heard.empty()) stale_ = false;
+    if (stale_ || turn_ != Turn::waiting) {
+      // The end of an answer that the owner talked over. Words are still theirs.
+      if (turn_ == Turn::hearing) hear_words(news.heard);
+      if (news.turn_complete) stale_ = false;
+    } else {
+      for (std::size_t i = 0; i < news.calls.size(); ++i) {
+        auto& call = news.calls[i];
+        if (found[i]) replies_.push_back(livewire::tool_response(call.id, call.name, *found[i]));
+        else calls_.push_back(std::move(call));
+      }
       alive_ |= !news.heard.empty() || !news.said.empty() || !pcm_.empty() || !news.calls.empty() ||
                 news.turn_complete;
-      if (heard_.size() + news.heard.size() <= kMaxTranscript) heard_ += news.heard;
+      hear_words(news.heard);
       if (said_.size() + news.said.size() <= kMaxTranscript) said_ += news.said;
       if (!pcm_.empty() && !answer_.push(pcm_)) turn_ = Turn::failed;
       if (!news.calls.empty()) called_ = true;
@@ -306,7 +329,7 @@ class LiveTalk final {
     link_.close();
     const std::lock_guard<std::mutex> lock(mutex_);
     phase_ = Phase::closed;
-    going_away_ = false;
+    going_away_ = stale_ = false;
     replies_.clear();
     calls_.clear();
     if (failed && (turn_ == Turn::hearing || turn_ == Turn::waiting)) turn_ = Turn::failed;
@@ -321,7 +344,14 @@ class LiveTalk final {
     wipe_text();
     start_wanted_ = end_wanted_ = called_ = alive_ = false;
   }
+  void hear_words(const std::string& words) {
+    if (heard_.size() + words.size() + 1 > kMaxTranscript || words.empty()) return;
+    if (resumed_ && !heard_.empty()) heard_ += ' ';
+    resumed_ = false;
+    heard_ += words;
+  }
   void wipe_text() {
+    resumed_ = false;
     wipe(heard_);
     wipe(said_);
   }
@@ -346,6 +376,8 @@ class LiveTalk final {
   std::string setup_, heard_, said_;
   bool open_wanted_ = false, close_wanted_ = false;
   bool start_wanted_ = false, end_wanted_ = false, called_ = false, going_away_ = false, alive_ = false;
+  // An answer was talked over, and its end has not arrived. A question goes on.
+  bool stale_ = false, resumed_ = false;
   PcmRing question_, answer_;
   std::deque<LiveCall> calls_;
   std::deque<std::string> replies_;
