@@ -4,6 +4,8 @@
 #include "robot_name.hpp"
 
 #undef NDEBUG
+#include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <esp_mn_models.h>
@@ -41,7 +43,12 @@ int threshold(model_iface_data_t*, float value) {
   assert(value > 0 && value < 1);
   return -1; // As the library does: the logarithm of the threshold.
 }
-esp_mn_state_t detect(model_iface_data_t*, int16_t*) { return state; }
+int detects = 0, heard = 0;
+esp_mn_state_t detect(model_iface_data_t*, int16_t* pcm) {
+  ++detects;
+  heard = pcm[1];
+  return state;
+}
 void destroy(model_iface_data_t*) { calls += 'd'; }
 void clean(model_iface_data_t*) { calls += 'x'; }
 esp_mn_results_t* get_results(model_iface_data_t*) { return &results; }
@@ -126,7 +133,25 @@ int main(int argc, char** argv) {
     if (ok) {
       assert(calls == "mcaput" && port.format().chunk_samples == 512 && port.format().sample_rate_hz == 16000);
       std::vector<int16_t> pcm(512);
-      assert(port.detect(pcm) == NativeWakeResult::none && calls == "mcaput");
+      const auto sound = [&](int mark, int size) { // A click of the given size, and a mark to follow.
+        std::fill(pcm.begin(), pcm.end(), int16_t(0));
+        pcm[1] = int16_t(mark);
+        pcm[300] = int16_t(size);
+        return std::span<int16_t>(pcm);
+      };
+      for (int i = 0; i < 39; ++i) assert(port.detect(sound(i, 0)) == NativeWakeResult::none);
+      assert(detects == 39 && heard == 38 && calls == "mcaput");
+      // Quiet for 1.3 s: start afresh once and rest.
+      for (int i = 0; i < 100; ++i) assert(port.detect(sound(i, 0)) == NativeWakeResult::none);
+      assert(detects == 39 && calls == "mcaputx");
+      // A voice: the four chunks before it come first, one a call.
+      for (int i = 0; i < 8; ++i) {
+        assert(port.detect(sound(1000 + i, 20000)) == NativeWakeResult::none);
+        assert(detects == 40 + i && heard == (i < 4 ? 96 + i : 1000 + i - 4));
+      }
+      assert(port.reset() && calls == "mcaputxx");
+      assert(port.detect(sound(7, 20000)) == NativeWakeResult::none && heard == 7); // Nothing old is left.
+      calls = "mcaput";
       state = ESP_MN_STATE_TIMEOUT; // Starts over without a name.
       assert(port.detect(pcm) == NativeWakeResult::none && calls == "mcaputx");
       state = ESP_MN_STATE_DETECTED;

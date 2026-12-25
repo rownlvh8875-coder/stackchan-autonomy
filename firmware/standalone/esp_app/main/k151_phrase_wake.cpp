@@ -63,6 +63,7 @@ bool K151PhraseWakePort::open(const void* pack) {
   const int chunk = iface_->get_samp_chunksize(data_);
   if (iface_->get_samp_rate(data_) != 16000 || chunk < 160 || chunk > 2048) return false;
   format_ = {16000, static_cast<std::size_t>(chunk), 1, 16};
+  if (!backlog_.open(format_.chunk_samples)) return false;
   phrases_ = esp_mn_commands_alloc(iface_, data_) == ESP_OK;
   if (!phrases_) return false;
   int id = 0;
@@ -82,12 +83,29 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
     fault();
     return NativeWakeResult::error;
   }
-  const auto state = iface_->detect(data_, pcm.data());
+  const auto step = gate_.next(pcm);
+  backlog_.push(pcm);
+  if (step != SpeechGate::Step::listen) {
+    // Every call then starts in a fresh window, and never across its end.
+    if (step == SpeechGate::Step::rest_begins) iface_->clean(data_);
+    backlog_.keep(kBeforeSpeech);
+    return NativeWakeResult::none;
+  }
+  // One chunk a call: the microphone buffer holds only 60 ms. What waits here
+  // after a rest is worked off within a second.
+  const auto state = iface_->detect(data_, backlog_.front().data());
+  backlog_.pop();
   if (state == ESP_MN_STATE_DETECTING) return NativeWakeResult::none;
   const auto* found = state == ESP_MN_STATE_DETECTED ? iface_->get_results(data_) : nullptr;
   const bool named = found && found->num > 0;
   iface_->clean(data_);
+  if (named) forget_sound();
   return named ? NativeWakeResult::detected : NativeWakeResult::none;
+}
+
+void K151PhraseWakePort::forget_sound() {
+  backlog_.keep(0);
+  gate_.wake();
 }
 
 bool K151PhraseWakePort::reset() {
@@ -97,6 +115,7 @@ bool K151PhraseWakePort::reset() {
     return false;
   }
   iface_->clean(data_);
+  forget_sound();
   return true;
 }
 
@@ -113,6 +132,7 @@ void K151PhraseWakePort::close() {
   iface_ = nullptr;
   if (models_) srmodel_host_deinit(models_);
   models_ = nullptr;
+  backlog_.close();
   format_ = {};
 }
 

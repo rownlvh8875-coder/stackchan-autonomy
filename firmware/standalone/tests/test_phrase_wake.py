@@ -36,6 +36,19 @@ def binary(tmp_path_factory):
     return out
 
 
+def test_rest_while_quiet_and_catch_the_first_sound(tmp_path):
+    compiler = shutil.which("g++")
+    if compiler is None:
+        pytest.skip("C++20 compiler required")
+    out = tmp_path / "gate"
+    command = [compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic"]
+    command += ["-I", str(BASE / "core"), str(BASE / "tests/speech_gate_test.cpp")]
+    built = subprocess.run([*command, "-o", str(out)], capture_output=True, text=True, timeout=120)
+    assert built.returncode == 0, built.stderr
+    ran = subprocess.run([str(out)], capture_output=True, text=True, timeout=20)
+    assert ran.returncode == 0, ran.stderr
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_name_listener_lifecycle(binary, case):
     ran = subprocess.run([str(binary), case], capture_output=True, text=True, timeout=20)

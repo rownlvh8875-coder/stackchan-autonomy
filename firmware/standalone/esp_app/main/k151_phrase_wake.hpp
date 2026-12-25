@@ -2,6 +2,8 @@
 #pragma once
 
 #include "native_wake_port.hpp"
+#include "sound_backlog.hpp"
+#include "speech_gate.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -35,6 +37,9 @@ class K151PhraseWakePort final : public NativeWakePort {
   bool allowed() const { return owner_ && owner_->load() && !stop_->load(); }
   bool open(const void* pack);
   void fault();
+  void forget_sound();
+
+  static constexpr std::size_t kBeforeSpeech = 4; // 128 ms.
 
   const std::atomic_bool* owner_ = nullptr;
   const std::atomic_bool* stop_ = nullptr;
@@ -42,6 +47,8 @@ class K151PhraseWakePort final : public NativeWakePort {
   esp_mn_iface_t* iface_ = nullptr;
   model_iface_data_t* data_ = nullptr;
   NativeWakeFormat format_{};
+  SpeechGate gate_;
+  SoundBacklog backlog_;
   bool attempted_ = false;
   bool phrases_ = false;
   bool faulted_ = false;
