@@ -109,9 +109,12 @@ class LiveVoice final {
     if (!std::exchange(asked_, false)) talk_.end_question();
     agent_.live_question();
     const uint64_t asked = now_ms;
+    uint64_t silent_from = now_ms;
     bool repeated = false;
     for (;;) {
       now_ms = ports_.now_ms();
+      // A slow connection is not a silent service. The question waits for it.
+      if (talk_.phase() != LiveTalk::Phase::open) silent_from = now_ms;
       if (!allowed() || (!link_lost() && live_readiness && !live_readiness())) {
         session_.stop();
         return give_up();
@@ -128,7 +131,7 @@ class LiveVoice final {
         finish_conversation(now_ms);
         return closed;
       }
-      const bool silent = turn == Turn::waiting && !talk_.alive() && now_ms - asked >= kSilentMs;
+      const bool silent = turn == Turn::waiting && !talk_.alive() && now_ms - silent_from >= kSilentMs;
       if (!repeated && !link_lost() && ports_.connect && !talk_.alive() && (silent || turn == Turn::failed)) {
         // The same question on a new connection. It was charged once and stays so.
         repeated = true;

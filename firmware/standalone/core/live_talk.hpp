@@ -332,7 +332,8 @@ class LiveTalk final {
     going_away_ = stale_ = false;
     replies_.clear();
     calls_.clear();
-    if (failed && (turn_ == Turn::hearing || turn_ == Turn::waiting)) turn_ = Turn::failed;
+    // A question that waits for the next connection goes on.
+    if (failed && !open_wanted_ && (turn_ == Turn::hearing || turn_ == Turn::waiting)) turn_ = Turn::failed;
     return true;
   }
 

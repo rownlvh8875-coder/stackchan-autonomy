@@ -339,6 +339,28 @@ void failures() {
     assert(r.link.count("audio/pcm;rate=16000") == 40 && r.agent.turns() == 1);
   }
   {
+    Robot r; // A connection that takes nine seconds is used, not started again.
+    r.link.slow_open = 900ms;
+    answer_with(r, {"heard:몇 시야?|said:세 시예요.|pcm:12000|done"});
+    assert(r.ask() && r.link.opens == 1 && r.speaker.sound == 12000);
+  }
+  {
+    Robot r; // The end of an old attempt does not fail the question for the next one.
+    r.link.slow_open = 50ms;
+    r.link.can_open = false;
+    const auto epoch = r.start();
+    while (r.talk.phase() != LiveTalk::Phase::opening) std::this_thread::sleep_for(1ms);
+    r.talk.close();
+    r.connect();
+    assert(r.voice.question_started(epoch, r.unix_now));
+    while (r.link.opens < 1) std::this_thread::sleep_for(1ms);
+    r.link.can_open = true;
+    answer_with(r, {"heard:몇 시야?|said:세 시예요.|pcm:12000|done"});
+    const std::vector<int16_t> speech(24000, 500);
+    r.voice.hear(speech);
+    assert(r.voice.answer(epoch, r.now(), speech, [] { return true; }) && r.link.opens == 2);
+  }
+  {
     Robot r; // Wi-Fi was already gone: nothing is charged.
     r.lost = true;
     assert(!r.ask() && r.session.cloud_failed() && r.ledger.live_questions() == 0);
