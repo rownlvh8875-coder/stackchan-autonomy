@@ -898,7 +898,7 @@ void K151CodecPort::open_ear() {
   if (std::exchange(ear_volume_, volume_) != volume_) talk_over_->forget();
   talk_over_->begin();
   ear_blocks_ = 0;
-  ear_mic_power_ = ear_speaker_power_ = 0;
+  ear_mic_power_ = ear_speaker_power_ = ear_busy_us_ = 0;
   if (!channel_is_idle(rx_)) return;
   ear_open_ = true;
   ear_only = true;
@@ -932,7 +932,10 @@ void K151CodecPort::hear_along() {
       OverTrace::set(OverTrace::Part::fired, ear_blocks_);
     const auto took = static_cast<uint32_t>(esp_timer_get_time() - from);
     if (took > OverTrace::get(OverTrace::Part::slowest_us)) OverTrace::set(OverTrace::Part::slowest_us, took);
+    ear_busy_us_ += took;
   }
+  // The loudspeaker must never wait for this.
+  if (ear_blocks_ > 5 * kSettleBlocks && ear_busy_us_ > uint64_t{ear_blocks_} * kMostEarUs) close_ear();
 }
 
 void K151CodecPort::close_ear() {
