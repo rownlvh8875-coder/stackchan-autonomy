@@ -7,6 +7,7 @@
 #include "k151_camera.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
+#include "k151_talk_over.hpp"
 #include "turn_trace.hpp"
 #include <ctime>
 #include <esp_timer.h>
@@ -178,7 +179,7 @@ bool K151VoiceRuntime::start_live() {
                                                  [this] { return codec_.talked_over(); });
   if (!ledger_.use_live_limits() || !live_->start(models_.speech)) return false;
   turn_.use_live(&live_->voice());
-  (void)codec_.listen_while_speaking(); // Without it, answers cannot be interrupted.
+  (void)codec_.listen_while_speaking(k151_hear_talk_over); // Without it, answers cannot be interrupted.
   return true;
 }
 

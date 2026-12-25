@@ -14,12 +14,6 @@
 #include <tuple>
 #include <utility>
 
-// This runs a hundred times a second next to the loudspeaker. The firmware is
-// otherwise compiled for debugging.
-#ifdef __XTENSA__
-#pragma GCC push_options
-#pragma GCC optimize("O2")
-#endif
 namespace stackchan::standalone {
 
 class TalkOver final {
@@ -27,10 +21,12 @@ class TalkOver final {
   static constexpr std::size_t kBlock = 240;               // 10 ms at 24 kHz.
   static constexpr std::size_t kHop = kBlock / 2;          // The same at 12 kHz.
   static constexpr std::size_t kFrame = 256, kBins = kFrame / 2 + 1, kBands = 8;
-  static constexpr std::size_t kParts = 8;                 // The filter covers 80 ms.
+  static constexpr std::size_t kParts = 6;                 // The filter covers 60 ms.
   // Band edges in bins of 46.9 Hz: 330 Hz to 5.2 kHz. The small loudspeaker plays
   // little below that, and voices have little above.
   static constexpr std::array<std::size_t, kBands + 1> kEdges{7, 11, 16, 22, 30, 42, 59, 81, 112};
+  // Only these bins are filtered.
+  static constexpr std::size_t kFirst = kEdges[0] - 1, kEnd = kEdges[kBands] + 1;
 
   struct Settings {
     float margin = 5.0F;      // Power ratio over the echo that is usually left: 7 dB.
@@ -72,6 +68,7 @@ class TalkOver final {
     for (auto* history : {&far_, &rest_}) history->fill(0);
     for (auto* history : {&mic_in_, &far_in_}) history->fill(0);
     for (auto& part : x_) part.fill({});
+    power_.fill(0);
     tail_.fill(0);
     evidence_ = most_ = 0;
     filled_ = 0;
@@ -144,6 +141,7 @@ class TalkOver final {
   static constexpr float kStartLeft = 0.01F, kLoudest = 1e12F;
   static constexpr float kSounding = 2000.0F; // Mean power of a band, in units of samples squared.
   static constexpr unsigned kNoiseBlocks = 100;
+  static constexpr float kFades = 1.0F - 1.0F / static_cast<float>(kParts);
 
   void halve(Input& in, std::span<const int16_t, kBlock> fresh, std::span<float, kHop> out) const {
     std::copy(in.end() - (kTaps - 1), in.end(), in.begin());
@@ -194,12 +192,15 @@ class TalkOver final {
     newest_ = (newest_ + kParts - 1) % kParts;
     for (std::size_t i = 0; i < kFrame; ++i) work_[i] = {far_[i], 0};
     transform();
-    for (std::size_t k = 0; k < kBins; ++k) x_[newest_][k] = work_[k];
+    for (std::size_t k = kFirst; k < kEnd; ++k) {
+      const Complex x = x_[newest_][k] = work_[k];
+      power_[k] = kFades * power_[k] + x.re * x.re + x.im * x.im;
+    }
     Spectrum guess{};
     for (std::size_t p = 0; p < kParts; ++p) {
       const auto& x = x_[(newest_ + p) % kParts];
       const auto& w = w_[p];
-      for (std::size_t k = 0; k < kBins; ++k) {
+      for (std::size_t k = kFirst; k < kEnd; ++k) {
         guess[k].re += x[k].re * w[k].re - x[k].im * w[k].im;
         guess[k].im += x[k].re * w[k].im + x[k].im * w[k].re;
       }
@@ -219,16 +220,18 @@ class TalkOver final {
     for (std::size_t i = 0; i < kFrame; ++i) work_[i] = {i < kFrame - kHop ? 0.0F : rest[i - (kFrame - kHop)], 0};
     transform();
     std::size_t band = 0;
-    for (std::size_t k = 0; k < kBins; ++k) {
+    for (std::size_t k = kFirst; k < kEnd; ++k) {
       while (band + 1 < kBands && k >= kEdges[band + 1]) ++band;
-      float power = 0;
-      for (const auto& x : x_) power += x[k].re * x[k].re + x[k].im * x[k].im;
-      const float step = settings_.step * trust_[band] / (power + 1e6F);
-      const Complex e{work_[k].re * step, work_[k].im * step};
-      for (std::size_t p = 0; p < kParts; ++p) {
-        const Complex x = x_[(newest_ + p) % kParts][k];
-        w_[p][k].re += x.re * e.re + x.im * e.im;
-        w_[p][k].im += x.re * e.im - x.im * e.re;
+      const float step = settings_.step * trust_[band] / (power_[k] + 1e6F);
+      work_[k] = {work_[k].re * step, work_[k].im * step};
+    }
+    for (std::size_t p = 0; p < kParts; ++p) {
+      const auto& part = x_[(newest_ + p) % kParts];
+      auto& w = w_[p];
+      for (std::size_t k = kFirst; k < kEnd; ++k) {
+        const Complex x = part[k], e = work_[k];
+        w[k].re += x.re * e.re + x.im * e.im;
+        w[k].im += x.re * e.im - x.im * e.re;
       }
     }
     if (worse) {
@@ -244,7 +247,7 @@ class TalkOver final {
     for (std::size_t i = 0; i < kFrame; ++i)
       work_[i] = i < kHop ? Complex{work_[i].re / static_cast<float>(kFrame), -work_[i].im / static_cast<float>(kFrame)} : Complex{};
     transform();
-    for (std::size_t k = 0; k < kBins; ++k) std::tie(one[k], two[k]) = both(k);
+    for (std::size_t k = kFirst; k < kEnd; ++k) std::tie(one[k], two[k]) = both(k);
   }
   void start_over(std::span<const float, kHop> near) {
     for (auto& part : w_) part.fill({});
@@ -275,6 +278,7 @@ class TalkOver final {
   std::array<Complex, kFrame> work_{};
   std::array<Complex, kFrame / 2> turn_{};
   std::array<Spectrum, kParts> x_{}, w_{};
+  std::array<float, kBins> power_{};
   std::array<float, kBands> left_{}, tail_{}, usual_{}, lowest_{}, before_{}, trust_{};
   int evidence_ = 0, most_ = 0, enough_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0;
@@ -282,6 +286,3 @@ class TalkOver final {
 };
 
 } // namespace stackchan::standalone
-#ifdef __XTENSA__
-#pragma GCC pop_options
-#endif

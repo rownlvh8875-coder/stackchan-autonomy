@@ -868,8 +868,10 @@ bool K151CodecPort::speaker_on(const std::atomic_bool& consent) {
   return true;
 }
 
-bool K151CodecPort::listen_while_speaking() {
+bool K151CodecPort::listen_while_speaking(HearTalkOver hear) {
   if (talk_over_) return true;
+  if (!hear) return false;
+  hear_talk_over_ = hear;
   void* memory = heap_caps_malloc(sizeof(TalkOver), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!memory) return false;
   talk_over_ = {new (memory) TalkOver, [](TalkOver* used) {
@@ -928,7 +930,7 @@ void K151CodecPort::hear_along() {
       ear_speaker_power_ += static_cast<uint64_t>(int32_t{speaker[i]} * speaker[i]);
     }
     const auto from = esp_timer_get_time();
-    if (talk_over_->hear(mic, speaker) && !std::exchange(talked_over_, true))
+    if (hear_talk_over_(*talk_over_, mic, speaker) && !std::exchange(talked_over_, true))
       OverTrace::set(OverTrace::Part::fired, ear_blocks_);
     const auto took = static_cast<uint32_t>(esp_timer_get_time() - from);
     if (took > OverTrace::get(OverTrace::Part::slowest_us)) OverTrace::set(OverTrace::Part::slowest_us, took);

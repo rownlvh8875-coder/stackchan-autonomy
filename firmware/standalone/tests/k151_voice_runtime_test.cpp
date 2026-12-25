@@ -791,7 +791,8 @@ bool K151CodecPort::wait_for_tx_tail(const std::atomic_bool&, const std::atomic_
 bool K151CodecPort::drain_output_before_mute() {
   return std::exchange(pending_pcm, false) && amp_open;
 }
-bool K151CodecPort::listen_while_speaking() { std::abort(); } // Only with the live service.
+bool k151_hear_talk_over(TalkOver&, std::span<const int16_t, 240>, std::span<const int16_t, 240>) { std::abort(); }
+bool K151CodecPort::listen_while_speaking(HearTalkOver) { std::abort(); } // Only with the live service.
 void K151CodecPort::interruption_meant(bool) { std::abort(); }
 bool K151CodecPort::speaker_off(const std::atomic_bool*) { amp_open = false; return true; }
 bool K151CodecPort::shutdown() {
