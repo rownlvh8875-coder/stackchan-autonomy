@@ -127,7 +127,7 @@ def exercise_one_turn(
             return False
         say(
             "로봇 화면의 한 턴 범위를 확인한 뒤 화면을 1초 눌렀다 떼세요. "
-            "'하이 스택챈 하고 불러 주세요'가 나오면 Hi StackChan을 한 번 말하고, "
+            "'자비스 하고 불러 주세요'가 나오면 자비스을 한 번 말하고, "
             "'말씀하세요'가 나오면 짧은 질문 한 문장을 말하세요."
         )
         say("USB를 분리한 동안 로봇 답변과 시험이 끝났어요를 확인하면 Y, 실패하면 N을 누르세요.")
@@ -205,7 +205,7 @@ def exercise_reboot_trial(
         if not confirm(
             "before_reboot",
             "TRIAL: ONE PAID TURN에서 앞면을 1초 눌렀다 떼세요. "
-            "화면 안내에 맞춰 Hi StackChan과 짧은 질문을 한 번씩 말하세요. "
+            "화면 안내에 맞춰 자비스과 짧은 질문을 한 번씩 말하세요. "
             "답변을 들은 뒤 전원을 껐다가 다시 켜 주세요 표시를 확인하세요.",
             120,
             "1",
@@ -228,22 +228,22 @@ def exercise_reboot_trial(
             "Enter your unlock code가 보이면 로봇 화면에서 저장한 코드를 입력하세요. "
             "TRIAL: TWO PAID TURNS가 나오면 앞면을 1초 눌렀다 떼고 "
             "이전 기록을 확인했어요(이전 예산 확인)와 "
-            "이후 '하이 스택챈' 대기 화면을 확인하세요.",
+            "이후 '자비스' 대기 화면을 확인하세요.",
             180,
             "2",
         ):
             return False
         if not confirm(
             "after_reboot_first",
-            "재부팅 뒤 첫 Hi StackChan과 질문을 한 번씩 말하세요. "
-            "답변을 끝까지 듣고 '하이 스택챈' 대기로 돌아오는지 확인하세요.",
+            "재부팅 뒤 첫 자비스과 질문을 한 번씩 말하세요. "
+            "답변을 끝까지 듣고 '자비스' 대기로 돌아오는지 확인하세요.",
             120,
             "3",
         ):
             return False
         return confirm(
             "after_reboot_second",
-            "다시 Hi StackChan과 질문을 한 번씩 말하세요. "
+            "다시 자비스과 질문을 한 번씩 말하세요. "
             "답변을 끝까지 듣고 시험이 끝났어요 표시를 확인하세요.",
             120,
             "4",

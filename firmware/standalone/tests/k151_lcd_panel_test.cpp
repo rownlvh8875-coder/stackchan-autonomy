@@ -808,17 +808,17 @@ int main(int argc, char** argv) {
                                 true, false, true));
           assert(setup.present_voice_status(Status::connecting) && transmitted_rows == 240);
           const bool normal = scenario == "review_voice_status";
-          assert(canvas_live && shows("와이파이 연결 중") && shows("화면을 누르면 멈춰요"));
+          assert(canvas_live && shows("와이파이 연결 중") && shows("누르면 멈추고, 다시 누르면 켜져요"));
           if (!normal) {
             // A stop or a wrong row count while the state changes ends the screen.
             assert(!setup.present_voice_status(Status::listening) && rendered_bands);
             assert(!setup.present_voice_status(Status::question));
           } else {
             assert(setup.present_owner_storage_status(K151OwnerStorageStatus::verified));
-            assert(shows("설정을 로봇에 저장했어요") && !shows("화면을 누르면 멈춰요"));
+            assert(shows("설정을 로봇에 저장했어요") && !shows("누르면 멈추고, 다시 누르면 켜져요"));
             const std::array<std::pair<Status, std::string_view>, 16> states{{
                 {Status::synchronizing_time, "시계 맞추는 중"}, {Status::starting_audio, "들을 준비 하는 중"},
-                {Status::listening, "“하이 스택챈” 하고 불러 주세요"}, {Status::awaiting_quiet, "네, 잠깐만요"},
+                {Status::listening, "“자비스” 하고 불러 주세요"}, {Status::awaiting_quiet, "네, 잠깐만요"},
                 {Status::question, "말씀하세요"}, {Status::recording, "듣고 있어요"},
                 {Status::transcribing, "알아듣는 중"}, {Status::generating, "생각하는 중"},
                 {Status::synthesizing, "말할 준비 하는 중"}, {Status::playing, ""}, {Status::returning, ""},
@@ -844,8 +844,8 @@ int main(int argc, char** argv) {
             assert(setup.present_voice_status(Status::listening) && face_step);
             const auto drawn = acknowledged_stripes;
             assert(setup.present_voice_status(Status::playing, 0, RobotFace::happy));
-            assert(acknowledged_stripes == drawn && shows("“하이 스택챈” 하고 불러 주세요"));
-            assert(face_step(face_context) && acknowledged_stripes > drawn && !shows("“하이 스택챈” 하고 불러 주세요"));
+            assert(acknowledged_stripes == drawn && shows("“자비스” 하고 불러 주세요"));
+            assert(face_step(face_context) && acknowledged_stripes > drawn && !shows("“자비스” 하고 불러 주세요"));
             unsigned moved = 0;
             for (int i = 0; i < 40; ++i) {
               clock_us += 50'000;

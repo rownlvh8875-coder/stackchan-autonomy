@@ -14,6 +14,9 @@
 #include "k151_scps_usb.hpp"
 #include "audio_wipe.hpp"
 #include "head_terminal_report.hpp"
+#include "board_evidence.hpp"
+#include "k151_board_bus.hpp"
+#include "touch_again.hpp"
 
 #include <driver/usb_serial_jtag.h>
 #include <bootloader_random.h>
@@ -32,6 +35,7 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <psa/crypto.h>
+#include <atomic>
 #include <utility>
 
 #include <cstdio>
@@ -92,7 +96,7 @@ K151ConversationBootFacts observe_boot(const K151ConversationPolicy& policy) {
   return facts;
 }
 
-void report_terminal_usb(const void* data, size_t size) {
+void report_terminal_usb(const void* data, size_t size, unsigned repeats = 40) {
   // Only publish the same fixed verdict so the PC can open the port after boot.
   // This driver never reads, sends a handshake, or accesses credentials.
   usb_serial_jtag_driver_config_t config{};
@@ -100,7 +104,7 @@ void report_terminal_usb(const void* data, size_t size) {
   config.tx_buffer_size = 256;
   if (usb_serial_jtag_is_driver_installed() || usb_serial_jtag_driver_install(&config) != ESP_OK)
     return;
-  for (unsigned repeat = 0; repeat < 40; ++repeat) {
+  for (unsigned repeat = 0; repeat < repeats; ++repeat) {
     const int written = usb_serial_jtag_write_bytes(data, size, pdMS_TO_TICKS(25));
     if (written != 0 && written != static_cast<int>(size)) break;
     vTaskDelay(pdMS_TO_TICKS(250));
@@ -205,7 +209,7 @@ RTC_NOINIT_ATTR std::uint32_t restart_count;
 
 // A lost Wi-Fi link or time sync ends the session. With installed settings the
 // robot starts again by itself. A restart never sends a question. The physical
-// STOP keeps the robot off until power is cycled.
+// STOP keeps the robot off until the owner touches the screen again.
 // Ten seconds of the same line, so a PC that reopens the port still sees it.
 void report_end(bool released) {
   const auto code = EndTrace::read();
@@ -216,7 +220,9 @@ void report_end(bool released) {
       unsigned(code[2]), unsigned(code[3]), unsigned(code[4]), unsigned(code[5]),
       unsigned(code[6]), unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
       unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-  if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);
+  // After a touch the owner may want the robot back at once.
+  if (size > 0 && size < int(sizeof(line)))
+    report_terminal_usb(line, size, K151DisplayStop::pressed() ? 4 : 40);
 }
 
 [[noreturn]] void restart_after_failure() {
@@ -229,6 +235,48 @@ void report_end(bool released) {
   ESP_LOGW(kTag, "K151 session ended; restarting in %u s", wait_seconds);
   vTaskDelay(pdMS_TO_TICKS(wait_seconds * 1000));
   esp_restart();
+}
+
+// A loop that hangs would leave a robot that looks awake and never answers.
+std::atomic<std::uint32_t> main_loop_rounds{0};
+LoopWatch loop_watch;
+esp_timer_handle_t loop_timer = nullptr;
+
+void watch_main_loop() {
+  esp_timer_create_args_t config{};
+  config.callback = [](void*) {
+    if (loop_watch.stuck(main_loop_rounds.load())) esp_restart();
+  };
+  config.dispatch_method = ESP_TIMER_TASK;
+  config.name = "loop_watch";
+  config.skip_unhandled_events = true;
+  if (esp_timer_create(&config, &loop_timer) == ESP_OK)
+    (void)esp_timer_start_periodic(loop_timer, LoopWatch::kCheckSeconds * 1'000'000ULL);
+}
+void unwatch_main_loop() {
+  if (loop_timer) (void)esp_timer_stop(loop_timer);
+}
+
+// The owner touched the screen to stop. Everything is released and the screen is
+// dark. A second touch starts the robot again; nothing else does.
+[[noreturn]] void wait_for_second_touch() {
+  i2c_master_bus_handle_t bus = nullptr;
+  i2c_master_dev_handle_t touch = nullptr;
+  i2c_device_config_t device{};
+  device.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  device.device_address = k151::kProbeAddresses[k151::index(k151::Device::touch_ft6336)];
+  device.scl_speed_hz = 100'000;
+  const bool sensor = k151::open_board_bus(bus) &&
+      i2c_master_bus_add_device(bus, &device, &touch) == ESP_OK;
+  TouchAgain again;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(TouchAgain::kSampleMs));
+    constexpr std::uint8_t reg = 0x02;
+    std::uint8_t contacts{};
+    const bool read = sensor &&
+        i2c_master_transmit_receive(touch, &reg, 1, &contacts, 1, 30) == ESP_OK;
+    if (again.sample(read ? contacts & 0x0f : -1)) esp_restart();
+  }
 }
 
 bool run_conversation(const K151AdmittedConversation& approval,
@@ -270,10 +318,14 @@ bool run_conversation(const K151AdmittedConversation& approval,
 
   using Phase = K151ConversationOwner::Phase;
   RunReport report;
-  if (owner.installed_setup()) report.start();
+  if (owner.installed_setup()) {
+    report.start();
+    watch_main_loop();
+  }
   std::int64_t operating_since_us = 0;
   for (;;) {
     const auto progress = owner.poll();
+    main_loop_rounds.fetch_add(1);
     report.update(progress.phase, owner.voice_status());
     // Only a minute of real operation ends the slower restart steps.
     if (progress.phase == Phase::voice && progress.voice != NativeVoiceStep::waiting_network) {
@@ -390,9 +442,11 @@ extern "C" void app_main() {
   const bool released = run_conversation(*approval, facts.factory_identity_sha256);
   armed = false;
   if (K151ConversationOwner::instance().installed_setup()) {
+    unwatch_main_loop();
     report_end(released);
     // A software reset is also the only way out of an unverified cleanup.
     if (!K151DisplayStop::pressed()) restart_after_failure();
+    if (released) wait_for_second_touch();
   }
   if (released) {
     const auto& owner = K151ConversationOwner::instance();

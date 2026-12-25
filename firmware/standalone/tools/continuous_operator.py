@@ -143,7 +143,7 @@ def _setup(args, files, present, reboot_installed):
             print(
                 "USB 설정 전송을 마쳤습니다. 로봇에 표시된 잠금 코드를 따로 적고 Saved를 눌렀다 떼세요. "
                 "PAID OPENAI VOICE에서 화면을 1초 누르고 떼면 저장을 진행합니다. "
-                "'설정을 로봇에 저장했어요'와 '하이 스택챈'이 보이면 USB를 뽑으세요. "
+                "'설정을 로봇에 저장했어요'와 '자비스'이 보이면 USB를 뽑으세요. "
                 "호출 후 '네, 잠깐만요' 동안 조용히 기다리고 '말씀하세요'가 뜨면 질문하세요."
             )
             return True

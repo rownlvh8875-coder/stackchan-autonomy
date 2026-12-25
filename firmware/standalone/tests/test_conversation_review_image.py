@@ -24,7 +24,7 @@ ONE_TURN = b"K151_CONVERSATION_LOCAL_RELEASE_ONE_PAID_TURN\0"
 DEVICE_OBSERVED = b"K151_CONVERSATION_LOCAL_RELEASE_ONE_PAID_TURN_DEVICE_OBSERVED\0"
 CONTINUOUS = b"K151_CONVERSATION_LOCAL_RELEASE_CONTINUOUS\0"
 REBOOT_TRIAL = b"K151_CONVERSATION_LOCAL_RELEASE_REBOOT_TRIAL\0"
-STATUS = "“하이 스택챈” 하고 불러 주세요\0시험이 끝났어요\0".encode()
+STATUS = "“자비스” 하고 불러 주세요\0시험이 끝났어요\0".encode()
 ROUTE = b"/v1/realtime?model=gpt-realtime-2.1-mini\0"
 OWNER_ROUTE = b"/v1/realtime?model=\0"
 POLICY_B = b"functional_evidence_accepted_by_owner\0"

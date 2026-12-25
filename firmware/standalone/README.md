@@ -2,7 +2,7 @@
 
 **One standalone K151 voice turn verified. Always-on installation on hold.**
 
-The standalone voice path uses the built-in **Hi StackChan** model. A
+The standalone voice path uses the built-in **Jarvis** (자비스) model. A
 scoped K151 trial completed a GPT voice turn with USB disconnected and
 restored factory OTA1 and pre-trial NVS afterward.
 [Current status and release conditions](../../docs/K151_STATUS.ko.md)

@@ -180,7 +180,7 @@ def child_watch():
     def play(name):
         seen.append([round(time.monotonic() - start, 1), f"laptop plays {name}"])
         print(
-            f"  - 노트북이 말합니다: {'하이 스택챈' if name == 'wake.wav' else '일 더하기 일은 뭐야?'}"
+            f"  - 노트북이 말합니다: {'자비스' if name == 'wake.wav' else '일 더하기 일은 뭐야?'}"
         )
         winsound.PlaySound(str(REVIEW / name), winsound.SND_FILENAME | winsound.SND_ASYNC)
 

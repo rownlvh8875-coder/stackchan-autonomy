@@ -26,8 +26,8 @@ bool K151WakeNetPort::prepare_verified(bool owner,bool verified,
   embedded_=embedded!=nullptr;
   models_=embedded_?srmodel_load(embedded):esp_srmodel_init("model");
   if(!allowed() || !models_ || models_->num!=1) {close();return false;}
-  const char* name=esp_srmodel_filter(models_,ESP_WN_PREFIX,"histackchan_tts3");
-  if(!allowed() || !name || std::strcmp(name,"wn9l_histackchan_tts3")!=0) {close();return false;}
+  const char* name=esp_srmodel_filter(models_,ESP_WN_PREFIX,"jarvis_tts");
+  if(!allowed() || !name || std::strcmp(name,"wn9_jarvis_tts")!=0) {close();return false;}
   iface_=esp_wn_handle_from_name(name);
   if(!allowed() || !iface_ || !iface_->create || !iface_->destroy || !iface_->get_samp_rate ||
      !iface_->get_samp_chunksize || !iface_->get_channel_num ||
@@ -109,6 +109,6 @@ const char* K151WakeNetPort::compiled_link_marker() {
         return port.K151WakeNetPort::detect(pcm);
       };
   (void)prepare_anchor;(void)local_anchor;(void)detect_anchor;
-  return "ESP_SR_2_4_7_HISTACKCHAN_DORMANT_NOT_STARTED";
+  return "ESP_SR_2_4_7_JARVIS_DORMANT_NOT_STARTED";
 }
 } // namespace stackchan::standalone

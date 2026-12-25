@@ -20,7 +20,7 @@ namespace {
 constexpr int kCaptionTop = 188, kCaptionHeight = 26, kHintTop = 218, kHintHeight = 18;
 constexpr int kClockTop = 8, kClockHeight = 18;
 static_assert(face::kFaceRows <= kCaptionTop);
-constexpr const char* kStopHint = "화면을 누르면 멈춰요";
+constexpr const char* kStopHint = "누르면 멈추고, 다시 누르면 켜져요";
 
 constexpr uint32_t pack(K151VoiceStatus status, uint32_t wait, RobotFace face) {
   return static_cast<uint32_t>(status) | static_cast<uint32_t>(face) << 8U | wait << 12U;
@@ -90,7 +90,7 @@ const char* K151FaceScreen::caption(K151VoiceStatus status) {
     case K151VoiceStatus::connecting: return "와이파이 연결 중";
     case K151VoiceStatus::synchronizing_time: return "시계 맞추는 중";
     case K151VoiceStatus::starting_audio: return "들을 준비 하는 중";
-    case K151VoiceStatus::listening: return "“하이 스택챈” 하고 불러 주세요";
+    case K151VoiceStatus::listening: return "“자비스” 하고 불러 주세요";
     case K151VoiceStatus::awaiting_quiet: return "네, 잠깐만요";
     case K151VoiceStatus::question: return "말씀하세요";
     case K151VoiceStatus::recording: return "듣고 있어요";

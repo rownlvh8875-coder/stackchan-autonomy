@@ -12,7 +12,7 @@ STT·GPT·TTS, 답변 재생, 호출 대기 복귀를 수행하는 것이다.
 않고 이어서 한 질문에 GPT 답을 받아 끝까지 말했다.** [원인과 측정값](GPT_AGENT.ko.md#약한-와이파이)을 기록했다.
 
 > 2026-12-25부터 대화 화면은 한국어 얼굴 화면이다. 아래의 영어 문구는 이전 판의 이름이다.
-> `Say Hi StackChan`은 `“하이 스택챈” 하고 불러 주세요`, `Wait for quiet`는 `네, 잠깐만요`,
+> `Say Hi StackChan`은 `“자비스” 하고 불러 주세요`, `Wait for quiet`는 `네, 잠깐만요`,
 > `Say your question`은 `말씀하세요`, `Turn limit`은 `잠깐 쉬는 중`이다.
 
 ## 실물에서 확인한 것

@@ -10,9 +10,9 @@ import time
 import wave
 from array import array
 
-# File name, language, text. The wake word is the robot's built-in English one.
+# File name, language, text. The wake word is spoken the Korean way.
 LINES = (
-    ("wake.wav", "en-US", "Hi, Stack Chan"),
+    ("wake.wav", "ko-KR", "자비스"),
     ("question.wav", "ko-KR", "일 더하기 일은 뭐야?"),
 )
 MAX_CALLS, REPLY_WAIT_S, LISTEN_FIRST_S = 6, 12, 20

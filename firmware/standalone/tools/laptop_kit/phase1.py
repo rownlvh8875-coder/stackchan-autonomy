@@ -216,8 +216,7 @@ def build(name, *defines):
                 python,
                 SRC / "firmware/standalone/tools/prepare_wakenet_assets.py",
                 "--source",
-                app
-                / "managed_components/espressif__esp-sr/model/wakenet_model/wn9l_histackchan_tts3",
+                app / "managed_components/espressif__esp-sr/model/wakenet_model/wn9_jarvis_tts",
                 "--out",
                 pack,
             ],

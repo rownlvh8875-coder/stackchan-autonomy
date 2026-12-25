@@ -124,7 +124,7 @@ def inspect_image(
     elif PUBLIC_MARKER not in app:
         # ESP_LOGW wraps this marker in its format string, including a newline.
         raise ValueError("missing public conversation marker")
-    markers = (_screen_text("“하이 스택챈” 하고 불러 주세요"),)
+    markers = (_screen_text("“자비스” 하고 불러 주세요"),)
     if local_reboot_trial:
         markers += (
             _screen_text("전원을 껐다가 다시 켜 주세요"),

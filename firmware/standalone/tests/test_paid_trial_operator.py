@@ -277,7 +277,7 @@ def test_one_turn_requires_disconnect_then_owner_observation_then_reconnect():
     operator = SimulatedOperator()
     assert operator.run() is True
     assert operator.prompt("분리")[2] == 0
-    assert operator.prompt("Hi StackChan")[2] >= operator.unplug_at
+    assert operator.prompt("자비스")[2] >= operator.unplug_at
     assert operator.prompt("다시 연결")[2] >= 2
     assert operator.seconds >= operator.reconnect_at
     assert len([event for event in operator.events if event[0] == "pair"]) == 1
@@ -290,7 +290,7 @@ def test_buffered_confirmation_from_before_the_observation_cannot_pass():
     operator.key = lambda: next(buffered, None)
 
     assert operator.run() is False
-    assert operator.prompt("Hi StackChan")[2] == operator.unplug_at
+    assert operator.prompt("자비스")[2] == operator.unplug_at
     assert operator.prompt("다시 연결")[2] == operator.reconnect_at
 
 
@@ -311,9 +311,7 @@ def test_missing_observation_or_attachment_cannot_report_a_successful_turn(setti
     assert operator.run() is False
     assert operator.prompt("다시 연결")
     if "unplug_at" in settings or "pairing" in settings:
-        assert not any(
-            "Hi StackChan" in event[1] for event in operator.events if event[0] == "prompt"
-        )
+        assert not any("자비스" in event[1] for event in operator.events if event[0] == "prompt")
     assert operator.seconds <= 215
 
 
