@@ -64,6 +64,8 @@ bool K151PhraseWakePort::open(const void* pack) {
   return iface_->set_det_threshold(data_, kNameThreshold) >= 0;
 }
 
+bool K151PhraseWakePort::ready() const { return data_ && !faulted_; }
+
 NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
   if (!ready()) return NativeWakeResult::error;
   if (pcm.size() != format_.chunk_samples) {

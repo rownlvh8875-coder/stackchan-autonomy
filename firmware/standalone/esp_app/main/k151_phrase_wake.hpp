@@ -25,7 +25,7 @@ class K151PhraseWakePort final : public NativeWakePort {
   // outlive this object.
   bool prepare_embedded(const std::atomic_bool& owner, const std::atomic_bool& stop,
                         std::span<const uint8_t> pack);
-  bool ready() const override { return data_ && !faulted_; }
+  bool ready() const override;
   NativeWakeFormat format() const override { return ready() ? format_ : NativeWakeFormat{}; }
   NativeWakeResult detect(std::span<int16_t> pcm) override;
   bool reset() override;

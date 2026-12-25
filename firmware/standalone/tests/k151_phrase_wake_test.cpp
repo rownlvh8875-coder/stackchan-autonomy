@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+// SDK doubles only: order of the calls, refusals and release. No recognition here.
+#include "k151_phrase_wake.hpp"
+#include "robot_name.hpp"
+
+#undef NDEBUG
+#include <cassert>
+#include <cstring>
+#include <esp_mn_models.h>
+#include <esp_mn_speech_commands.h>
+#include <psa/crypto.h>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace stackchan::standalone;
+
+struct model_iface_data_t {};
+namespace {
+std::string_view scenario;
+std::string calls; // m=models c=create a=alloc p=phrase u=update t=threshold x=clean f=free d=destroy r=release
+std::vector<uint8_t> pack(2751329);
+char name[] = "mn7_en", other[] = "mn6_en";
+char* names[]{name};
+srmodel_list_t models{};
+model_iface_data_t model;
+esp_mn_results_t results{};
+esp_mn_state_t state = ESP_MN_STATE_DETECTING;
+std::atomic_bool owner{true}, stop{false};
+bool held = false;
+
+model_iface_data_t* create(const char* given, int window) {
+  assert(std::strcmp(given, name) == 0 && window >= 3000);
+  calls += 'c';
+  return scenario == "no_memory" ? nullptr : &model;
+}
+int rate(model_iface_data_t*) { return scenario == "bad_rate" ? 8000 : 16000; }
+int chunk(model_iface_data_t*) { return 512; }
+int threshold(model_iface_data_t*, float value) {
+  calls += 't';
+  assert(value > 0 && value < 1);
+  return 1;
+}
+esp_mn_state_t detect(model_iface_data_t*, int16_t*) { return state; }
+void destroy(model_iface_data_t*) { calls += 'd'; }
+void clean(model_iface_data_t*) { calls += 'x'; }
+esp_mn_results_t* get_results(model_iface_data_t*) { return &results; }
+esp_mn_iface_t iface{};
+} // namespace
+
+extern "C" {
+bool esp_ptr_in_drom(const void*) { return scenario != "not_in_flash"; }
+psa_status_t psa_crypto_init() { return PSA_SUCCESS; }
+psa_status_t psa_hash_compute(psa_algorithm_t, const uint8_t* data, size_t size, uint8_t* out, size_t room,
+                              size_t* made) {
+  assert(data == pack.data() && size == pack.size() && room == 32);
+  constexpr uint8_t good[]{0x67, 0x55, 0xb8, 0xf2, 0x85, 0x44, 0x88, 0xe4, 0x29, 0xd0, 0xca,
+                           0x54, 0x2a, 0x47, 0xd5, 0x60, 0x63, 0xe6, 0x4b, 0x86, 0x25, 0x59,
+                           0x96, 0xf0, 0xc0, 0xce, 0x3f, 0x6a, 0xcf, 0x6e, 0xc6, 0x6d};
+  std::memcpy(out, good, 32);
+  if (scenario == "wrong_pack") out[31] ^= 1;
+  if (scenario == "stop_while_checking") stop = true;
+  *made = 32;
+  return PSA_SUCCESS;
+}
+srmodel_list_t* get_static_srmodels() { return scenario == "in_use" ? &models : nullptr; }
+srmodel_list_t* srmodel_load(const void* data) {
+  assert(data == pack.data());
+  calls += 'm';
+  held = true;
+  models.num = scenario == "two_models" ? 2 : 1;
+  return &models;
+}
+void srmodel_host_deinit(srmodel_list_t* given) {
+  assert(given == &models && held);
+  held = false;
+  calls += 'r';
+}
+char* esp_srmodel_filter(srmodel_list_t*, const char* kind, const char* language) {
+  assert(std::strcmp(kind, "mn") == 0 && std::strcmp(language, "en") == 0);
+  return scenario == "other_model" ? other : names[0];
+}
+esp_mn_iface_t* esp_mn_handle_from_name(char*) { return &iface; }
+esp_err_t esp_mn_commands_alloc(const esp_mn_iface_t* given, model_iface_data_t* data) {
+  assert(given == &iface && data == &model);
+  calls += 'a';
+  return ESP_OK;
+}
+esp_err_t esp_mn_commands_free() {
+  calls += 'f';
+  return ESP_OK;
+}
+esp_err_t esp_mn_commands_phoneme_add(int id, const char* label, const char* phonemes) {
+  assert(id > 0 && *label && *phonemes && std::strlen(phonemes) < 16);
+  if (calls.back() != 'p') calls += 'p';
+  return scenario == "bad_phrase" && id == 2 ? ESP_FAIL : ESP_OK;
+}
+esp_mn_error_t* esp_mn_commands_update() {
+  static esp_mn_error_t refused{};
+  calls += 'u';
+  return scenario == "refused_phrase" ? &refused : nullptr;
+}
+}
+
+int main(int argc, char** argv) {
+  assert(argc == 2);
+  scenario = argv[1];
+  iface.create = create;
+  iface.get_samp_rate = rate;
+  iface.get_samp_chunksize = chunk;
+  iface.set_det_threshold = threshold;
+  iface.detect = detect;
+  iface.destroy = destroy;
+  iface.clean = clean;
+  iface.get_results = get_results;
+  if (scenario == "short_pack") pack.pop_back();
+  {
+    K151PhraseWakePort port;
+    const bool ok = port.prepare_embedded(owner, stop, pack);
+    assert(ok == (scenario == "ok") && port.ready() == ok);
+    assert(!port.prepare_embedded(owner, stop, pack)); // One attempt.
+    if (ok) {
+      assert(calls == "mcaput" && port.format().chunk_samples == 512 && port.format().sample_rate_hz == 16000);
+      std::vector<int16_t> pcm(512);
+      assert(port.detect(pcm) == NativeWakeResult::none && calls == "mcaput");
+      state = ESP_MN_STATE_TIMEOUT; // Starts over without a name.
+      assert(port.detect(pcm) == NativeWakeResult::none && calls == "mcaputx");
+      state = ESP_MN_STATE_DETECTED;
+      assert(port.detect(pcm) == NativeWakeResult::none);
+      results.num = 1;
+      assert(port.detect(pcm) == NativeWakeResult::detected && calls == "mcaputxxx");
+      assert(port.reset() && calls == "mcaputxxxx");
+      stop = true;
+      assert(!port.reset() && !port.ready() && calls == "mcaputxxxxfdr");
+      assert(port.detect(pcm) == NativeWakeResult::error && port.format() == NativeWakeFormat{});
+    } else {
+      std::vector<int16_t> pcm(512);
+      assert(port.detect(pcm) == NativeWakeResult::error && !port.reset());
+    }
+  }
+  assert(!held);
+  if (scenario == "wrong_pack" || scenario == "short_pack" || scenario == "not_in_flash" ||
+      scenario == "stop_while_checking" || scenario == "in_use") assert(calls.empty());
+}
