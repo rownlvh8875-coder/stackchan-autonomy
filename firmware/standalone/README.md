@@ -2,8 +2,9 @@
 
 **One standalone K151 voice turn verified. Always-on installation on hold.**
 
-The standalone voice path uses the built-in **Jarvis** (자비스) model. A
-scoped K151 trial completed a GPT voice turn with USB disconnected and
+The standalone voice path listens for **자비스** with the pinned ESP-SR phrase
+recognizer; the built-in wake words did not hear a Korean pronunciation. An
+earlier K151 trial with the built-in **Hi StackChan** model completed a GPT voice turn with USB disconnected and
 restored factory OTA1 and pre-trial NVS afterward.
 [Current status and release conditions](../../docs/K151_STATUS.ko.md)
 

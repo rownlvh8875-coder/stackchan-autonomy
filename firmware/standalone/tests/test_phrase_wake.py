@@ -69,7 +69,7 @@ def test_firmware_accepts_only_the_pinned_pack():
 def test_name_sounds_use_the_model_letters():
     letters = set("aNbVcLFdSBReDfgGhKWiTMZjkPlmnYopqrstuvw ")
     sounds = re.findall(
-        r'NameSound\{"(\w+)", "([^"]+)"\}', (BASE / "core/robot_name.hpp").read_text()
+        r'NameSound\{"([\w ]+)", "([^"]+)", kName\w+\}', (BASE / "core/robot_name.hpp").read_text()
     )
     assert sounds and len({label for label, _ in sounds}) == len(sounds)
     assert all(set(phonemes) <= letters for _, phonemes in sounds)

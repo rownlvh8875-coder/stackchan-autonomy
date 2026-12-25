@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: MIT
+// How the robot's Korean name, 자비스, sounds to the English phrase recognizer.
 #pragma once
 
 #include <array>
 
 namespace stackchan::standalone {
 
-// How the robot's name may sound, in the phoneme letters of the MultiNet 7
-// English model (esp-sr tool/multinet_g2p.py): q=JH p=CH n=AA c=AH m=IY g=IH
-// o=UW w=UH k=ER d=EY h=HH.
 struct NameSound {
-  const char* label;
-  const char* phonemes;
+  const char* label;    // Only a name for the list.
+  const char* phonemes; // The recognizer's own one-letter sounds.
+  float least;          // Score from which the name counts as heard, of 1.
 };
+
+// Letters of the MultiNet 7 English model (esp-sr tool/multinet_g2p.py): p=CH
+// q=JH n=AA c=AH m=IY g=IH h=HH d=EY. Chosen by measurement on the robot, not by
+// spelling: it hears the start of 자비스 as "ch" and the end as "z" or "s". With
+// "j" at the start, ordinary Korean speech scored higher than the name.
+// docs/GPT_AGENT.ko.md has the numbers.
+inline constexpr float kNameAlone = 0.15F;
+inline constexpr float kNameCalled = 0.11F; // 헤이 자비스: longer, so rarer in other speech.
 inline constexpr std::array kNameSounds{
-    NameSound{"JABIS", "qnBmS"},     NameSound{"JABISU", "qnBmSw"},   NameSound{"JABISOO", "qnBmSo"},
-    NameSound{"JABISA", "qnBmSc"},   NameSound{"JAHBIS", "qcBmS"},    NameSound{"JABBIS", "qnBgS"},
-    NameSound{"CHABIS", "pnBmS"},    NameSound{"CHAPIS", "pnPmS"},    NameSound{"JAVIS", "qnVmS"},
-    NameSound{"JARVIS", "qnRVcS"},
+    NameSound{"CHABIZ", "pnBmZ", kNameAlone},      NameSound{"CHUBIZ", "pcBmZ", kNameAlone},
+    NameSound{"CHABISA", "pnBmSc", kNameAlone},    NameSound{"CHUBISA", "pcBmSc", kNameAlone},
+    NameSound{"CHABISS", "pnBgS", kNameAlone},     NameSound{"CHUBISS", "pcBgS", kNameAlone},
+    NameSound{"CHABIS", "pnBmS", kNameAlone},      NameSound{"CHUBIS", "pcBmS", kNameAlone},
+    NameSound{"CHAPIS", "pnPmS", kNameAlone},      NameSound{"HEY JABIZ", "hdqnBmZ", kNameCalled},
+    NameSound{"HEY JABIS", "hdqnBmS", kNameCalled}, NameSound{"HEY JABISA", "hdqnBmSc", kNameCalled},
+    NameSound{"HEY JUBIZ", "hdqcBmZ", kNameCalled},
 };
-// Of 1. Lower hears the name more often, and other words too.
-inline constexpr float kNameThreshold = 0.2F;
+// The recognizer reports a phrase from here on; `least` decides.
+inline constexpr float kNameThreshold = 0.08F;
 
 } // namespace stackchan::standalone

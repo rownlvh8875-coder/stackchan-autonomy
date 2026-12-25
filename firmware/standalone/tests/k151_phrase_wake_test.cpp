@@ -157,6 +157,15 @@ int main(int argc, char** argv) {
       state = ESP_MN_STATE_DETECTED;
       assert(port.detect(pcm) == NativeWakeResult::none);
       results.num = 1;
+      results.command_id[0] = 1;
+      results.prob[0] = kNameSounds[0].least - 0.01F; // Similar, not the name.
+      assert(port.detect(pcm) == NativeWakeResult::none);
+      results.command_id[0] = int(kNameSounds.size()) + 1;
+      results.prob[0] = 1;
+      assert(port.detect(pcm) == NativeWakeResult::none);
+      calls = "mcaputxx";
+      results.command_id[0] = 1;
+      results.prob[0] = kNameSounds[0].least;
       assert(port.detect(pcm) == NativeWakeResult::detected && calls == "mcaputxxx");
       assert(port.reset() && calls == "mcaputxxxx");
       stop = true;

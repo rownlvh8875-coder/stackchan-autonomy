@@ -26,6 +26,10 @@ constexpr std::array<uint8_t, 32> kPackSha256{
     0x25, 0x46, 0x13, 0xb5, 0x26, 0x2d, 0x5f, 0x04, 0xae, 0x00, 0x4f, 0x49, 0x31, 0x00, 0x41, 0xf8};
 // The recognizer starts over after this long without a match.
 constexpr int kWindowMs = 6000;
+bool is_name(int id, float score) { // Phrases are numbered from 1.
+  return id >= 1 && id <= static_cast<int>(kNameSounds.size()) &&
+         score >= kNameSounds[static_cast<std::size_t>(id - 1)].least;
+}
 }
 
 bool K151PhraseWakePort::prepare_embedded(const std::atomic_bool& owner, const std::atomic_bool& stop,
@@ -97,7 +101,7 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
   backlog_.pop();
   if (state == ESP_MN_STATE_DETECTING) return NativeWakeResult::none;
   const auto* found = state == ESP_MN_STATE_DETECTED ? iface_->get_results(data_) : nullptr;
-  const bool named = found && found->num > 0;
+  const bool named = found && found->num > 0 && is_name(found->command_id[0], found->prob[0]);
   iface_->clean(data_);
   if (named) forget_sound();
   return named ? NativeWakeResult::detected : NativeWakeResult::none;
