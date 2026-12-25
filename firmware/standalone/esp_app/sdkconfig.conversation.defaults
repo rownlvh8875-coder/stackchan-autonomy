@@ -14,3 +14,6 @@ CONFIG_SPIRAM_RODATA=n
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=n
 CONFIG_SR_WN_WN9L_HISTACKCHAN_TTS3=y
 CONFIG_SR_MN_NONE=y
+# All screens together use at most 21 KB of LVGL's fixed pool. The other 32 KB
+# go back to the internal heap, which a conversation keeps above 128 KB.
+CONFIG_LV_MEM_SIZE_KILOBYTES=32
