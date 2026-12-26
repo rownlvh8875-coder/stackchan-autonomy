@@ -45,6 +45,7 @@ class QuestionCapture final {
   // not need the full default level.
   static constexpr uint32_t kLowestMinRms = 80;
   static constexpr uint32_t kSpeechOverNoise = 3;
+  static constexpr uint64_t kFarther = 16; // 12 dB below the voice so far.
   // Soft first syllables come before the level is reached. Keep this much.
   static constexpr size_t kLeadSamples = 25 * kFrame; // 500 ms
   // going_on: somebody is already speaking, to a robot that has just fallen silent.
@@ -112,7 +113,10 @@ class QuestionCapture final {
       sum_sq += static_cast<uint64_t>(sample * sample);
     }
     const uint64_t power = sum_sq / kFrame;
-    const bool voiced = power >= speech_power_;
+    // Beside a loud voice, a television or people farther away are the new silence.
+    const bool voiced = power >= std::max(speech_power_, voice_power_ / kFarther);
+    if (voiced && answer_long_ && state_ != CaptureResult::awaiting_quiet)
+      voice_power_ = voice_power_ ? voice_power_ - voice_power_ / 16 + power / 16 : power;
     if (state_ == CaptureResult::awaiting_quiet) {
       // Discard transition input. The qualifying quiet frames count against
       // the same capture limit and are never retained as part of a question.
@@ -193,6 +197,7 @@ class QuestionCapture final {
     noise_ = 0;
     speech_power_ = start_ == Start::going_on ? usual_power_ : static_cast<uint64_t>(min_rms_) * min_rms_;
     started_ = false;
+    voice_power_ = 0;
     state_ = initial_state();
   }
  private:
@@ -227,7 +232,7 @@ class QuestionCapture final {
   uint32_t min_rms_;
   uint64_t speech_power_ = static_cast<uint64_t>(min_rms_) * min_rms_;
   uint64_t usual_power_ = speech_power_;
-  uint64_t noise_ = 0;
+  uint64_t noise_ = 0, voice_power_ = 0;
   Allocator allocate_;
   Start start_;
   Buffer samples_{nullptr, nullptr};

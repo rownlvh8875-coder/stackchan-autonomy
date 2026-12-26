@@ -22,7 +22,7 @@ K151LiveConversation::K151LiveConversation(
     Session& session, PersistentGuard& ledger, GptAgent& agent, VoiceSpeakerPort& speaker,
     const K151WifiTimePort& network, const std::atomic_bool& owner, const std::atomic_bool& consent,
     const std::atomic_bool& stop, const std::atomic_bool& trusted_time, std::function<void()>,
-    std::function<std::vector<uint8_t>()>, std::function<bool()>)
+    std::function<std::vector<uint8_t>()>, std::function<void(float)>, std::function<bool()>)
     : agent_(agent), link_(network, consent, owner, stop), talk_(link_, decoder_),
       voice_(session, ledger, talk_, agent, speaker, stop, consent, trusted_time, {}) {}
 K151LiveConversation::~K151LiveConversation() = default;

@@ -11,7 +11,9 @@
 #include "spoken_korean.hpp"
 #include "turn_trace.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -45,6 +47,7 @@ class LiveVoice final {
     // One picture as JPEG, on the owner task, or nothing. Never kept.
     std::function<std::vector<uint8_t>()> look;
     std::function<uint64_t()> unix_seconds;
+    std::function<void(float)> voice_level; // Of the question, before its answer.
     std::function<bool()> talked_over; // Somebody speaks over the answer that is playing.
   };
 
@@ -119,7 +122,9 @@ class LiveVoice final {
       return give_up();
     }
     charged_ = false;
-    TurnTrace::begin(static_cast<uint32_t>(recorded.size() / 24U));
+    const float level = level_of(recorded);
+    TurnTrace::begin(static_cast<uint32_t>(recorded.size() / 24U), static_cast<uint32_t>(level));
+    if (ports_.voice_level) ports_.voice_level(level);
     if (!session_.recorded(now_ms, epoch, true, true, time_.load()) ||
         !session_.transcribed(now_ms, epoch, true)) return give_up();
     if (!std::exchange(asked_, false)) talk_.end_question();
@@ -240,6 +245,24 @@ class LiveVoice final {
   }
 
  private:
+  // Of the voice, without the pauses.
+  static float level_of(std::span<const int16_t> pcm) {
+    constexpr std::size_t kFrame = QuestionCapture::kFrame;
+    const auto power = [&](std::size_t at) {
+      float sum = 0;
+      for (const auto v : pcm.subspan(at, kFrame)) sum += static_cast<float>(v) * static_cast<float>(v);
+      return sum / static_cast<float>(kFrame);
+    };
+    float loudest = 0, sum = 0;
+    unsigned count = 0;
+    for (std::size_t at = 0; at + kFrame <= pcm.size(); at += kFrame) loudest = std::max(loudest, power(at));
+    for (std::size_t at = 0; at + kFrame <= pcm.size(); at += kFrame)
+      if (const auto p = power(at); p * 10 >= loudest) {
+        sum += p;
+        ++count;
+      }
+    return count ? std::sqrt(sum / static_cast<float>(count)) : 0;
+  }
   static constexpr std::size_t kFeelingSamples = 24000 / 5;
   // The face follows the words that are being spoken.
   void show_feeling() {

@@ -81,6 +81,10 @@ class TalkOver final {
   void doubt() { enough_ = std::min(enough_ + 8, settings_.enough + 24); }
   void trust() { enough_ = settings_.enough; }
 
+  // How loud the person who asked was, at this microphone gain. Others who talk
+  // farther away do not stop the robot.
+  void expect(float level) { nearest_ = std::clamp(level * kNearly, kQuietest, kLoudVoice); }
+
   // One block of the microphone and of the loudspeaker's own signal at the same
   // time. True once somebody has talked over the robot long enough.
   bool hear(std::span<const int16_t, kBlock> mic, std::span<const int16_t, kBlock> speaker) {
@@ -98,6 +102,8 @@ class TalkOver final {
     const bool sounding = *std::max_element(played.begin(), played.end()) > kSounding;
     const bool learning = learned_ < settings_.warm_up;
     if (sounding && learning) ++learned_;
+    rest_power_ += (power(rest_) - rest_power_) / 8;
+    far_power_ += (power(far_) - far_power_) / 8;
     unsigned standing_out = 0;
     for (std::size_t b = 0; b < kBands; ++b) {
       tail_[b] = std::max(played[b], tail_[b] * settings_.tail);
@@ -120,11 +126,9 @@ class TalkOver final {
       before_ = lowest_;
       lowest_.fill(kLoudest);
     }
-    if (standing_out >= settings_.bands) evidence_ += standing_out > settings_.bands ? 2 : 1;
+    if (standing_out >= settings_.bands && rest_power_ >= nearest_ * nearest_) evidence_ += standing_out > settings_.bands ? 2 : 1;
     else evidence_ = std::max(0, evidence_ - 1);
     if (learning || since_ < kFirstBlocks) evidence_ = 0;
-    rest_power_ += (power(rest_) - rest_power_) / 16;
-    far_power_ += (power(far_) - far_power_) / 16;
     if (evidence_ > most_) {
       most_ = evidence_;
       most_rest_ = rest_power_;
@@ -156,6 +160,7 @@ class TalkOver final {
   static constexpr float kSounding = 2000.0F; // Mean power of a band, in units of samples squared.
   static constexpr unsigned kNoiseBlocks = 100, kFirstBlocks = 40, kEarlyBlocks = 100;
   static constexpr int kEarlyCaution = 15;
+  static constexpr float kNearly = 0.7F, kQuietest = 60.0F, kLoudVoice = 1500.0F;
   static constexpr float kFades = 1.0F - 1.0F / static_cast<float>(kParts);
 
   void halve(Input& in, std::span<const int16_t, kBlock> fresh, std::span<float, kHop> out) const {
@@ -237,7 +242,9 @@ class TalkOver final {
     std::size_t band = 0;
     for (std::size_t k = kFirst; k < kEnd; ++k) {
       while (band + 1 < kBands && k >= kEdges[band + 1]) ++band;
-      const float step = settings_.step * trust_[band] / (power_[k] + 1e6F);
+      // Hardly from the last faint sound of a word, which the echo before it outlasts.
+      usual_power_[k] += 0.005F * std::max(power_[k] - usual_power_[k], -0.1F * usual_power_[k]);
+      const float step = settings_.step * trust_[band] / (power_[k] + 0.1F * usual_power_[k] + 1e6F);
       work_[k] = {work_[k].re * step, work_[k].im * step};
     }
     for (std::size_t p = 0; p < kParts; ++p) {
@@ -298,8 +305,9 @@ class TalkOver final {
   std::array<Complex, kFrame> work_{};
   std::array<Complex, kFrame / 2> turn_{};
   std::array<Spectrum, kParts> x_{}, w_{};
-  std::array<float, kBins> power_{};
+  std::array<float, kBins> power_{}, usual_power_{};
   std::array<float, kBands> left_{}, tail_{}, usual_{}, lowest_{}, before_{}, trust_{};
+  float nearest_ = 170.0F;
   float rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;

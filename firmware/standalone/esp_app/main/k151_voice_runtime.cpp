@@ -191,6 +191,7 @@ bool K151VoiceRuntime::start_live() {
                                                  consent_, stop_, network_.admission_flag(),
                                                  [this] { (void)publish_status(K151VoiceStatus::playing); },
                                                  [this] { return look(); },
+                                                 [this](float level) { codec_.expect_voice(level); },
                                                  [this] { return codec_.talked_over(); });
   if (!ledger_.use_live_limits() || !live_->start(models_.speech)) return false;
   turn_.use_live(&live_->voice());

@@ -915,6 +915,10 @@ bool K151CodecPort::listen_while_speaking(HearTalkOver hear) {
   return true;
 }
 
+void K151CodecPort::expect_voice(float level) {
+  if (talk_over_) talk_over_->expect(level * std::pow(10.0F, (kEarMicGain - kInputGain) / 20.0F));
+}
+
 void K151CodecPort::interruption_meant(bool meant) {
   if (!talk_over_) return;
   if (meant) talk_over_->trust();

@@ -16,7 +16,8 @@ K151LiveConversation::K151LiveConversation(
     Session& session, PersistentGuard& ledger, GptAgent& agent, VoiceSpeakerPort& speaker,
     const K151WifiTimePort& network, const std::atomic_bool& owner, const std::atomic_bool& consent,
     const std::atomic_bool& stop, const std::atomic_bool& trusted_time, std::function<void()> face_changed,
-    std::function<std::vector<uint8_t>()> look, std::function<bool()> talked_over)
+    std::function<std::vector<uint8_t>()> look, std::function<void(float)> voice_level,
+    std::function<bool()> talked_over)
     : agent_(agent), link_(network, consent, owner, stop),
       talk_(link_, decoder_, [this](const LiveCall& call) { return link_.look_up(call); }),
       voice_(session, ledger, talk_, agent, speaker, stop, consent, trusted_time,
@@ -25,7 +26,8 @@ K151LiveConversation::K151LiveConversation(
               [&network] { return !network.live_network_ready(); },
               [this](uint64_t now_ms) { question_opened(now_ms, static_cast<uint64_t>(std::time(nullptr))); },
               std::move(face_changed), std::move(look),
-              [] { return static_cast<uint64_t>(std::time(nullptr)); }, std::move(talked_over)}) {}
+              [] { return static_cast<uint64_t>(std::time(nullptr)); }, std::move(voice_level),
+              std::move(talked_over)}) {}
 
 K151LiveConversation::~K151LiveConversation() { (void)shutdown(); }
 

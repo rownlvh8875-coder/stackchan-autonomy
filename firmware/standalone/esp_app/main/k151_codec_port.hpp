@@ -63,6 +63,8 @@ class K151CodecPort final {
   bool listen_while_speaking(HearTalkOver hear);
   // During this answer, or the latest one.
   bool talked_over() const { return talked_over_; }
+  // The level of the question, at the microphone's usual gain.
+  void expect_voice(float level);
   // Whether a question came after an interruption. Makes the next one harder if not.
   void interruption_meant(bool meant);
   bool play_mono_24k(std::span<const int16_t> mono); // <= 10ms PCM; not wall-clock latency.

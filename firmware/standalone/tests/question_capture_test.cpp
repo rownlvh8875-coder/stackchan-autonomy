@@ -231,5 +231,27 @@ int main() {
       cap.reset();
     }
   }
+  {
+    // People who talk farther away do not keep a question open, and a clap does not
+    // hide the voice after it.
+    std::array<int16_t, QuestionCapture::kFrame> near{}, far{}, clap{};
+    near.fill(2000); far.fill(400); clap.fill(12000);
+    QuestionCapture cap(300, QuestionCapture::allocate_host_pcm);
+    cap.answer_long_questions(true);
+    const auto feed = [&](const auto& pcm, int frames) {
+      auto last = cap.status();
+      for (int i = 0; i < frames; ++i) last = cap.push(pcm, false, false);
+      return last;
+    };
+    assert(feed(near, 40) == CaptureResult::speech_started && cap.pause_frames() == 0);
+    assert(feed(far, 49) == CaptureResult::speech_started && cap.pause_frames() == 49);
+    assert(feed(far, 1) == CaptureResult::ready);
+    cap.reset();
+    assert(feed(near, 5) == CaptureResult::speech_started && feed(clap, 2) == CaptureResult::speech_started);
+    assert(feed(near, 30) == CaptureResult::speech_started);
+    assert(cap.pause_frames() == 0 && feed(far, 50) == CaptureResult::ready);
+    cap.reset(); // The same voice alone is a question.
+    assert(feed(far, 40) == CaptureResult::speech_started && cap.pause_frames() == 0);
+  }
   std::cout << "bounded question capture PASS (host-only)\n";
 }

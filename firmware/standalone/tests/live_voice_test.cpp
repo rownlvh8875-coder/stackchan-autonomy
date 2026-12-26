@@ -154,9 +154,11 @@ struct Robot {
   LiveVoice voice{session, ledger, talk, agent, speaker, stop, consent, time,
                   {[this] { return now(); }, [] { std::this_thread::sleep_for(200us); }, [this] { return lost.load(); },
                    [this](uint64_t) { connect(); }, [this] { faces.push_back(agent.face()); },
-                   [this] { ++looks; return picture; }, [] { return kUnix; }, [this] { return talked_over; }}};
+                   [this] { ++looks; return picture; }, [] { return kUnix; }, [this](float v) { voice_level = v; },
+                   [this] { return talked_over; }}};
   int looks = 0;
   bool talked_over = false;
+  float voice_level = 0;
   std::vector<uint8_t> picture{0xff, 0xd8, 0xff};
   std::vector<RobotFace> faces;
   std::atomic_bool quit{false};
@@ -568,7 +570,7 @@ void interrupted() {
   Robot r;
   answer_with(r, {"heard:옛날이야기 해 줘|said:옛날 옛적에 산골 마을에 나무꾼이 살았어요.|pcm:96000"}); // More would follow.
   r.speaker.on_block = [&](std::size_t sound) { r.talked_over = sound >= 48000; };
-  assert(r.ask() && r.speaker.sound == 48000 && r.agent.conversation_open());
+  assert(r.ask() && r.speaker.sound == 48000 && r.agent.conversation_open() && std::abs(r.voice_level - 500) < 1);
   r.talked_over = false;
   r.speaker.on_block = nullptr;
   answer_with(r, {"heard:아니 날씨|said:맑아요.|pcm:12000|done"});

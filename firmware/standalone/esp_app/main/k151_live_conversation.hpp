@@ -23,7 +23,7 @@ class K151LiveConversation final {
                        const K151WifiTimePort& network, const std::atomic_bool& owner,
                        const std::atomic_bool& consent, const std::atomic_bool& stop,
                        const std::atomic_bool& trusted_time, std::function<void()> face_changed,
-                       std::function<std::vector<uint8_t>()> look, std::function<bool()> talked_over);
+                       std::function<std::vector<uint8_t>()> look, std::function<void(float)> voice_level, std::function<bool()> talked_over);
   ~K151LiveConversation();
   bool start(std::string model);
   // Connect as soon as the robot listens, while the owner is still speaking.
