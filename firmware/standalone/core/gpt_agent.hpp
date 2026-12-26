@@ -275,10 +275,30 @@ inline bool asks_about_habits(std::string_view question) {
   return asks_about_memory(question) ||
          mentions(question, {"먼저", "말 걸", "말걸", "말을 걸", "알아서", "스스로", "혼자"});
 }
+// The transcript and the model call must agree. A mention alone grants nothing.
+inline std::string compact(std::string_view words) {
+  std::string s;
+  for (char ch : words)
+    if (ch != ' ' && ch != '\n' && ch != '\t' && ch != '.' && ch != '!' && ch != '?' && ch != ',') s += ch;
+  return s;
+}
+inline bool negative(std::string_view s) {
+  return mentions(s, {"지마", "지좀마", "지말", "지않", "안돼", "말고", "싫어", "하지말", "안해", "그만", "필요없"});
+}
 inline bool asks_to_look(std::string_view question) {
-  return mentions(question, {"봐", "보여", "보이", "보고", "보면", "볼래", "볼 수", "뭐야", "뭐지", "뭐예요", "뭘까", "뭐게",
-                             "무슨", "사진", "찍", "카메라", "읽어", "써 있", "써있", "쓰여", "적혀", "어때", "들고", "입고",
-                             "색", "몇 개"});
+  const auto s = compact(question);
+  if (negative(s) || mentions(s, {"취소", "끄", "꺼", "금지", "안찍", "안봐", "없이", "말아"})) return false;
+  return mentions(s, {"봐줘", "봐주실", "봐줄래", "좀봐", "이거봐", "여기봐", "이것봐", "사진찍어", "사진을찍어",
+                      "카메라로봐", "카메라켜", "카메라를켜", "뭐라고써", "뭐라적혀", "뭐라고적혀"}) ||
+         (mentions(s, {"이거", "이게", "이건", "이것", "이글", "이사진", "여기", "앞에", "들고", "카메라", "보이는"}) &&
+          mentions(s, {"읽어", "뭐야", "뭐죠", "뭐지", "뭐예요", "뭘까", "뭐게", "무슨", "몇개", "무엇", "색", "보여", "보이"}));
+}
+inline bool delete_request(std::string_view s) {
+  return !negative(s) && mentions(s, {"지워", "삭제해", "삭제하", "잊어", "잊자", "없애줘"});
+}
+inline bool write_request(std::string_view s) {
+  return !negative(s) && mentions(s, {"기억해", "기억하자", "저장해", "메모해", "외워", "적어", "수정해", "고쳐줘"}) &&
+         !mentions(s, {"기억해둔", "기억해놓은", "기억해온", "기억해요", "기억하고", "기억해줄필요"});
 }
 
 inline std::array<uint8_t, 2> encode_volume(uint8_t level) {
@@ -429,7 +449,7 @@ class GptAgent final {
         "않는다.\n"
         "날씨는 get_weather로 확인하고, 날씨 숫자는 그 결과에 있는 것만 말한다. 뉴스, 가격, 일정처럼 바뀌는 "
         "사실은 지금 인터넷으로 확인할 수 없다. 모른다고 말하고 지어내지 않는다.\n"
-        "기억해 달라고 하면 remember를, 지워 달라면 forget이나 forget_all을 부른다. " +
+        "전체 삭제 요청은 forget_all을 호출한 뒤 확인 문구를 안내하고 다음 발화가 ‘메모 전체 삭제 확인’일 때만 다시 호출한다. 기억해 달라고 하면 remember를, 지워 달라면 forget이나 forget_all을 부른다. " +
         std::string(habits_.remember ?
             "상대가 오래 기억해 두면 좋을 일을 말하면 부탁이 없어도 remember로 저장한다. 가족과 가까운 사람, 좋아하고 "
             "싫어하는 것, 취미, 하는 일, 앞으로 있을 일이 그렇다. 오늘만의 기분이나 지나가는 말, 메모에 이미 있는 일은 "
@@ -450,6 +470,7 @@ class GptAgent final {
         "움직이기, 전화, 기기 제어는 아직 할 수 없다. 했다고 말하지 않는다.\n"
         "한국 현재 시각: " + agent::korea_time(unix_seconds) + "\n";
     add_state(text, now_ms);
+    if (!habits_.remember) text += "\n자동 저장은 꺼져 있다. 기존 메모를 바꿀 때도 명시적인 부탁이 필요하다.";
     if (!history_.empty())
       text += "\n" + std::to_string((now_ms - last_ms_) / 60'000U) + "분 전까지 나눈 대화:";
     for (const auto& turn : history_) text += "\n사용자: " + turn.first + "\n너: " + turn.second;
@@ -461,11 +482,18 @@ class GptAgent final {
     if (body.empty()) return std::nullopt;
     return body;
   }
-  void live_question() { open_ = live_ended_ = false; }
+  void live_question() {
+    open_ = live_ended_ = false;
+    confirm_delete_ = follow_up_ ? pending_delete_ : 0;
+    pending_delete_ = 0;
+  }
   // Runs one local function. The result is the truth for the model to speak.
   std::string live_call(const LiveCall& call, std::string_view heard, uint64_t now_ms,
                         uint64_t unix_seconds = 0) {
     question_ = std::string(heard);
+    const auto s = agent::compact(heard);
+    const auto mentions = [&](std::initializer_list<std::string_view> words) { return agent::mentions(s, words); };
+    const bool no = s.empty() || agent::negative(s);
     AgentReply reply;
     std::string_view refused;
     std::string done = "했음";
@@ -476,23 +504,53 @@ class GptAgent final {
       reply.action = AgentMemoryAction::remember;
       reply.note = call.text;
       reply.note_number = whole(agent::kMaxNotes);
-      refused = apply(reply, unix_seconds, habits_.remember);
+      const bool explicit_save = agent::write_request(s);
+      if (no || (agent::asks_about_memory(s) && !explicit_save) || agent::too_private(call.text))
+        refused = "저장할 수 없는 내용이거나 저장 요청이 불명확해요.";
+      else
+        refused = apply(reply, unix_seconds, habits_.remember, explicit_save);
     } else if (call.name == "forget" || call.name == "forget_all") {
       reply.action = call.name == "forget" ? AgentMemoryAction::forget : AgentMemoryAction::forget_all;
       reply.note_number = whole(agent::kMaxNotes);
-      refused = apply(reply);
+      const bool all = mentions({"다지워", "다잊어", "다삭제", "모두", "전부", "전체", "싹"});
+      if (reply.action == AgentMemoryAction::forget_all && s == "메모전체삭제확인" &&
+          confirm_delete_ && now_ms <= confirm_delete_) {
+        confirm_delete_ = 0;
+        refused = apply(reply);
+      } else if (reply.action == AgentMemoryAction::forget_all && all && agent::delete_request(s) &&
+                 agent::asks_about_memory(s)) {
+        pending_delete_ = now_ms + 30000;
+        refused = "전체 삭제는 다음 답에서 '메모 전체 삭제 확인'이라고 말씀하셔야 해요.";
+      } else if (reply.action == AgentMemoryAction::forget && !all && agent::delete_request(s) &&
+                 mentions({"메모", "기억", "저장", "번"})) {
+        refused = apply(reply);
+      } else refused = "지울 메모를 직접 지정해 주세요.";
       if (refused.empty()) live_ended_ = true; // The open connection still knows the note.
     } else if (call.name == "set_timer" || call.name == "cancel_timer") {
       reply.timer = call.name == "set_timer" ? AgentTimerAction::set : AgentTimerAction::cancel;
       reply.timer_seconds = whole(agent::kMaxTimerSeconds);
-      refused = apply_timer(reply, now_ms);
+      const bool cancel = mentions({"취소", "해제", "꺼줘", "멈춰", "중지", "꺼주세요"});
+      if (no || !mentions({"타이머", "알람", "알려줘", "깨워줘"}) ||
+          (reply.timer == AgentTimerAction::cancel ? !cancel :
+              cancel || !mentions({"초", "분", "시간"}) || mentions({"남았", "남아", "얼마", "몇분", "몇초"})))
+        refused = "타이머 요청을 다시 말씀해 주세요.";
+      else if (timer_at_ms_ && reply.timer == AgentTimerAction::set && !mentions({"다시", "변경", "바꿔", "대신"}))
+        refused = "타이머가 이미 있어요. 바꾸려면 다시 맞춰 달라고 해 주세요.";
+      else refused = apply_timer(reply, now_ms);
       if (refused.empty() && reply.timer == AgentTimerAction::set)
         done = "지금부터 " + std::to_string(reply.timer_seconds) + "초 타이머를 맞췄음";
     } else if (call.name == "set_volume") {
-      refused = apply_volume(static_cast<uint8_t>(whole(255)));
+      if (no || !mentions({"키워", "줄여", "올려", "내려", "낮춰", "높여", "크게", "작게", "단계로", "조절해"}))
+        refused = "음량을 어떻게 바꿀지 말씀해 주세요.";
+      else refused = apply_volume(static_cast<uint8_t>(whole(255)));
       if (refused.empty()) done = "다음 답부터 " + std::to_string(volume_) + "단계";
     } else if (call.name == "set_habit") {
-      refused = apply_habit(call.text, call.number != 0);
+      const bool target = call.text == "remember" ? mentions({"기억", "메모", "저장"}) :
+                          mentions({"말걸", "말을걸", "먼저말"});
+      const bool off = no || mentions({"꺼", "끄자", "중지", "해제"});
+      const bool on = mentions({"켜", "다시", "해줘", "해도돼", "걸어줘"});
+      if (!target || (call.number != 0 ? off || !on : !off)) refused = "설정 변경 요청이 불명확해요.";
+      else refused = apply_habit(call.text, call.number != 0);
     } else if (call.name == "end_conversation") {
       live_ended_ = true;
     } else {
@@ -523,8 +581,14 @@ class GptAgent final {
   // The robot starts a conversation itself. The words are for the model only.
   static std::string first_words(uint64_t unix_seconds) {
     return "(지금은 " + agent::korea_time(unix_seconds) + "이다. 상대가 말한 것이 아니다. 네가 먼저 말을 걸 차례다. 메모에 오늘 "
-           "물어볼 만한 일이 있으면 그 일을, 없으면 때에 맞는 가벼운 이야기를 한 문장으로 꺼낸다. 아직 오지 않은 일은 지난 "
+           "물어볼 만한 일이 있어도 이름이나 세부 내용은 밝히지 말고 전에 한 이야기를 이어도 되는지 먼저 묻는다. "
+           "그 외에는 때에 맞는 가벼운 인사만 한다. 아직 오지 않은 일은 지난 "
            "일처럼 묻지 않는다. 이 안내는 말하지 않는다.)";
+  }
+  // A duration cap or missing audio is not a user interruption. We cannot
+  // align the transcript with the audio, so never claim the ending was heard.
+  void live_truncated(std::string_view heard, uint64_t now_ms) {
+    live_answered(heard, "(재생 미완료. 들은 범위를 확인한 뒤 짧게 다시 설명한다.)", now_ms);
   }
   void live_spoke_first(std::string_view said, uint64_t now_ms, unsigned spoken = 100) {
     face_ = RobotFace::neutral;
@@ -540,7 +604,7 @@ class GptAgent final {
   }
   // Monotonic time of the last answer, or 0.
   uint64_t last_talk_ms() const { return last_ms_; }
-  void live_failed() { open_ = live_ended_ = interrupted_ = false; }
+  void live_failed() { pending_delete_ = confirm_delete_ = 0; open_ = live_ended_ = interrupted_ = false; }
 
   // The owner never heard this answer, so later turns must not refer to it.
   void drop_unheard_turn() {
@@ -552,6 +616,7 @@ class GptAgent final {
   }
 
   void end_session() {
+    pending_delete_ = confirm_delete_ = 0;
     forget_history();
     timer_at_ms_.reset();
     open_ = follow_up_ = false;
@@ -638,8 +703,9 @@ class GptAgent final {
 
   // Empty on success. Otherwise the truthful sentence to speak instead.
   // The robot's own choice may add a note or correct one of its own, nothing else.
-  std::string_view apply(const AgentReply& reply, uint64_t unix_seconds = 0, bool by_itself = false) {
-    const bool asked = agent::asks_about_memory(question_);
+  std::string_view apply(const AgentReply& reply, uint64_t unix_seconds = 0, bool by_itself = false,
+                         std::optional<bool> explicit_request = {}) {
+    const bool asked = explicit_request.value_or(agent::asks_about_memory(question_));
     if (!asked && !(by_itself && reply.action == AgentMemoryAction::remember))
       return "메모를 바꾸려면 기억해 줘, 또는 지워 줘라고 말씀해 주세요.";
     if (!store_) return "지금은 메모를 저장할 수 없어요.";
@@ -656,7 +722,13 @@ class GptAgent final {
     const auto note = agent::speakable(reply.note, agent::kMaxNoteChars);
     if (note.empty()) return "기억할 내용을 알아듣지 못했어요.";
     if (!asked && agent::too_private(note)) return "이런 내용은 스스로 저장하지 않아요.";
-    if (std::ranges::find(next, note, &agent::Note::text) != next.end()) return "";
+    if (auto existing = std::ranges::find(next, note, &agent::Note::text); existing != next.end()) {
+      // An explicit reminder promotes an automatic note to protected storage.
+      if (!asked || existing->asked) return "";
+      existing->asked = true;
+      if (unix_seconds) existing->day = agent::korea_day(unix_seconds);
+      return save(next) ? "" : "메모를 저장하지 못했어요.";
+    }
     agent::Note entry{note, unix_seconds ? agent::korea_day(unix_seconds) : uint16_t{0}, asked};
     if (const auto number = reply.note_number; number > 0 && number <= next.size() &&
                                                (asked || !next[number - 1].asked)) {
@@ -747,6 +819,7 @@ class GptAgent final {
   uint8_t volume_ = speaker::kDefaultLevel;
   bool open_ = false;
   bool follow_up_ = false;
+  uint64_t pending_delete_ = 0, confirm_delete_ = 0;
   bool interrupted_ = false;
   bool live_ended_ = false;
 };

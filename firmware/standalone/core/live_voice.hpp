@@ -6,6 +6,7 @@
 
 #include "gpt_agent.hpp"
 #include "live_talk.hpp"
+#include "live_health.hpp"
 #include "over_trace.hpp"
 #include "offline_voice_cycle.hpp"
 #include "question_capture.hpp"
@@ -75,7 +76,7 @@ class LiveVoice final {
   // first sound leaves. False ends the session, as in the three-step path.
   bool question_started(uint64_t epoch, uint64_t unix_seconds) {
     sent_ = 0;
-    charged_ = asked_ = noise_ = renewed_ = false;
+    looked_ = charged_ = asked_ = noise_ = renewed_ = false;
     open_from_ = ports_.now_ms();
     if (link_lost()) return true; // answer() fails this one question.
     if (!allowed() || !ledger_.reserve(unix_seconds, time_.load(), consent_.load(), epoch) ||
@@ -137,10 +138,18 @@ class LiveVoice final {
     }
   }
 
+  // The owner consumes one result per completed attempt, including timeouts.
+  std::optional<LiveResult> take_result() { return std::exchange(result_, std::nullopt); }
+
   bool answer(uint64_t epoch, uint64_t now_ms, std::span<const int16_t> recorded,
               const std::function<bool()>& live_readiness) {
     if (session_.state() != State::record || session_.epoch() != epoch) return false;
+    result_.emplace();
+    auto& stats = *result_;
+    stats.rate = talk_.prefers_small() ? 8 : 16;
+    stats.question = static_cast<uint16_t>(recorded.size() / 24U);
     if (!charged_ || link_lost()) {
+      if (link_lost()) stats.end = LiveEnd::link_lost;
       session_.question_unsent(now_ms, epoch);
       return give_up();
     }
@@ -153,6 +162,7 @@ class LiveVoice final {
     if (!std::exchange(asked_, false)) talk_.end_question();
     agent_.live_question();
     slow_upload_ = false;
+    if (renewed_) stats.retry = 3;
     if (renewed_) TurnTrace::set(TurnTrace::Part::request, 3);
     const uint64_t asked = now_ms;
     uint64_t silent_from = now_ms;
@@ -164,6 +174,7 @@ class LiveVoice final {
       if (talk_.phase() != LiveTalk::Phase::open || talk_.sending()) {
         silent_from = now_ms;
         slow_upload_ = now_ms - asked >= kSlowUploadMs;
+        stats.upload = static_cast<uint16_t>(std::min<uint64_t>(now_ms - asked, 65535));
         TurnTrace::set(TurnTrace::Part::sent, static_cast<uint32_t>(now_ms - asked));
       }
       if (!allowed() || (!link_lost() && live_readiness && !live_readiness())) {
@@ -179,6 +190,7 @@ class LiveVoice final {
       if (turn == Turn::done) { // Nothing to say, for example to words not meant for the robot.
         const bool closed = session_.thought(now_ms, epoch, true) &&
             session_.synthesized(now_ms, epoch, true) && session_.played(now_ms, epoch, true);
+        stats.end = LiveEnd::silent;
         finish_conversation(now_ms);
         return closed;
       }
@@ -195,6 +207,7 @@ class LiveVoice final {
       if (turn == Turn::waiting && unheard && (!spoken || repeated) && now_ms - silent_from >= patience) {
         const bool closed = session_.thought(now_ms, epoch, true) &&
             session_.synthesized(now_ms, epoch, true) && session_.played(now_ms, epoch, true);
+        stats.end = LiveEnd::silent;
         ledger_.cancel_permit();
         agent_.live_failed();
         talk_.close();
@@ -203,6 +216,7 @@ class LiveVoice final {
       if (!repeated && !link_lost() && ports_.connect && !talk_.alive() && (silent || turn == Turn::failed)) {
         // The same question on a new connection. It was charged once and stays so.
         repeated = true;
+        stats.retry = silent ? 1 : 2;
         TurnTrace::set(TurnTrace::Part::request, silent ? 1 : 2);
         TurnTrace::set(TurnTrace::Part::cert, talk_.messages());
         talk_.close();
@@ -216,6 +230,10 @@ class LiveVoice final {
         continue;
       }
       if (turn != Turn::waiting || now_ms - asked >= kAnswerWaitMs) {
+        if (link_lost()) stats.end = LiveEnd::link_lost;
+        else if (now_ms - asked >= kAnswerWaitMs)
+          stats.end = talk_.sending() || talk_.phase() != LiveTalk::Phase::open ?
+                      LiveEnd::upload_timeout : LiveEnd::reply_timeout;
         TurnTrace::set(TurnTrace::Part::bridge, talk_.messages());
         TurnTrace::set(TurnTrace::Part::transport, 10U + static_cast<uint32_t>(talk_.phase()) + (talk_.alive() ? 10U : 0U));
         (void)session_.thought(now_ms, epoch, false);
@@ -223,6 +241,7 @@ class LiveVoice final {
       }
       ports_.pause();
     }
+    stats.reply = static_cast<uint16_t>(std::min<uint64_t>(now_ms - asked, 65535));
     TurnTrace::set(TurnTrace::Part::gpt_ms, static_cast<uint32_t>(now_ms - asked));
     TurnTrace::set(TurnTrace::Part::stage, 4);
     if (!session_.thought(now_ms, epoch, true) || !session_.synthesized(now_ms, epoch, true) ||
@@ -233,12 +252,18 @@ class LiveVoice final {
     show_feeling();
     Source source(*this);
     const auto played = speaker_.play_source24k(source, now_ms);
+    stats.gaps = static_cast<uint16_t>(source.gap_ms);
+    stats.played = static_cast<uint16_t>(source.length / 24 - source.gap_ms);
     TurnTrace::set(TurnTrace::Part::tts_ms, static_cast<uint32_t>(source.gap_ms));
     if (source.gap_ms >= kSlowAnswerMs) slow_answer_ = true;
     else if (!source.gap_ms && source.length >= 3 * 24000) slow_answer_ = false;
     const bool complete = played.complete && played.finished_ms >= now_ms;
     if (!session_.played(complete ? played.finished_ms : now_ms, epoch, complete)) return give_up();
-    finish_conversation(played.finished_ms, source.interrupted ? source.spoken() : 100);
+    stats.end = source.interrupted ? LiveEnd::interrupted : source.cut ? LiveEnd::truncated : LiveEnd::finished;
+    if (source.cut && !source.interrupted) {
+      ledger_.cancel_permit();
+      agent_.live_truncated(talk_.heard(), played.finished_ms);
+    } else finish_conversation(played.finished_ms, source.interrupted ? source.spoken() : 100);
     if (source.cut) talk_.close(); // The rest of this answer must not reach the next one.
     return true;
   }
@@ -267,7 +292,8 @@ class LiveVoice final {
     Source source(*this);
     const auto played = speaker_.play_source24k(source, now_ms);
     if (!played.complete) return give_up();
-    agent_.live_spoke_first(talk_.said(), played.finished_ms, source.interrupted ? source.spoken() : 100);
+    if (source.cut && !source.interrupted) agent_.live_truncated("(네가 먼저 말을 걸었다)", played.finished_ms);
+    else agent_.live_spoke_first(talk_.said(), played.finished_ms, source.interrupted ? source.spoken() : 100);
     if (source.cut) talk_.close();
     return true;
   }
@@ -396,9 +422,12 @@ class LiveVoice final {
     return false;
   }
   void run_calls(uint64_t now_ms, bool speaking = false) {
-    while (const auto call = talk_.take_call()) {
+    while (allowed() && !link_lost()) {
+      const auto call = talk_.take_call(now_ms);
+      if (!call) break;
       const auto heard = talk_.heard();
-      if (call->name == "look") look(*call, heard, speaking);
+      if (heard.empty()) talk_.answer_call(*call, "하지 못했음: 요청을 듣지 못했어요.");
+      else if (call->name == "look") look(*call, heard, speaking);
       else talk_.answer_call(*call, agent_.live_call(*call, heard, now_ms, ports_.unix_seconds ? ports_.unix_seconds() : 0));
     }
   }
@@ -409,6 +438,7 @@ class LiveVoice final {
     if (!agent::asks_to_look(heard)) return talk_.answer_call(call, "하지 못했음: 봐 달라고 말씀해 주셔야 볼 수 있어요.");
     // Taking a picture would interrupt the loudspeaker's clock.
     if (speaking || !ports_.look) return talk_.answer_call(call, "하지 못했음: 지금은 볼 수 없어요.");
+    if (std::exchange(looked_, true)) return talk_.answer_call(call, "이번 질문의 촬영 기회를 이미 사용했어요.");
     auto jpeg = ports_.look();
     talk_.answer_call(call, jpeg.empty() ? "하지 못했음: 카메라에 아무것도 찍히지 않았음. 너무 어둡거나 카메라가 가려졌을 수 있음" : "사진을 한 장 찍었음", jpeg);
     wipe_audio_bytes(jpeg);
@@ -428,6 +458,8 @@ class LiveVoice final {
   const std::atomic_bool& time_;
   Ports ports_;
   std::size_t sent_ = 0;
+  std::optional<LiveResult> result_;
+  bool looked_ = false;
   bool slow_answer_ = false;
   uint64_t open_from_ = 0;
   bool renewed_ = false; // This question has already had a second connection.

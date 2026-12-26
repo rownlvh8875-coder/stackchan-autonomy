@@ -31,6 +31,13 @@ class LiveUsage final {
     usage.last_ = get64(wire, 4);
     for (std::size_t i = 0; i < kHours; ++i) usage.counts_[i] = get16(wire, 12 + 2 * i);
     if (usage.used() > kPerDay || (usage.used() && usage.last_ < kEarliest)) return std::nullopt;
+    // LUS1 already on devices stores hourly counts, not individual timestamps.
+    // Conservatively date possible recent uses at the last charge. This also
+    // covers a minute spanning two hours, without breaking factory rollback.
+    const auto possible = usage.counts_[0] + (usage.last_ % 3600 < 60 ? usage.counts_[1] : 0);
+    usage.next_ = std::min<std::size_t>(possible, kPerMinute);
+    std::fill_n(usage.recent_.begin(), usage.next_, usage.last_);
+    usage.next_ %= kPerMinute;
     return usage;
   }
   std::vector<uint8_t> serialize() const {

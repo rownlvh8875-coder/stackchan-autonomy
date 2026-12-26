@@ -125,6 +125,7 @@ bool K151VoiceRuntime::publish_status(K151VoiceStatus status) const {
 bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
   if (phase_ != Phase::cold || !authorized()) return false;
   api_.enable_agent(notes);
+  log_store_ = &notes;
   turn_.recover_cloud_failures(true);
   dialog_.tolerate_lost_link([this] { return !network_.live_network_ready(); });
   NativeVoiceLoop::Extras extras;
@@ -202,6 +203,10 @@ bool K151VoiceRuntime::start_live() {
                                                  [this](float level) { codec_.expect_voice(level); },
                                                  [this] { return codec_.talked_over(); });
   if (!ledger_.use_live_limits() || !live_->start(models_.speech)) return false;
+  if (log_store_) {
+    live_log.load(*log_store_);
+    live_log_ready = true;
+  }
   turn_.use_live(&live_->voice());
   (void)codec_.listen_while_speaking(k151_hear_talk_over); // Without it, answers cannot be interrupted.
   return true;
@@ -236,8 +241,14 @@ NativeVoiceStep K151VoiceRuntime::poll() {
       const auto step = loop_.poll(static_cast<uint64_t>(now_us / 1000),
                                   static_cast<uint64_t>(unix_time), models_);
       // Nothing stays connected once the robot waits to be called again.
-      if (live_ && (step == NativeVoiceStep::listening || step == NativeVoiceStep::budget_wait ||
-                    step == NativeVoiceStep::waiting_network)) live_->rest();
+      if (live_) {
+        live_->record_result();
+        if (step == NativeVoiceStep::listening || step == NativeVoiceStep::budget_wait ||
+            step == NativeVoiceStep::waiting_network) {
+          live_->rest();
+          if (log_store_ && authorized()) live_log.flush(*log_store_);
+        }
+      }
       if ((api_.model_check() || (live_ && live_->model_check())) && authorized()) {
         (void)loop_.cancel();
         return release_ports() && authorized() ? NativeVoiceStep::model_check
@@ -290,6 +301,7 @@ bool K151VoiceRuntime::finish_trial() {
 
 bool K151VoiceRuntime::release_ports() {
   phase_ = Phase::stopped;
+  if (live_) live_log_ready = false;
   model_pack_ = {};
   // A network step that never ends still uses this object. Leave it to the restart.
   if (live_ && !live_->shutdown()) (void)live_.release();

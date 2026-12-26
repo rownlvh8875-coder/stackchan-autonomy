@@ -89,6 +89,7 @@ class K151VoiceRuntime final {
   NativeWakeController wake_;
   NativeVoiceLoop loop_;
   TalkFirst talk_first_;
+  AtomicKv* log_store_ = nullptr;
   std::unique_ptr<K151LiveConversation> live_; // Only when the settings choose it.
   VoiceModelConfig models_;
   std::span<const uint8_t> model_pack_;

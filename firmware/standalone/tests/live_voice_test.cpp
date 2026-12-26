@@ -54,6 +54,8 @@ struct WordDecoder final : LiveDecoder {
       else if (word.starts_with("timer:")) out.calls.push_back({"c1", "set_timer", "", std::stod(value), 0, 0});
       else if (word.starts_with("note:")) out.calls.push_back({"c2", "remember", value, 0, 0, 0});
       else if (word == "weather") out.calls.push_back({"c3", "get_weather", "서울", 0, 37.57, 126.98});
+      else if (word == "cancel") out.cancelled.push_back("c5");
+      else if (word == "anotherlook") out.calls.push_back({"c6", "look", "", 0, 0, 0});
       else if (word == "look") out.calls.push_back({"c5", "look", "", 0, 0, 0});
       else if (word == "end") out.calls.push_back({"c4", "end_conversation", "", 0, 0, 0});
       else return false;
@@ -66,6 +68,7 @@ struct ScriptedLink final : LiveLink {
   std::mutex mutex;
   std::deque<std::string> incoming;
   std::vector<std::string> sent;
+  bool ack_start = false;
   bool can_open = true, connected = false, broken = false;
   int opens = 0, closes = 0;
   std::chrono::milliseconds slow_open{0};
@@ -83,6 +86,7 @@ struct ScriptedLink final : LiveLink {
     if (!connected || broken) return false;
     sent.emplace_back(text);
     if (text.starts_with("{\"setup\"")) incoming.push_back("ready");
+    if (ack_start && text == livewire::kActivityStart) incoming.push_back("session");
     if (on_send) on_send(*this, text);
     return true;
   }
@@ -302,9 +306,11 @@ void gaps_and_long_answers() {
   r.speaker.on_block = [&](std::size_t) {
     if (std::exchange(quiet, r.speaker.gaps != std::exchange(gaps, r.speaker.gaps)) != quiet && quiet) ++pauses;
     const std::lock_guard<std::mutex> lock(r.link.mutex);
-    if (quiet && r.link.incoming.empty() && pieces < 24) r.link.incoming.push_back(++pieces == 24 ? "pcm:2400|done" : "pcm:2400");
+    // Script at least one second of starvation in audio blocks, not
+    // host thread scheduling time. Exercise the actual slow-link threshold.
+    if (r.speaker.gaps >= 24000 && quiet && r.link.incoming.empty() && pieces < 24) r.link.incoming.push_back(++pieces == 24 ? "pcm:2400|done" : "pcm:2400");
   };
-  r.speaker.sound = 0;
+  r.speaker.sound = r.speaker.gaps = gaps = 0;
   answer_with(r, {"heard:이야기|said:옛날에|pcm:7200"});
   assert(r.ask() && r.speaker.sound == 7200 + 24 * 2400 && pauses <= 3);
   // It now knows that the link is slow and waits between two phrases, not within one.
@@ -333,9 +339,12 @@ void gaps_and_long_answers() {
   answer_with(r, endless);
   const auto opens = r.link.opens;
   assert(r.ask() && r.speaker.sound <= LiveVoice::kMaxSpokenSamples + 240 && r.speaker.sound > 18 * 24000);
+  const auto stats = r.voice.take_result();
+  assert(stats && stats->end == LiveEnd::truncated && stats->played <= 19000);
   answer_with(r, {"heard:짧게|said:네.|pcm:7200|done"});
   r.speaker.sound = 0;
   assert(r.ask() && r.speaker.sound == 7200 && r.link.opens == opens + 1);
+  assert(r.link.count("재생 미완료") == 1 && r.link.count("끝없는 이야기") == 0);
 }
 
 void failures() {
@@ -427,6 +436,7 @@ struct Heard {
   bool about(std::size_t ms) const { return pause_ms >= ms && pause_ms < ms + 200; }
 };
 Heard converse(Robot& r, std::initializer_list<int> lengths_ms) {
+  r.link.ack_start = true; // Normal service, not the dead connection test.
   const auto epoch = r.start();
   QuestionCapture capture;
   capture.answer_long_questions(true);
@@ -525,6 +535,28 @@ void faces() {
 
 void looking() {
   {
+    Robot r;
+    answer_with(r, {"heard:봐 줘|look", "cancel", "done", "said:취소|pcm:7200|done"});
+    assert(r.ask() && !r.looks && !r.link.count("inlineData"));
+  }
+  for (auto words : {"카메라 켜지 마", "사진 찍지 말아 줘", "오늘 날씨 어때?", "무슨 요일이야?", "이거 봐 주지 마"}) {
+    Robot r;
+    r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd) link.incoming = {std::string("heard:") + words + "|look", "done"};
+      if (text.find("c5") != text.npos && text.find("toolResponse") != text.npos)
+        link.incoming.push_back("said:네.|pcm:7200|done");
+    };
+    assert(r.ask() && !r.looks && !r.link.count("inlineData"));
+  }
+  {
+    Robot r;
+    r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd) link.incoming = {"look|look", "heard:이거 뭐야?|anotherlook", "done"};
+      if (text.find("inlineData") != text.npos) link.incoming.push_back("said:공|pcm:7200|done");
+    };
+    assert(r.ask() && r.looks == 1 && r.link.count("inlineData") == 1);
+  }
+  {
     Robot r; // One picture, only for words that ask for it, and only before the answer.
     r.link.on_send = [](ScriptedLink& link, std::string_view text) {
       if (text == livewire::kActivityEnd) link.incoming = {"heard:이거 뭐야?|look", "done"};
@@ -604,6 +636,8 @@ void interrupted() {
   answer_with(r, {"heard:옛날이야기 해 줘|said:옛날 옛적에 산골 마을에 나무꾼이 살았어요.|pcm:96000"}); // More would follow.
   r.speaker.on_block = [&](std::size_t sound) { r.talked_over = sound >= 48000; };
   assert(r.ask() && r.speaker.sound == 48000 && r.agent.conversation_open() && std::abs(r.voice_level - 500) < 1);
+  const auto stats = r.voice.take_result();
+  assert(stats && stats->end == LiveEnd::interrupted && stats->played == 2000 && !r.voice.take_result());
   r.talked_over = false;
   r.speaker.on_block = nullptr;
   answer_with(r, {"heard:아니 날씨|said:맑아요.|pcm:12000|done"});
@@ -653,7 +687,61 @@ void long_talk() {
   assert(setup && setup->find("나눈 대화") == setup->npos && agent.turns() == 0);
 }
 
+void live_health() {
+  LiveQuality q;
+  q.signal(-72);
+  assert(q.small() && q.brief());
+  q.signal(-71);
+  assert(q.small());
+  q.signal(-65);
+  assert(!q.small());
+  LiveResult row{LiveEnd::finished, 66, 0, 16, 2100, 710, 880, 3400, 0};
+  q.observe(row);
+  assert(q.small() && !q.brief());
+  row.upload = 0;
+  row.gaps = 1200;
+  q.observe(row);
+  row.gaps = 0;
+  assert(q.brief());
+  q.observe(row);
+  q.observe(row);
+  assert(!q.small() && q.brief());
+  q.observe(row);
+  assert(!q.brief());
+  q.observe({LiveEnd::upload_timeout});
+  assert(q.small() && q.brief());
+  Kv kv;
+  LiveLog log;
+  log.load(kv);
+  for (int i = 1; i <= 13; ++i) {
+    row.reply = i;
+    log.append(row);
+  }
+  assert(kv.commits == 0);
+  log.flush(kv);
+  log.flush(kv);
+  assert(kv.commits == 1 && kv.data["live_log"].size() == LiveLog::max_bytes);
+  LiveLog next;
+  next.load(kv);
+  for (char c : std::string("ignoredK151_LOG_V1?\n")) assert(!next.feed(c));
+  unsigned requests = 0;
+  for (char c : LiveLog::request) requests += next.feed(c);
+  assert(requests == 1);
+  char buf[768];
+  assert(!next.format(std::span(buf, 4)));
+  const std::string_view snapshot(buf, next.format(buf));
+  assert(snapshot.starts_with("\nK151_LOG_V1 12 0 1 66 0 16 2100 0 2 3400 0 "));
+  assert(snapshot.ends_with(" 13 3400 0\n"));
+  kv.data["live_log"][10] ^= 1;
+  next.load(kv);
+  next.append(row);
+  next.flush(kv);
+  assert(kv.commits == 1);
+  assert(std::string_view(buf, next.format(buf)).starts_with("\nK151_LOG_V1 1 2 "));
+}
+
 void limits() {
+  live_health();
   Kv kv;
   PersistentGuard ledger(kv);
   assert(!ledger.use_live_limits() && ledger.restore_budget_for_setup(true) && ledger.set_turns_per_minute(6));
@@ -669,6 +757,9 @@ void limits() {
   for (int i = 0; i < 15; ++i) assert(ask(ledger));
   assert(!ask(ledger) && ledger.standby_wait_seconds(now) == 60);
   assert(kv.data["budget"] == paid && ledger.reserved_conversations() == 0); // The paid record is untouched.
+  PersistentGuard reboot(kv);
+  assert(reboot.restore_budget_for_setup(false) && reboot.use_live_limits());
+  assert(reboot.standby_wait_seconds(now + 10) == 50 && reboot.standby_wait_seconds(now + 60) == 0);
   int used = 15;
   while (used < 1000) {
     now += 5; // Twelve a minute for more than an hour.

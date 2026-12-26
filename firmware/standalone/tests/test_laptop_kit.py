@@ -291,3 +291,30 @@ def test_talk_tools_are_readable_and_print_a_result(tmp_path):
 def test_check_never_answers_for_the_owner():
     text = (KIT / "check.py").read_text(encoding="utf-8")
     assert "phase3.input" not in text and "APPROVED_BY" not in text
+
+
+def test_read_numeric_live_log(monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT))
+    reader = importlib.import_module("read_live_log")
+    ok = b"K151_LOG_V1 1 0 2 73 1 8 1200 220 400 310 30\n"
+    for bad in (
+        ok[:-1],
+        ok + b"1\n",
+        ok.replace(b"2 73", b"9 73"),
+        b"secret\n",
+        b"K151_LOG_V1 12 1\n",
+    ):
+        with pytest.raises(ValueError):
+            reader.describe(bad)
+
+    class Port:
+        data = iter((b"private\n", ok[:-3], ok))
+
+        def write(self, buf):
+            assert buf == b"K151_LOG_V1?\n"
+
+        def read_until(self, stop, size):
+            return next(self.data)
+
+    summary = reader.read(Port())
+    assert len(summary) == 2 and "끼어들기" in summary[1] and "-73dBm" in summary[1]

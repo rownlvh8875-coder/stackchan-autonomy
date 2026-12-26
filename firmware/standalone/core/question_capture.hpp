@@ -233,7 +233,10 @@ class QuestionCapture final {
     speech_power_ = start_ == Start::going_on ? usual_power_ : static_cast<uint64_t>(min_rms_) * min_rms_;
     started_ = false;
     voice_power_ = 0;
-    settling_ = start_ == Start::going_on || start_ == Start::after_answer ? kSettleFrames : 0;
+    // Only after playback has stopped. Preserve the first 40 ms that used
+    // to be discarded on a confirmed interruption; still reject startup peaks.
+    settling_ = start_ == Start::going_on && asker_power_ && answer_long_ ? 3 :
+                start_ == Start::going_on || start_ == Start::after_answer ? kSettleFrames : 0;
     state_ = initial_state();
   }
  private:

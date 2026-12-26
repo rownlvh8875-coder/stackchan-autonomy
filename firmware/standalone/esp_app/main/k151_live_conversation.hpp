@@ -35,6 +35,13 @@ class K151LiveConversation final {
   LiveVoice& voice() { return voice_; }
   // False if the network task did not end. This object must then stay alive.
   bool shutdown();
+  void record_result() {
+    if (auto result = voice_.take_result()) {
+      result->signal = signal_;
+      quality_.observe(*result);
+      live_log.append(*result);
+    }
+  }
 
  private:
   GptAgent& agent_;
@@ -43,6 +50,8 @@ class K151LiveConversation final {
   LiveTalk talk_;
   LiveVoice voice_;
   K151LiveTask task_;
+  LiveQuality quality_;
+  uint8_t signal_ = 0;
   std::string model_;
 };
 

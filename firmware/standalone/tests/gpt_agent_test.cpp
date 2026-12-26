@@ -433,7 +433,37 @@ static void recovery() {
   assert(!s.played(70, s.epoch(), false) && !s.recover_cloud_failure(80)); // Speaker fault
 }
 
+static void live_intent() {
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  const auto ok = [&](LiveCall cmd, std::string_view heard) {
+    return !a.live_call(cmd, heard, 200, kNow).starts_with("하지 못했음");
+  };
+  assert(ok(call("remember", "등산"), "등산 좋아해"));
+  assert(!a.notes().front().asked);
+  assert(ok(call("remember", "등산"), "등산 기억해 줘"));
+  assert(a.notes().front().asked && a.notes().size() == 1);
+  assert(!ok(call("forget_all"), "무엇을 기억하고 있어?"));
+  assert(!ok(call("forget", "", 1), "메모 지우지 마"));
+  assert(!ok(call("remember", "요리"), "기억하지 마"));
+  assert(!ok(call("set_timer", "", 60), "오늘은 어때?"));
+  assert(!ok(call("set_timer", "", 60), "타이머 맞추지 마"));
+  assert(!ok(call("set_timer", "", 60), "타이머가 얼마나 남았어?"));
+  assert(!ok(call("set_volume", "", 9), "볼륨 올리지 말아 줘"));
+  assert(!ok(call("set_habit", "talk_first", 1), "먼저 말 걸지 마"));
+  assert(ok(call("set_timer", "", 60), "1분 타이머 맞춰 줘"));
+  assert(!ok(call("cancel_timer"), "타이머 얼마나 남았지?"));
+  assert(ok(call("cancel_timer"), "타이머 취소해 줘"));
+  assert(a.notes().size() == 1 && !ok(call("forget_all"), "메모를 모두 지워 줘"));
+  assert(!ok(call("forget_all"), "메모 전체 삭제 확인") && a.notes().size() == 1);
+  a.question_opened(true);
+  a.live_question();
+  assert(ok(call("forget_all"), "메모 전체 삭제 확인") && a.notes().empty());
+}
+
 int main() {
+  live_intent();
   speech_cleanup();
   context();
   notes();

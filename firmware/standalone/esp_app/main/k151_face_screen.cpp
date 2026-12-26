@@ -178,7 +178,7 @@ bool K151FaceScreen::step(uint32_t now) {
   const bool words = first || wanted != shown_ || saved != shown_saved_;
   const auto status = static_cast<K151VoiceStatus>(wanted & 0xffU);
   if (first || mood(status) != scene_.mood) mood_since_ms_ = now;
-  scene_ = {mood(status), static_cast<RobotFace>(wanted >> 8U & 0xfU),
+  scene_ = {mood(status), expression_.show(mood(status), static_cast<RobotFace>(wanted >> 8U & 0xfU), now),
             status == K151VoiceStatus::playing ? MouthLevel::read() : uint8_t{0}};
   shown_ = wanted;
   shown_saved_ = saved;

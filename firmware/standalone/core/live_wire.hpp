@@ -29,6 +29,7 @@ struct LiveMessage {
   bool voice = false; // The service has noticed somebody speaking.
   std::string heard, said;
   std::vector<LiveCall> calls;
+  std::vector<std::string> cancelled;
 };
 
 class LiveDecoder {

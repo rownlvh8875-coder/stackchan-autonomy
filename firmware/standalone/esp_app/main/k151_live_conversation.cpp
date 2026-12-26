@@ -46,11 +46,16 @@ bool K151LiveConversation::start(std::string model) {
 }
 
 void K151LiveConversation::question_opened(uint64_t now_ms, uint64_t unix_seconds) {
+  int dbm = 0;
+  signal_ = 0;
+  if (esp_wifi_sta_get_rssi(&dbm) == ESP_OK && dbm < 0 && dbm >= -127) {
+    signal_ = static_cast<uint8_t>(-dbm);
+    quality_.signal(dbm);
+  }
   if (talk_.usable()) return;
-  int signal = 0; // dBm. Below this, uploads fell behind the voice.
-  const bool weak = esp_wifi_sta_get_rssi(&signal) == ESP_OK && signal <= -72;
-  talk_.prefer_small(weak || voice_.slow_upload());
-  if (auto setup = agent_.live_setup(model_, kVoice, now_ms, unix_seconds, weak || voice_.slow_answer())) talk_.open(std::move(*setup));
+  talk_.prefer_small(quality_.small());
+  if (auto setup = agent_.live_setup(model_, kVoice, now_ms, unix_seconds, quality_.brief()))
+    talk_.open(std::move(*setup));
 }
 
 bool K151LiveConversation::shutdown() {

@@ -467,6 +467,11 @@ bool K151LiveDecoder::decode(std::span<const uint8_t> json, LiveMessage& out,
   }
  }
  const cJSON* item = nullptr;
+ cJSON_ArrayForEach(item, get(get(root.get(), "toolCallCancellation"), "ids")) {
+  const auto id = string_value(item);
+  if (id.empty() || id.size() > 128 || out.cancelled.size() >= 16) return false;
+  out.cancelled.emplace_back(id);
+ }
  cJSON_ArrayForEach(item, get(get(root.get(), "toolCall"), "functionCalls")) {
   LiveCall call;
   call.id = string_value(get(item, "id"));

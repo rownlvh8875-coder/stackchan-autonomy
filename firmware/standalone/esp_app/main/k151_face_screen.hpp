@@ -58,6 +58,7 @@ class K151FaceScreen final {
   uint32_t shown_ = UINT32_MAX;
   uint32_t mood_since_ms_ = 0;
   bool shown_saved_ = false;
+  face::ExpressionTail expression_;
   face::Scene scene_;
   face::Picture picture_;
   std::array<char, 80> caption_{};

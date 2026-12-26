@@ -36,6 +36,10 @@ class SpeechGate {
     resting_ = true;
     return Step::rest_begins;
   }
+  // While idle keep a longer local prefix if air conditioning or room
+  // noise could hide a soft onset. This buffer never goes to the cloud.
+  size_t prefix_chunks() const { return floor_ >= 120.0F ? 7U : 4U; }
+
   // Listen at once, for example after an answer. The room stays known.
   void wake() {
     starting_ = kStartChunks;

@@ -12,6 +12,7 @@
 #include "over_trace.hpp"
 #include "talk_first.hpp"
 #include "turn_trace.hpp"
+#include "live_health.hpp"
 #include "k151_connection_note.hpp"
 #include "nvs_port.hpp"
 #include "k151_scps_usb.hpp"
@@ -169,6 +170,8 @@ class RunReport final {
     const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
     const bool changed = stage != stage_ || shown != shown_;
     if (running_) {
+      if (live_log_ready && (status == K151VoiceStatus::listening || status == K151VoiceStatus::budget_wait))
+        read_log_request(now);
       report_name();
       report_look();
       report_over();
@@ -193,6 +196,19 @@ class RunReport final {
   }
 
  private:
+  // No operation other than reading the bounded numeric snapshot. Zero wait
+  // even if the USB cable disappears. The provisioning driver is closed here.
+  void read_log_request(int64_t now) {
+    char bytes[32];
+    const int n = usb_serial_jtag_read_bytes(bytes, sizeof(bytes), 0);
+    for (int i = 0; i < n; ++i) {
+      if (!live_log.feed(bytes[i]) || now - log_at_ < 1000000) continue;
+      log_at_ = now;
+      char line[768];
+      if (const auto len = live_log.format(line)) (void)usb_serial_jtag_write_bytes(line, len, 0);
+    }
+  }
+  int64_t log_at_ = 0;
   void report_name() {
     const auto heard = NameScores::heard.load(), near = NameScores::near.load();
     if (heard + near == name_seen_) return;
