@@ -33,4 +33,10 @@ class OverTrace final {
   inline static std::array<std::atomic<uint32_t>, kParts> values_{};
 };
 
+// Levels of the first 20 ms steps after the microphone opened for the latest
+// question without a wake word. Shows how long the microphone cracks.
+struct OpenTrace {
+  inline static std::array<std::atomic<uint32_t>, 16> level{};
+};
+
 } // namespace stackchan::standalone

@@ -6,9 +6,11 @@
 #include "end_trace.hpp"
 #include "live_voice.hpp"
 #include "mic_frame_bridge.hpp"
+#include "over_trace.hpp"
 #include "wake_voice_entry.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 
@@ -85,6 +87,8 @@ class VoiceTurnCoordinator final {
     if (event == CaptureResult::speech_started && !speech_started_) {
       if (!entry_.question_started(now_ms, epoch_)) return abort();
       speech_started_ = true;
+      for (std::size_t i = 0; i < OpenTrace::level.size(); ++i)
+        OpenTrace::level[i].store(static_cast<uint32_t>(std::sqrt(static_cast<float>(capture_.opening()[i]))));
       if (live_ && !live_->question_started(epoch_, unix_seconds)) return abort();
     }
     if (live_) {

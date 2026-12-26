@@ -374,7 +374,7 @@ int main(int argc,char** argv) {
     const auto quick=until(NativeVoiceStep::questioning);
     assert(quick<=60 && !x.turn.awaiting_quiet());
     until(NativeVoiceStep::answered);
-    assert(heard==(40+2*QuestionCapture::kKeptEndFrames)*240 && meant==std::vector<bool>{true});
+    assert(heard==(40-2*QuestionCapture::kSettleFrames+2*QuestionCapture::kKeptEndFrames)*240 && meant==std::vector<bool>{true});
     // Nothing more was said after the second one, which makes the next one harder.
     x.question_mic.signal=[](int)->int16_t{return 0;};
     until(NativeVoiceStep::questioning);

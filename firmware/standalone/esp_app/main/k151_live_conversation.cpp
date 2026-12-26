@@ -6,7 +6,14 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <sdkconfig.h>
 #include <utility>
+
+#ifndef CONFIG_LWIP_TCP_TMR_INTERVAL
+#error "This ESP-IDF has no setting for the resend timer"
+#elif CONFIG_LWIP_TCP_TMR_INTERVAL != 100
+#error "sdkconfig.defaults was not applied: delete the old sdkconfig"
+#endif
 
 namespace stackchan::standalone {
 namespace {

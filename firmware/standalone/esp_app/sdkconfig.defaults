@@ -26,6 +26,9 @@ CONFIG_LWIP_TCP_WND_DEFAULT=23040
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=20
 CONFIG_LWIP_TCP_SACK_OUT=y
 CONFIG_LWIP_TCP_RTO_TIME=1000
+# lwIP counts its timeouts in steps of twice this. With 250 ms a lost packet waits a
+# second or more, and every further loss doubles that.
+CONFIG_LWIP_TCP_TMR_INTERVAL=100
 
 # The Wi-Fi adapter additionally sets WIFI_STORAGE_RAM + init.nvs_enable=0.
 CONFIG_ESP_WIFI_NVS_ENABLED=n

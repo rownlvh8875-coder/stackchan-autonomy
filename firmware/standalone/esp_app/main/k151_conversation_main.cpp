@@ -245,13 +245,20 @@ class RunReport final {
   }
   // The latest question: how far it got and where it first failed.
   static void report_turn() {
-    char line[800] = "\nK151_TURN_V2";
+    char line[900] = "\nK151_TURN_V2";
     size_t used = std::strlen(line);
-    for (const auto value : TurnTrace::read()) {
+    const auto add = [&](uint32_t value) {
       const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));
-      if (size <= 0 || size_t(size) + 2 > sizeof(line) - used) return;
+      if (size <= 0 || size_t(size) + 2 > sizeof(line) - used) return false;
       used += size_t(size);
+      return true;
+    };
+    for (const auto value : TurnTrace::read()) if (!add(value)) return;
+    for (const char* text = "\nK151_OPEN_V1"; *text; ++text) {
+      if (used + 2 > sizeof(line)) return;
+      line[used++] = *text;
     }
+    for (const auto& value : OpenTrace::level) if (!add(value.load())) return;
     line[used++] = '\n';
     (void)usb_serial_jtag_write_bytes(line, used, 0);
   }

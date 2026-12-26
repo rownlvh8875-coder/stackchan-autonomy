@@ -273,6 +273,7 @@ int main() {
     assert(feed(silence, 50) == CaptureResult::ready);
     // Soft sounds and one short click still do not.
     cap.reset(QuestionCapture::Start::after_answer);
+    echo.fill(450);
     assert(feed(echo, 100) == CaptureResult::awaiting_quiet);
     assert(feed(near, 8) == CaptureResult::awaiting_quiet);
     assert(feed(silence, 25) == CaptureResult::listening && cap.recorded().empty());
@@ -285,6 +286,20 @@ int main() {
     assert(std::find(kept.begin(), kept.end(), 1777) != kept.end());
     assert(feed(near, 20) == CaptureResult::speech_started);
     assert(feed(silence, 50) == CaptureResult::ready);
+    // The crack of a microphone that has just opened is no part of a question.
+    std::array<int16_t, QuestionCapture::kFrame> crack{};
+    crack.fill(20000);
+    for (const auto start : {QuestionCapture::Start::going_on, QuestionCapture::Start::after_answer}) {
+      cap.reset(start);
+      (void)feed(crack, 12);
+      assert(cap.recorded().empty() && cap.opening()[3] == 400000000U);
+      assert(feed(near, 12) == CaptureResult::speech_started);
+      for (const auto sample : cap.recorded()) assert(sample <= 2000);
+    }
+    cap.reset(QuestionCapture::Start::after_quiet);
+    assert(feed(silence, 25) == CaptureResult::listening);
+    assert(feed(near, 40) == CaptureResult::speech_started);
+    cap.reset();
     // After a wake word the end of the name is still waited out.
     cap.reset(QuestionCapture::Start::after_quiet);
     assert(feed(near, 40) == CaptureResult::awaiting_quiet);

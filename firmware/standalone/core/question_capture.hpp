@@ -6,6 +6,7 @@
 #include "audio_wipe.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -55,7 +56,11 @@ class QuestionCapture final {
   // about as loud as in the question before is kept from its first syllable.
   enum class Start { immediate, after_quiet, going_on, after_answer };
   static constexpr size_t kReplyFrames = 12; // 240 ms more voice than quiet.
-  static constexpr uint64_t kReplyBelow = 6; // 8 dB below the voice before.
+  static constexpr uint64_t kReplyBelow = 16; // 12 dB below the voice before.
+  // The microphone starts with a crack far louder than the person. It lasts a few
+  // frames, must not reach the service and says nothing about how loud people speak.
+  static constexpr uint64_t kCrackAbove = 16; // 12 dB above the voice before.
+  static constexpr size_t kCrackFrames = 25;
   using Buffer = std::unique_ptr<int16_t[], void (*)(int16_t*)>;
   // Return exactly this many samples with their matching deleter, or an empty buffer.
   using Allocator = Buffer (*)(size_t samples) noexcept;
@@ -101,6 +106,7 @@ class QuestionCapture final {
   }
   // Frames since the last voice, and voiced frames in a row, once speech has begun.
   size_t pause_frames() const { return started_ ? consecutive_silence_ : 0; }
+  const std::array<uint64_t, 16>& opening() const { return opening_; }
   size_t voice_run() const { return started_ ? voice_run_ : 0; }
 
   CaptureResult push(std::span<const int16_t> pcm, bool stop,
@@ -119,15 +125,19 @@ class QuestionCapture final {
     }
     const uint64_t power = sum_sq / kFrame;
     // Beside a loud voice, a television or people farther away are the new silence.
-    // The microphone has only just been switched on. That sound is kept but starts nothing.
-    const bool settling = settling_ && settling_-- > 0;
+    // The microphone has only just been switched on. That sound is dropped.
+    if (cracks_ < opening_.size() && !started_) opening_[cracks_] = power;
+    const bool crack = asker_power_ && !started_ && start_ != Start::after_quiet && cracks_ < kCrackFrames &&
+                       power > asker_power_ * kCrackAbove;
+    ++cracks_;
+    const bool settling = (settling_ && settling_-- > 0) || crack;
     const bool voiced = !settling && power >= std::max(speech_power_, voice_power_ / kFarther);
     if (voiced && answer_long_ && state_ != CaptureResult::awaiting_quiet)
       voice_power_ = voice_power_ ? voice_power_ - voice_power_ / 16 + power / 16 : power;
     if (state_ == CaptureResult::awaiting_quiet) {
       if (start_ == Start::after_answer && asker_power_ && answer_long_) {
         if (!prepare()) return reject();
-        keep_lead(pcm);
+        if (!settling) keep_lead(pcm);
         if (!settling && power >= std::max(usual_power_, asker_power_ / kReplyBelow)) ++reply_frames_;
         else if (reply_frames_) --reply_frames_;
         if (reply_frames_ >= kReplyFrames) {
@@ -163,7 +173,7 @@ class QuestionCapture final {
         return CaptureResult::listening;
       }
       if (!prepare()) return reject();
-      keep_lead(pcm);
+      if (!settling) keep_lead(pcm);
       return CaptureResult::listening;
     }
     if (used_ > (story_ ? kMaxStorySamples : kMaxSamples) - pcm.size() || !prepare()) return reject();
@@ -216,7 +226,7 @@ class QuestionCapture final {
     wipe_pcm(used_samples());
     samples_.reset();
     used_ = frames_seen_ = quiet_frames_ = consecutive_voice_ = consecutive_silence_ = 0;
-    voiced_frames_ = voice_run_ = reply_frames_ = 0;
+    voiced_frames_ = voice_run_ = reply_frames_ = cracks_ = 0;
     end_frames_ = kPatientEndFrames;
     words_ = false;
     noise_ = 0;
@@ -268,7 +278,8 @@ class QuestionCapture final {
   size_t consecutive_voice_ = 0;
   size_t consecutive_silence_ = 0;
   size_t voiced_frames_ = 0;
-  size_t voice_run_ = 0, reply_frames_ = 0;
+  size_t voice_run_ = 0, reply_frames_ = 0, cracks_ = 0;
+  std::array<uint64_t, 16> opening_{}; // Mean power of the first frames, for the report.
   size_t end_frames_ = kPatientEndFrames;
   bool started_ = false;
   bool words_ = false;
