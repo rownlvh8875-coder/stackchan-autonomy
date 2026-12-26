@@ -113,6 +113,10 @@ def exact(sock, count, deadline):
     return bytes(data)
 
 
+class NotSubmitted(ValueError):
+    """No complete question reached the service. One new connection is safe."""
+
+
 class Channel:
     """One question on one TCP socket. Each direction has its own key and sequence."""
 
@@ -143,6 +147,9 @@ class Channel:
         data = self.rx.decrypt(frame[:12], frame[12:], aad)
         self.incoming += 1
         if len(data) == 2 and data[:1] == b"X":
+            # X3 is emitted only before charge_live. Never retry after a reply frame.
+            if data[1] == 3 and self.incoming == 2:
+                raise NotSubmitted(ERRORS[3])
             raise ValueError(ERRORS.get(data[1], "자비스가 요청을 거절했습니다."))
         return data
 
@@ -154,18 +161,28 @@ class Result:
     pcm: bytes
     first_ms: int
     used: int
+    reconnected: bool = False
 
 
-def exchange(sock, pair, pcm, echo):
+def exchange(sock, pair, pcm, echo, *, spacing=0.0):
     if not 4800 <= len(pcm) <= MAX_QUESTION * 2 or len(pcm) % 480:
         raise ValueError("질문 길이 오류")
-    ch = Channel(sock, pair)
-    ch.send(struct.pack("!cII", b"E" if echo else b"Q", int(time.time()), len(pcm) // 2))
-    if ch.receive(time.monotonic() + 5) != b"R":
-        raise ValueError("인증된 준비 응답이 없습니다.")
-    # No audio before authenticating the robot.
-    for start in range(0, len(pcm), MAX_FRAME):
-        ch.send(pcm[start : start + MAX_FRAME])
+    # A timeout before the last frame cannot have submitted a complete question.
+    try:
+        ch = Channel(sock, pair)
+        ch.send(struct.pack("!cII", b"E" if echo else b"Q", int(time.time()), len(pcm) // 2))
+        if ch.receive(time.monotonic() + 5) != b"R":
+            raise ValueError("인증된 준비 응답이 없습니다.")
+        # Avoid bursting an entire utterance into the ESP32 TCP receive window.
+        last = (len(pcm) - 1) // MAX_FRAME * MAX_FRAME
+        for start in range(0, last, MAX_FRAME):
+            ch.send(pcm[start : start + MAX_FRAME])
+            if spacing:
+                time.sleep(spacing)
+    except OSError as exc:
+        raise NotSubmitted("질문을 보내기 전에 무선 연결이 끊어졌습니다.") from exc
+    # A failed sendall of the last block is ambiguous. Never replay on that path.
+    ch.send(pcm[last:])
     deadline = time.monotonic() + 48
     audio = bytearray()
     while True:
@@ -192,6 +209,16 @@ def exchange(sock, pair, pcm, echo):
 def ask(pcm, echo=False):
     pair = keys()
     lan = diag.wifi()
+    try:
+        return attempt(pcm, echo, pair, lan, spacing=0.012)
+    except NotSubmitted:
+        time.sleep(0.8)
+        result = attempt(pcm, echo, pair, lan, spacing=0.028)
+        result.reconnected = True
+        return result
+
+
+def attempt(pcm, echo, pair, lan, *, spacing):
     target = None
     if diag.PEER.is_file():
         try:
@@ -218,8 +245,11 @@ def ask(pcm, echo=False):
         sock.bind(origin)
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
         sock.settimeout(4)
-        sock.connect((diag.peer(lan, host), PORT))
-        return exchange(sock, pair, pcm, echo)
+        try:
+            sock.connect((diag.peer(lan, host), PORT))
+        except OSError as exc:
+            raise NotSubmitted("로봇에 음성 연결을 열지 못했습니다.") from exc
+        return exchange(sock, pair, pcm, echo, spacing=spacing)
 
 
 def playable(now, seconds):
@@ -259,6 +289,8 @@ def main():
             text = input("자비스에게 보낼 짧은 질문을 입력하세요. ").strip()
         pcm = synthesize(text)
         result = ask(pcm, args.mode == "echo")
+        if result.reconnected:
+            print("질문이 처리되기 전에 연결을 한 번 다시 열었습니다.")
         if args.mode == "echo":
             print(f"무선 왕복 확인 완료. 음성 {len(pcm) // 2}개 샘플 일치. Gemini 요청 없음.")
             return
@@ -276,7 +308,7 @@ def main():
     except (OSError, subprocess.SubprocessError, EOFError):
         parser.exit(
             2,
-            "전원, 같은 Wi-Fi, 음성용 펌웨어와 키를 확인하세요. 질문은 자동 재전송하지 않습니다.\n",
+            "전원, 같은 Wi-Fi, 음성용 펌웨어와 키를 확인하세요. 이미 처리됐을 수 있는 질문은 재전송하지 않습니다.\n",
         )
     except ValueError as exc:
         parser.exit(2, f"{exc}\n")

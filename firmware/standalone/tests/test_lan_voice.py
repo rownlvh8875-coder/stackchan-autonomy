@@ -80,6 +80,13 @@ class Device:
             assert kind == (b"E" if self.mode == "echo" else b"Q")
             self.send(b"X\x02" if self.mode == "limit" else b"R")
             return
+        if self.mode == "refused":
+            if not self.received:
+                self.send(b"X\x03")
+            self.received += plain
+            return
+        if self.mode == "last" and len(self.received) + len(plain) == 2 * self.count:
+            raise TimeoutError
         self.received += plain
         if len(self.received) < self.count * 2:
             return
@@ -134,3 +141,25 @@ def test_night_and_display(client):
     assert not client.playable(12 * 3600 - 7, 6)
     assert client.show("\033[31m 테스트\n") == "[31m 테스트"
     assert client.show("") == "(전사문 없음)"
+
+
+@pytest.mark.parametrize("mode", ["refused", "cut", "last", "limit", "wrong_session", "again"])
+def test_retry_before_charge_only(client, monkeypatch, mode):
+    trials = []
+    monkeypatch.setattr(client, "keys", lambda: None)
+    monkeypatch.setattr(client.diag, "wifi", lambda: None)
+    monkeypatch.setattr(client.time, "sleep", lambda _: None)
+
+    def attempt(pcm, echo, pair, lan, *, spacing):
+        trials.append(spacing)
+        dev = Device(client, "refused" if mode == "again" else mode if len(trials) == 1 else "ok")
+        return client.exchange(dev, dev.pair, pcm, echo)
+
+    monkeypatch.setattr(client, "attempt", attempt)
+    pcm = b"\x03\x02" * 7200
+    if mode == "refused":
+        assert client.ask(pcm).reconnected and len(trials) == 2
+    else:
+        with pytest.raises((client.InvalidTag, ValueError, OSError)):
+            client.ask(pcm)
+        assert len(trials) == (2 if mode == "again" else 1)
