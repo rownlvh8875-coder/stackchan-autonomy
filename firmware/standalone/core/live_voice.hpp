@@ -35,6 +35,8 @@ class LiveVoice final {
   // brings nothing for this long is dead, although nobody has told the robot.
   static constexpr uint64_t kDeadMs = 2000;
   static constexpr uint64_t kNoiseMs = 2500;
+  // Nobody makes a noise as long as this that ends like a sentence.
+  static constexpr std::size_t kSpokenSamples = 24000 * 7 / 5;
   static constexpr uint64_t kSlowUploadMs = 700;
   static constexpr std::size_t kNoiseSamples = 5 * 24000;
   // On a weak link, a few longer pauses are easier to follow than many short ones.
@@ -169,12 +171,17 @@ class LiveVoice final {
         finish_conversation(now_ms);
         return closed;
       }
-      const bool silent = turn == Turn::waiting && !talk_.alive() && 
-          now_ms - silent_from >= (talk_.messages() ? kSilentMs : kDeadMs);
+      // A question that went out again in one piece takes longer to be heard, and a long
+      // one that nobody heard is asked once more.
+      const bool spoken = !noise_ && recorded.size() >= kSpokenSamples;
+      const bool unheard = talk_.only_noise();
+      const bool soon = agent_.following_up() && !repeated && !renewed_;
+      const bool silent = turn == Turn::waiting && !talk_.alive() &&
+          now_ms - silent_from >= (!talk_.messages() ? kDeadMs : unheard && soon ? kNoiseMs : kSilentMs);
       // Only a noise, and nobody waits for a reply to it. After an answer that is
       // likelier than a slow service.
-      const auto patience = noise_ ? 0 : agent_.following_up() ? kNoiseMs : kSilentMs;
-      if (turn == Turn::waiting && talk_.only_noise() && now_ms - silent_from >= patience) {
+      const auto patience = noise_ ? 0 : soon ? kNoiseMs : kSilentMs;
+      if (turn == Turn::waiting && unheard && (!spoken || repeated) && now_ms - silent_from >= patience) {
         const bool closed = session_.thought(now_ms, epoch, true) &&
             session_.synthesized(now_ms, epoch, true) && session_.played(now_ms, epoch, true);
         ledger_.cancel_permit();

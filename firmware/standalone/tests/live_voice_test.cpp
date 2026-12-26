@@ -547,7 +547,7 @@ void only_noise() {
     if (text == livewire::kActivityStart) link.incoming.push_back("session");
   };
   const auto from = r.now();
-  assert(r.ask() && r.speaker.plays == 0 && r.link.opens == 1 && !r.agent.conversation_open());
+  assert(r.ask(1) && r.speaker.plays == 0 && r.link.opens == 1 && !r.agent.conversation_open());
   assert(r.now() - from >= 5000 && r.now() - from < 14000);
   // With a voice in it, the same question is asked once more on a new connection.
   r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
@@ -555,6 +555,15 @@ void only_noise() {
     if (text == livewire::kActivityEnd && link.opens == 3) link.incoming.push_back("heard:몇 시야?|said:세 시요.|pcm:12000|done");
   };
   assert(r.ask() && r.link.opens == 3 && r.speaker.sound == 12000);
+  // So is one that was long enough for words but that the service heard no voice in.
+  r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+    if (text == livewire::kActivityEnd && link.opens == 4) link.incoming.push_back("heard:몇 시야?|said:세 시요.|pcm:12000|done");
+  };
+  assert(r.ask() && r.link.opens == 4 && r.speaker.sound == 24000);
+  // But only once.
+  const auto plays = r.speaker.plays;
+  assert(r.ask() && r.link.opens == 5 && r.speaker.plays == plays);
   // A noise that does not end is not followed for 15 seconds.
   Robot fan;
   fan.link.on_send = r.link.on_send = [](ScriptedLink& link, std::string_view text) {
