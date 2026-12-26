@@ -27,7 +27,12 @@ K151LiveConversation::K151LiveConversation(
     std::function<std::vector<uint8_t>()> look, std::function<void(float)> voice_level,
     std::function<bool()> talked_over)
     : agent_(agent), link_(network, consent, owner, stop),
-      talk_(link_, decoder_, [this](const LiveCall& call) { return link_.look_up(call); }),
+      talk_(link_, decoder_, [this](const LiveCall& call) -> std::optional<std::string> {
+#ifdef STACKCHAN_K151_LAN_VOICE
+        if (isolated_.load()) return std::nullopt;
+#endif
+        return link_.look_up(call);
+      }),
       voice_(session, ledger, talk_, agent, speaker, stop, consent, trusted_time,
              {[] { return static_cast<uint64_t>(esp_timer_get_time() / 1000); },
               [] { vTaskDelay(pdMS_TO_TICKS(5)); },
@@ -53,6 +58,9 @@ void K151LiveConversation::question_opened(uint64_t now_ms, uint64_t unix_second
     quality_.signal(dbm);
   }
   if (talk_.usable()) return;
+#ifdef STACKCHAN_K151_LAN_VOICE
+  isolated_.store(false);
+#endif
   talk_.prefer_small(quality_.small());
   if (auto setup = agent_.live_setup(model_, kVoice, now_ms, unix_seconds, quality_.brief()))
     talk_.open(std::move(*setup));

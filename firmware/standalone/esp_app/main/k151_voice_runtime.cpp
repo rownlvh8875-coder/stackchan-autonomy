@@ -7,6 +7,7 @@
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_camera.hpp"
 #include "k151_lan_diag.hpp"
+#include "k151_lan_voice.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
 #include "k151_talk_over.hpp"
@@ -250,6 +251,23 @@ NativeVoiceStep K151VoiceRuntime::poll() {
       // Nothing stays connected once the robot waits to be called again.
       if (live_) {
         live_->record_result();
+#ifdef STACKCHAN_K151_LAN_VOICE
+        if (lan::voice::pending()) {
+          if (step != NativeVoiceStep::listening || !wake_.active() || busy_.load() ||
+              !live_->wireless_idle() || session_.state() != State::wake_wait) {
+            lan::voice::reject();
+          } else {
+            if (!wake_.pause() || !publish_status(K151VoiceStatus::generating)) {
+              stop();
+              return NativeVoiceStep::stopped;
+            }
+            lan::voice::run(*live_, ledger_, [this] {
+              return authorized() && !busy_.load() && audio_.state() == AudioState::idle &&
+                     !audio_.stopped() && !ledger_.fatal() && network_.live_network_ready();
+            });
+          }
+        }
+#endif
         if (step == NativeVoiceStep::listening || step == NativeVoiceStep::budget_wait ||
             step == NativeVoiceStep::waiting_network) {
           live_->rest();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "k151_lan_diag.hpp"
+#include "k151_lan_voice.hpp"
 #ifdef STACKCHAN_K151_LAN_DIAG
 #include "k151_camera.hpp"
 #include "k151_live_task.hpp"
@@ -92,6 +93,11 @@ bool service(void*) {
     vTaskDelay(pdMS_TO_TICKS(200));
     return false;
   }
+#ifdef STACKCHAN_K151_LAN_VOICE
+  const auto local_info = address();
+  voice::accept_one(ntohl(local_info.ip.addr), ntohl(local_info.netmask.addr),
+                    shown.load() == unsigned(K151VoiceStatus::listening)+1);
+#endif
   sockaddr_in from{};
   socklen_t len = sizeof(from);
   std::array<uint8_t, request_size + 1> packet{};
@@ -135,6 +141,9 @@ void status(K151VoiceStatus value) { shown.store(unsigned(value) + 1); }
 void stop() {
   enabled.store(false);
   if (!worker.stop()) return;
+#ifdef STACKCHAN_K151_LAN_VOICE
+  voice::stop();
+#endif
   if (sock >= 0) { close(sock); sock = -1; }
   if (rx) { (void)psa_destroy_key(rx); rx = 0; }
   if (tx) { (void)psa_destroy_key(tx); tx = 0; }
@@ -165,6 +174,9 @@ void start(const std::atomic_bool& admitted, const std::atomic_bool& stop_flag) 
     stop();
     return;
   }
+#ifdef STACKCHAN_K151_LAN_VOICE
+  voice::start();
+#endif
   snapshot();
   enabled.store(true);
   if (!worker.start(service, nullptr)) stop();

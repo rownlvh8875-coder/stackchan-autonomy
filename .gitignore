@@ -28,3 +28,4 @@ build/
 # Never commit a device pairing secret or a private diagnostic address cache.
 k151-lan.key
 k151-lan.peer
+k151-voice.key
