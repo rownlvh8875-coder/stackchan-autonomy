@@ -10,6 +10,7 @@
 #include "k151_display_stop.hpp"
 #include "end_trace.hpp"
 #include "over_trace.hpp"
+#include "talk_first.hpp"
 #include "turn_trace.hpp"
 #include "k151_connection_note.hpp"
 #include "nvs_port.hpp"
@@ -171,6 +172,7 @@ class RunReport final {
       report_name();
       report_look();
       report_over();
+      report_first();
     }
     if (!running_ || (!changed && now - sent_us_ < 2'000'000)) return;
     stage_ = stage;
@@ -229,6 +231,18 @@ class RunReport final {
     line[used++] = '\n';
     (void)usb_serial_jtag_write_bytes(line, used, 0);
   }
+  // What the robot knows about people nearby, before it speaks first. Times only.
+  void report_first() {
+    const auto now = esp_timer_get_time();
+    const auto loud = TalkFirst::seen_loud.load();
+    if (loud == first_seen_ || now - first_at_ < 5'000'000) return;
+    first_seen_ = loud;
+    first_at_ = now;
+    char line[64];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_FIRST_V1 %u %u %u\n", unsigned(TalkFirst::seen_wanted.load()),
+                                   unsigned(loud), unsigned(TalkFirst::seen_quiet.load()));
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
   // The latest question: how far it got and where it first failed.
   static void report_turn() {
     char line[800] = "\nK151_TURN_V2";
@@ -244,7 +258,8 @@ class RunReport final {
 
   bool running_ = false;
   unsigned stage_ = ~0U, shown_ = ~0U;
-  std::uint32_t turn_ = 0, name_seen_ = 0, look_seen_ = 0, over_seen_ = 0;
+  std::uint32_t turn_ = 0, name_seen_ = 0, look_seen_ = 0, over_seen_ = 0, first_seen_ = 0;
+  std::int64_t first_at_ = 0;
   int64_t sent_us_ = 0;
 };
 

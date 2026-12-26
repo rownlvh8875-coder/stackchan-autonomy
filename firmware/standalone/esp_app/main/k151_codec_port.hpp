@@ -13,6 +13,7 @@
 #include <esp_codec_dev.h>
 #include <esp_codec_dev_defaults.h>
 #include "speaker_level.hpp"
+#include "ear_align.hpp"
 #include "talk_over.hpp"
 #include "k151_bounded_i2s.hpp"
 #include "k151_codec_control.hpp"
@@ -184,6 +185,7 @@ class K151CodecPort final {
   int ear_volume_ = -1;
   bool input_formatted_ = false, ear_open_ = false, talked_over_ = false;
   unsigned ear_blocks_ = 0, mistaken_ = 0;
+  EarAlign ear_align_;
   uint32_t ear_read_ = 0, ear_end_ = 0;
   bool ear_waiting_ = false; // For the loudspeaker's part of the block in ear_mic_.
   std::array<int16_t, TalkOver::kBlock> ear_mic_{};

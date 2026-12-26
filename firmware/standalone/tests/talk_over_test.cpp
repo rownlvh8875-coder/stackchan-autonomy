@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Made-up voices through a made-up room. No recording and no device.
+#include "ear_align.hpp"
 #include "talk_over.hpp"
 
 #undef NDEBUG
@@ -112,4 +113,15 @@ int main() {
   assert(quick >= 0 && (slow == -1 || slow > quick));
   unsure.trust();
   assert(unsure.enough() == sure.enough());
+  // The place of the microphone's blocks, with interrupts that come late.
+  EarAlign align;
+  for (const uint32_t phase : {0U, 3U, 5000U, 9999U}) { // Microseconds.
+    align.begin();
+    for (uint32_t n = 4; !align.ready(); ++n) {
+      const uint32_t time = 10'000 * (n + 3) + phase + (n % 4 == 0 ? 1700 : n % 3);
+      align.note(n, time / 10'000, time % 10'000);
+    }
+    const auto wanted = 240 * (100 + 3) + phase * 24 / 1000;
+    assert(align.end(100) + 1 >= wanted && align.end(100) <= wanted + 1);
+  }
 }

@@ -29,7 +29,7 @@ class TalkOver final {
   static constexpr std::size_t kFirst = kEdges[0] - 1, kEnd = kEdges[kBands] + 1;
 
   struct Settings {
-    float margin = 5.0F;      // Power ratio over the echo that is usually left: 7 dB.
+    float margin = 6.0F;      // Power ratio over the echo that is usually left: 8 dB.
     float room = 6.0F;        // Power ratio over the steady noise of the room.
     float share = 0.01F;      // At least this part of the usual rest.
     float tail = 0.85F;       // The echo dies away by 0.7 dB in 10 ms.
@@ -72,6 +72,7 @@ class TalkOver final {
     tail_.fill(0);
     evidence_ = most_ = 0;
     filled_ = 0;
+    since_ = 0;
   }
   // The loudspeaker plays louder or softer from now on.
   void forget() { learned_ = 0; }
@@ -120,9 +121,12 @@ class TalkOver final {
     }
     if (standing_out >= settings_.bands) evidence_ += standing_out > settings_.bands ? 2 : 1;
     else evidence_ = std::max(0, evidence_ - 1);
-    if (learning) evidence_ = 0;
+    if (learning || since_ < kFirstBlocks) evidence_ = 0;
     most_ = std::max(most_, evidence_);
-    return evidence_ >= enough_;
+    // The first moments of an answer are the hardest to judge: the filter still
+    // finds its place.
+    if (since_ < kEarlyBlocks) ++since_;
+    return evidence_ >= enough_ + (since_ < kEarlyBlocks ? kEarlyCaution : 0);
   }
 
   // Numbers for tuning: how close it came during this answer.
@@ -140,7 +144,8 @@ class TalkOver final {
   static constexpr float kPi = 3.14159265F;
   static constexpr float kStartLeft = 0.01F, kLoudest = 1e12F;
   static constexpr float kSounding = 2000.0F; // Mean power of a band, in units of samples squared.
-  static constexpr unsigned kNoiseBlocks = 100;
+  static constexpr unsigned kNoiseBlocks = 100, kFirstBlocks = 40, kEarlyBlocks = 100;
+  static constexpr int kEarlyCaution = 15;
   static constexpr float kFades = 1.0F - 1.0F / static_cast<float>(kParts);
 
   void halve(Input& in, std::span<const int16_t, kBlock> fresh, std::span<float, kHop> out) const {
@@ -281,7 +286,7 @@ class TalkOver final {
   std::array<float, kBins> power_{};
   std::array<float, kBands> left_{}, tail_{}, usual_{}, lowest_{}, before_{}, trust_{};
   int evidence_ = 0, most_ = 0, enough_ = 0;
-  unsigned learned_ = 0, window_blocks_ = 0;
+  unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;
 };
 

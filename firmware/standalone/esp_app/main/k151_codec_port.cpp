@@ -49,6 +49,7 @@ static_assert(k151::kProbeAddresses[k151::index(k151::Device::mic_es7210)] ==
 static_assert(k151::kProbeAddresses[k151::index(k151::Device::amp_aw88298)] ==
               (AW88298_CODEC_DEFAULT_ADDR >> 1));
 constexpr int kInputGain = 30;
+constexpr uint32_t kEarLead = 24; // Samples, 1 ms.
 constexpr int kEarMicGain = 18; // Beside the loudspeaker 30 dB is too much.
 constexpr int kI2cPort = 1;
 constexpr int kBoardReadTimeoutMs = 30;
@@ -78,7 +79,8 @@ struct EarClock {
   std::atomic_bool on{false};
   std::atomic<uint32_t> sent{0}, received{0}, dropped{0};
   std::array<std::array<int16_t, kMaxFrames>, kPlayed> played{};
-  std::array<uint32_t, kEnds> ends{}; // Blocks sent when this one was complete.
+  uint32_t sent_at = 0;                      // Microseconds.
+  std::array<uint32_t, kEnds> ends{}, after{}; // Blocks sent when this one was complete, and for how long.
 };
 DRAM_ATTR EarClock ear_clock;
 
@@ -88,6 +90,7 @@ bool IRAM_ATTR observe_codec_tx_tail(i2s_chan_handle_t, i2s_event_data_t* event,
     auto* block = &ear_clock.played[0] + n % EarClock::kPlayed;
     if (event && event->dma_buf && event->size == sizeof(*block)) __builtin_memcpy(block, event->dma_buf, sizeof(*block));
     else __builtin_memset(block, 0, sizeof(*block));
+    ear_clock.sent_at = static_cast<uint32_t>(esp_timer_get_time());
     ear_clock.sent.store(n + 1, std::memory_order_release);
   }
   auto& tail = *static_cast<DmaTxTail*>(user);
@@ -110,6 +113,7 @@ bool IRAM_ATTR note_microphone_block(i2s_chan_handle_t, i2s_event_data_t*, void*
   if (!ear_clock.on.load(std::memory_order_relaxed)) return false;
   const auto n = ear_clock.received.load(std::memory_order_relaxed);
   ear_clock.ends[n % EarClock::kEnds] = ear_clock.sent.load(std::memory_order_relaxed);
+  ear_clock.after[n % EarClock::kEnds] = static_cast<uint32_t>(esp_timer_get_time()) - ear_clock.sent_at;
   ear_clock.received.store(n + 1, std::memory_order_release);
   return false;
 }
@@ -939,6 +943,7 @@ void K151CodecPort::open_ear() {
   ear_open_ = true;
   ear_read_ = 0;
   ear_waiting_ = false;
+  ear_align_.begin();
   ear_clock.sent = ear_clock.received = ear_clock.dropped = 0;
   ear_clock.on = true;
   if (in_codec_->enable(in_codec_, true) != ESP_CODEC_DEV_OK ||
@@ -962,18 +967,25 @@ void K151CodecPort::hear_along() {
       size_t bytes = 0;
       if (i2s_channel_read(rx_, both.data(), sizeof(both), &bytes, 0) != ESP_OK || bytes != sizeof(both)) break;
       const auto number = ear_read_++ + ear_clock.dropped.load();
-      if (++ear_blocks_ <= kSettleBlocks) continue;
-      if (ear_clock.received.load() - number > EarClock::kEnds) continue; // Long ago.
+      const auto place = number % EarClock::kEnds;
+      // Known since the interrupt, unless that was long ago or before the first sound.
+      if (ear_clock.received.load() - number <= EarClock::kEnds && ear_clock.ends[place])
+        ear_align_.note(number, ear_clock.ends[place], ear_clock.after[place]);
+      if (++ear_blocks_ <= kSettleBlocks || !ear_align_.ready()) continue;
       for (size_t i = 0; i < kMaxFrames; ++i) ear_mic_[i] = both[2 * i];
-      ear_end_ = ear_clock.ends[number % EarClock::kEnds];
+      ear_end_ = ear_align_.end(number) + kEarLead;
       ear_waiting_ = true;
     }
-    // The block that was still playing when the microphone block ended. It reaches
-    // up to 10 ms further, so an echo is never earlier than its cause.
-    if (static_cast<int32_t>(ear_clock.sent.load(std::memory_order_acquire) - ear_end_) <= 0) break;
-    speaker = ear_clock.played[ear_end_ % EarClock::kPlayed];
+    // What was played at the same time, and a moment longer: an echo is never
+    // earlier than its cause.
+    if (static_cast<int32_t>(ear_clock.sent.load(std::memory_order_acquire) * kMaxFrames - ear_end_) < 0) break;
+    for (uint32_t i = 0; i < kMaxFrames; ++i) {
+      const uint32_t at = ear_end_ - kMaxFrames + i;
+      speaker[i] = ear_clock.played[at / kMaxFrames % EarClock::kPlayed][at % kMaxFrames];
+    }
     ear_waiting_ = false;
-    if (ear_clock.sent.load(std::memory_order_acquire) - ear_end_ >= EarClock::kPlayed) continue; // Overwritten.
+    if (ear_clock.sent.load(std::memory_order_acquire) - (ear_end_ - kMaxFrames) / kMaxFrames >= EarClock::kPlayed)
+      continue; // Overwritten meanwhile.
     for (size_t i = 0; i < kMaxFrames; ++i) {
       ear_mic_power_ += static_cast<uint64_t>(int32_t{ear_mic_[i]} * ear_mic_[i]);
       ear_speaker_power_ += static_cast<uint64_t>(int32_t{speaker[i]} * speaker[i]);
