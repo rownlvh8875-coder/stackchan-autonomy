@@ -563,6 +563,9 @@ void only_noise() {
   assert(r.ask() && r.link.opens == 4 && r.speaker.sound == 24000);
   // But only once.
   const auto plays = r.speaker.plays;
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+  };
   assert(r.ask() && r.link.opens == 5 && r.speaker.plays == plays);
   // A noise that does not end is not followed for 15 seconds.
   Robot fan;
