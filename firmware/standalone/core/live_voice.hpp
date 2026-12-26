@@ -28,6 +28,7 @@ class LiveVoice final {
   static constexpr uint64_t kAnswerWaitMs = 15000;
   // Now and then the service takes a question and never reacts. Ask once more.
   static constexpr uint64_t kSilentMs = 5000;
+  static constexpr std::size_t kFragmentSamples = 24000 * 3 / 2;
   // On a weak link, a few longer pauses are easier to follow than many short ones.
   static constexpr std::size_t kMostRefillSamples = 2 * 24000;
   static constexpr uint64_t kLongestGapMs = 3000; // Without any new sound.
@@ -140,6 +141,14 @@ class LiveVoice final {
         return closed;
       }
       const bool silent = turn == Turn::waiting && !talk_.alive() && now_ms - silent_from >= kSilentMs;
+      if (silent && agent_.following_up() && recorded.size() < kFragmentSamples && talk_.heard().empty()) {
+        // A noise after an answer, not a question. Nobody waits for a reply to it.
+        const bool closed = session_.thought(now_ms, epoch, true) &&
+            session_.synthesized(now_ms, epoch, true) && session_.played(now_ms, epoch, true);
+        agent_.live_failed();
+        talk_.close();
+        return closed;
+      }
       if (!repeated && !link_lost() && ports_.connect && !talk_.alive() && (silent || turn == Turn::failed)) {
         // The same question on a new connection. It was charged once and stays so.
         repeated = true;

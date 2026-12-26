@@ -393,6 +393,7 @@ class GptAgent final {
   bool conversation_open() const { return open_; }
   // True when the microphone reopened by itself after an answer.
   void question_opened(bool follow_up) { follow_up_ = follow_up; }
+  bool following_up() const { return follow_up_; }
   // One timer in RAM. Reports a due timer once.
   bool timer_due(uint64_t now_ms) {
     if (!timer_at_ms_ || now_ms < *timer_at_ms_) return false;

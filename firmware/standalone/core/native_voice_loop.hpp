@@ -75,7 +75,10 @@ class NativeVoiceLoop final {
         note_interruption(false);
         return NativeVoiceStep::cooldown;
       }
-      if (result == VoiceTurnStep::failed) return NativeVoiceStep::turn_failed;
+      if (result == VoiceTurnStep::failed) {
+        note_interruption(false);
+        return NativeVoiceStep::turn_failed;
+      }
       if (result == VoiceTurnStep::aborted || result == VoiceTurnStep::inactive)
         return cancel();
       return NativeVoiceStep::questioning;

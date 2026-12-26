@@ -49,6 +49,9 @@ static_assert(k151::kProbeAddresses[k151::index(k151::Device::mic_es7210)] ==
 static_assert(k151::kProbeAddresses[k151::index(k151::Device::amp_aw88298)] ==
               (AW88298_CODEC_DEFAULT_ADDR >> 1));
 constexpr int kInputGain = 30;
+// Beside the loudspeaker 30 dB is too much, and the converter forgets the gain of
+// the loudspeaker's own signal (its third input) at every start.
+constexpr int kEarMicGain = 18, kEarSpeakerGain = 24;
 constexpr int kI2cPort = 1;
 constexpr int kBoardReadTimeoutMs = 30;
 constexpr int64_t kStandbySwitchLimitUs = 10'000;
@@ -885,6 +888,10 @@ void K151CodecPort::interruption_meant(bool meant) {
   if (!talk_over_) return;
   if (meant) talk_over_->trust();
   else talk_over_->doubt();
+  // Something here sounds like a voice to it and is none. Better not to be
+  // interrupted than to stop in every answer.
+  mistaken_ = meant ? 0 : mistaken_ + 1;
+  if (mistaken_ >= kMostMistakes) talk_over_.reset();
 }
 
 // The loudspeaker's clock also drives the microphone's converter, and both use the
@@ -905,7 +912,9 @@ void K151CodecPort::open_ear() {
   ear_open_ = true;
   ear_only = true;
   if (in_codec_->enable(in_codec_, true) != ESP_CODEC_DEV_OK ||
-      in_codec_->set_mic_channel_gain(in_codec_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), kInputGain) !=
+      in_codec_->set_mic_channel_gain(in_codec_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), kEarMicGain) !=
+          ESP_CODEC_DEV_OK ||
+      in_codec_->set_mic_channel_gain(in_codec_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), kEarSpeakerGain) !=
           ESP_CODEC_DEV_OK ||
       i2s_channel_enable(rx_) != ESP_OK)
     return close_ear();

@@ -108,6 +108,7 @@ class K151CodecPort final {
 #endif
   }
   static constexpr unsigned kSettleBlocks = 10; // The converter has just been powered up.
+  static constexpr unsigned kMostMistakes = 3;  // In a row, before it stops until the next start.
   static constexpr unsigned kMostEarUs = 5000;  // Of the 10 ms that a block lasts, on average.
   void open_ear();
   void hear_along();
@@ -182,7 +183,7 @@ class K151CodecPort final {
   HearTalkOver hear_talk_over_ = nullptr;
   int ear_volume_ = -1;
   bool input_formatted_ = false, ear_open_ = false, talked_over_ = false;
-  unsigned ear_blocks_ = 0;
+  unsigned ear_blocks_ = 0, mistaken_ = 0;
   uint64_t ear_mic_power_ = 0, ear_speaker_power_ = 0, ear_busy_us_ = 0;
   K151MicWakeStage prepare_stage_ = K151MicWakeStage::admission;
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
