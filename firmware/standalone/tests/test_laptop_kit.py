@@ -367,3 +367,8 @@ def test_bench_needs_a_new_playback_and_a_real_stop(tmp_path, monkeypatch, fired
     ask("stale")
     ask("silent")
     assert [e for e in events if e[0] == "answered"] == [("answered", False)] * 2
+    monkeypatch.setitem(sys.modules, "lan_diag", SimpleNamespace(playback_cue=lambda *_: False))
+    events.clear()
+    bench["say"] = lambda name: events.append(("SAY", name))
+    assert not ask("story", "cut", monitor=lambda: None)
+    assert events == [("SAY", "story"), ("interruption skipped",)]

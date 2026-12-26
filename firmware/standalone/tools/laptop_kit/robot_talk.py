@@ -1,9 +1,10 @@
 """Talk to the installed robot with the laptop's voice and write down the robot's own numbers.
 
-usage: robot_talk.py PORT [first] [quiet] [over] [fast] [look] [chat] [uptime] [wait]
+usage: robot_talk.py PORT [first] [quiet] [over|over-sync] [fast] [look] [chat] [uptime] [wait]
 
 quiet   eight questions in one conversation; the robot must not interrupt itself
 over    five answers that the laptop talks over
+over-sync    same five trials, timed from authenticated Wi-Fi playback status
 fast    replies that begin 0.1 to 0.9 s after an answer
 look    camera requests
 first   sound near the robot until it starts to talk by itself
@@ -19,6 +20,7 @@ import sys
 import time
 import wave
 import winsound
+from contextlib import nullcontext
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -135,17 +137,22 @@ def seconds(name):
         return w.getnframes() / w.getframerate()
 
 
-def ask(name, over=None, after=9.0):
-    """One question. The robot reports nothing until its answer has ended, so `over`
-    comes some seconds after the question."""
+def ask(name, over=None, after=9.0, monitor=None):
+    """One question. Only the paired monitor can see playback before USB reports its end."""
     global stage, fired
     stage, fired = "?", False
     say(name)
     long = seconds(name)
     if over:
-        if step(long + after, "4 (8|19|2)"):
+        if step(long if monitor else long + after, "4 (8|19|2)"):
             note("ended too early for the interruption", state)
             return state == "4 8"
+        if monitor:
+            from lan_diag import playback_cue
+
+            if not playback_cue(step, note, monitor):
+                note("interruption skipped")
+                return False
         # One attempt per question. A natural end also reports 4 8.
         say(over)
         at = time.monotonic()
@@ -196,17 +203,24 @@ if "quiet" in which and wake():  # It must not interrupt itself.
             break
         time.sleep(0.6)
     step(15, "4 2")
-if "over" in which:
-    for q, o, s in (
-        ("story.wav", "change.wav", 2.5),
-        ("space.wav", "change.wav", 2.5),
-        ("story.wav", "stop.wav", 2.5),
-        ("space.wav", "change.wav", 3.0),
-        ("story.wav", "change.wav", 3.0),
-    ):
-        if wake():
-            ask(q, o, s)
-            step(20, "4 2")
+if "over" in which or "over-sync" in which:
+    if "over-sync" in which:
+        from lan_diag import playback_monitor
+
+        probe = playback_monitor()
+    else:
+        probe = nullcontext()
+    with probe as monitor:
+        for q, o, s in (
+            ("story.wav", "change.wav", 2.5),
+            ("space.wav", "change.wav", 2.5),
+            ("story.wav", "stop.wav", 2.5),
+            ("space.wav", "change.wav", 3.0),
+            ("story.wav", "change.wav", 3.0),
+        ):
+            if wake():
+                ask(q, o, s, monitor)
+                step(20, "4 2")
 if "fast" in which and wake():  # A reply right after the answer.
     say("capital.wav")
     step(45, "4 (8|19|2)")

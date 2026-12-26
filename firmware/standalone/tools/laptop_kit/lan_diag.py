@@ -12,6 +12,7 @@ import statistics
 import struct
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -203,6 +204,56 @@ def read_once(sock, pair, lan, target, timeout):
         data["rtt_ms"] = round((time.monotonic() - start) * 1000, 2)
         return source, data
     raise TimeoutError
+
+
+@contextmanager
+def playback_monitor():
+    """Read one paired robot throughout the speaker test, without discovery."""
+    lan, pair = wifi(), keys()
+    target = peer(lan, PEER.read_text("ascii").strip())
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind((str(lan.ip), 0))
+        probe.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
+        _, start = read_once(probe, pair, lan, target, 1.5)
+        if start["state"] != 2:
+            raise RuntimeError("로봇의 호출 대기를 먼저 확인하세요.")
+
+        def read():
+            _, row = read_once(probe, pair, lan, target, 0.5)
+            if (row["boot"], row["version"]) != (start["boot"], start["version"]):
+                raise RuntimeError("시험 중 로봇이 재시작되거나 바뀌었습니다.")
+            return row
+
+        yield read
+
+
+def playback_cue(step, note, read, clock=time.monotonic):
+    """Keep draining USB. Require about one second of verified playback before speaking."""
+    deadline = clock() + 22
+    playing = None
+    last_query = None
+    while clock() < deadline:
+        if step(0.16, "4 (8|19|2)"):
+            note("ended before live cue")
+            return False
+        if last_query is not None and clock() - last_query < 0.30:
+            continue
+        last_query = clock()
+        try:
+            row = read()
+        except (TimeoutError, ConnectionResetError):
+            playing = None
+            continue
+        if row["state"] != 7:
+            playing = None
+        elif playing is None:
+            playing = clock()
+            note("playback detected", row["turns"], row["rssi"])
+        elif clock() - playing >= 0.93:
+            note("over cue", round(clock() - playing, 3), row["rssi"])
+            return True
+    note("no verified playback")
+    return False
 
 
 def render(data, details):

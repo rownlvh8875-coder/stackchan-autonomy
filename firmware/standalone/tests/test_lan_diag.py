@@ -7,6 +7,7 @@ import socket
 import struct
 import subprocess
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -69,6 +70,66 @@ def test_private_wifi_only(client):
             client.peer(lan, invalid)
     with pytest.raises(ValueError):
         client.interface("8.8.8.8/24")
+
+
+def test_playback_cue_requires_continuous_playback(client):
+    events = []
+    states = iter([15, 5, 7, 8, 7, None, 7, 7, 7, 7, 7])
+    now = [0.0]
+
+    def step(delay, terminal):
+        assert terminal == "4 (8|19|2)"
+        now[0] += delay
+        return False
+
+    def read():
+        state = next(states)
+        if state is None:
+            raise TimeoutError
+        return {"state": state, "turns": 7, "rssi": -65}
+
+    assert client.playback_cue(step, lambda *e: events.append(e), read, lambda: now[0])
+    assert len([e for e in events if e[0] == "playback detected"]) == 3
+    assert events[-1][0] == "over cue" and events[-1][1] >= 0.93
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_no_cue_after_usb_end_or_missing_status(client, ended):
+    now = [0.0]
+
+    def step(delay, _):
+        now[0] += delay
+        return ended
+
+    def read():
+        assert not ended
+        raise TimeoutError
+
+    assert not client.playback_cue(step, lambda *_: None, read, lambda: now[0])
+    assert now[0] < (1 if ended else 23)
+
+
+@pytest.mark.parametrize("change", [{"boot": 2}, {"version": "f" * 12}])
+def test_monitor_stops_on_device_change(client, change, monkeypatch):
+    target = "192.168.1.2"
+    saved = client.HERE / "peer"
+    saved.write_text(target, encoding="ascii")
+    sock = MagicMock()
+    monkeypatch.setattr(client, "PEER", saved)
+    monkeypatch.setattr(client, "wifi", lambda: client.interface("192.168.1.5/24"))
+    monkeypatch.setattr(client.socket, "socket", lambda *args: sock)
+    start = dict(state=2, boot=1, version="a" * 12)
+    samples = iter([start, dict(start, state=7), dict(start, **change)])
+
+    def read(probe, pair, lan, host, timeout):
+        assert host == target
+        return host, next(samples)
+
+    monkeypatch.setattr(client, "read_once", read)
+    with pytest.raises(RuntimeError), client.playback_monitor() as status:
+        assert status()["state"] == 7
+        status()
+    sock.__exit__.assert_called_once()
 
 
 def test_authenticated_roundtrip_and_rejection(client):
