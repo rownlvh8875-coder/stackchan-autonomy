@@ -593,6 +593,9 @@ void only_noise() {
   const auto epoch = fan.start();
   assert(fan.voice.question_started(epoch, fan.unix_now));
   while (!fan.talk.messages()) std::this_thread::sleep_for(1ms);
+  fan.talk.prefer_small(true); // The voice may still be on its way.
+  assert(!fan.voice.hears_only_noise(9 * 24000));
+  fan.talk.prefer_small(false);
   assert(!fan.voice.hears_only_noise(4 * 24000) && fan.voice.hears_only_noise(5 * 24000));
 }
 

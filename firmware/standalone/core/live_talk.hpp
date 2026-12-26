@@ -6,6 +6,7 @@
 
 #include "audio_wipe.hpp"
 #include "live_wire.hpp"
+#include "over_trace.hpp"
 #include "stream_resampler.hpp"
 
 #include <algorithm>
@@ -123,6 +124,10 @@ class LiveTalk final {
     const std::lock_guard<std::mutex> lock(mutex_);
     small_wanted_ = wanted;
   }
+  bool prefers_small() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return small_wanted_;
+  }
   // Returns at once. The network task closes the connection.
   void close() {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -177,6 +182,7 @@ class LiveTalk final {
     turn_ = Turn::hearing;
     resumed_ = true;
     answer_.clear();
+    OpenTrace::dropped.fetch_add(static_cast<uint32_t>(calls_.size()));
     calls_.clear();
     replies_.clear();
     wipe(said_);
@@ -357,6 +363,7 @@ class LiveTalk final {
         auto& call = news.calls[i];
         if (found[i]) replies_.push_back(livewire::tool_response(call.id, call.name, *found[i]));
         else calls_.push_back(std::move(call));
+        OpenTrace::calls.fetch_add(1);
       }
       alive_ |= !news.heard.empty() || !news.said.empty() || !pcm_.empty() || !news.calls.empty() ||
                 news.turn_complete;

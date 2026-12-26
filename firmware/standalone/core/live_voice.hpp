@@ -107,7 +107,9 @@ class LiveVoice final {
 
   // Sound goes on and on, and the service has heard no voice in it.
   bool hears_only_noise(std::size_t recorded_samples) {
-    if (charged_ && recorded_samples >= kNoiseSamples && talk_.only_noise()) noise_ = true;
+    // Over a slow link the service hears the voice seconds later.
+    const bool slow = slow_upload_ || slow_answer_ || renewed_ || talk_.prefers_small();
+    if (charged_ && recorded_samples >= (slow ? 2 * kNoiseSamples : kNoiseSamples) && talk_.only_noise()) noise_ = true;
     return noise_;
   }
 
@@ -402,6 +404,8 @@ class LiveVoice final {
   }
   // The camera opens only for words that ask for it, for one picture.
   void look(const LiveCall& call, std::string_view heard, bool speaking) {
+    if (!agent::asks_to_look(heard)) OpenTrace::unasked.fetch_add(1);
+    else if (speaking) OpenTrace::busy.fetch_add(1);
     if (!agent::asks_to_look(heard)) return talk_.answer_call(call, "하지 못했음: 봐 달라고 말씀해 주셔야 볼 수 있어요.");
     // Taking a picture would interrupt the loudspeaker's clock.
     if (speaking || !ports_.look) return talk_.answer_call(call, "하지 못했음: 지금은 볼 수 없어요.");

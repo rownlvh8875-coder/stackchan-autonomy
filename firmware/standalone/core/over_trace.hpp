@@ -40,6 +40,9 @@ struct OpenTrace {
   // The latest answer: milliseconds of sound that had arrived by the time in
   // milliseconds after the start of playback at which it was complete.
   inline static std::atomic<uint32_t> arrived{}, arriving{};
+  // Function calls that arrived, that a longer question made void, and pictures refused
+  // for want of a word that asks for one or because the robot already spoke.
+  inline static std::atomic<uint32_t> calls{}, dropped{}, unasked{}, busy{};
   // Since the start of playback: microseconds the network task waited for data, read
   // it, and worked on it, and how many bytes and messages came.
   enum Link : std::size_t { waited, read, worked, bytes, messages, kLink };
