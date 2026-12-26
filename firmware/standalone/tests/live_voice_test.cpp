@@ -660,6 +660,43 @@ void limits() {
   assert(damaged.restore_budget_for_setup(false) && !damaged.use_live_limits() && damaged.fatal());
 }
 
+// An idle connection that died without a word. The robot notices while the owner speaks.
+void dead_connection() {
+  Robot r;
+  bool dead = true;
+  r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+    if (link.opens == 1 && dead) return;
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+    if (text == livewire::kActivityEnd) link.incoming.push_back("heard:몇 시야?|said:세 시예요.|pcm:7000|done");
+  };
+  const auto speak = [&](unsigned pause_ms) {
+    const auto epoch = r.start();
+    assert(r.voice.question_started(epoch, r.unix_now));
+    std::vector<int16_t> speech(3 * 24000, 500);
+    for (std::size_t at = 480; at <= speech.size(); at += 480) {
+      r.voice.hear(std::span(speech).first(at));
+      std::this_thread::sleep_for(std::chrono::microseconds(pause_ms * 100));
+    }
+    const auto ended = r.now();
+    assert(r.voice.answer(epoch, r.now(), speech, [] { return true; }));
+    return ended;
+  };
+  (void)speak(20); // Three seconds of speech.
+  // Everything went to the second connection, from the first syllable, and was charged once.
+  assert(r.link.opens == 2 && r.link.closes == 1 && r.speaker.sound == 7200 && r.ledger.live_questions() == 1);
+  assert(TurnTrace::read()[static_cast<std::size_t>(TurnTrace::Part::request)] == 3);
+  {
+    const std::lock_guard<std::mutex> lock(r.link.mutex);
+    const auto second = std::find_if(r.link.sent.rbegin(), r.link.sent.rend(),
+                                     [](const auto& s) { return s.starts_with("{\"setup\""); }).base();
+    assert(*second == livewire::kActivityStart && r.link.sent.back() == livewire::kActivityEnd);
+    assert(std::count_if(second, r.link.sent.end(), [](const auto& s) { return s.find("audio/pcm") != s.npos; }) == 30);
+  }
+  // A connection that answers is left alone.
+  (void)speak(20);
+  assert(r.link.opens == 2 && r.speaker.sound == 14400);
+}
+
 void weak_link() {
   Robot r; // From the next connection on, half the data.
   answer_with(r, {"heard:안녕|said:안녕하세요.|pcm:12000|done"});
@@ -697,7 +734,7 @@ void wire() {
 int main(int argc, char** argv) {
   const std::string_view only = argc > 1 ? argv[1] : "";
   const std::pair<std::string_view, void (*)()> cases[]{
-      {"wire", wire}, {"weak_link", weak_link}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
+      {"wire", wire}, {"weak_link", weak_link}, {"dead_connection", dead_connection}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
       {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}, {"looking", looking}, {"interrupted", interrupted}, {"only_noise", only_noise}, {"speaking_first", speaking_first}};
   int ran = 0;
   for (const auto& [name, run] : cases)

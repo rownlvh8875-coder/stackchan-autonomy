@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = (
-    "wire weak_link limits plain_answer question_before_connection functions gaps_and_long_answers failures "
+    "wire weak_link dead_connection limits plain_answer question_before_connection functions gaps_and_long_answers failures "
     "turn_taking faces long_talk looking interrupted only_noise speaking_first"
 ).split()
 

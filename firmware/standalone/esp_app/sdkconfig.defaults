@@ -29,6 +29,8 @@ CONFIG_LWIP_TCP_RTO_TIME=1000
 # lwIP counts its timeouts in steps of twice this. With 250 ms a lost packet waits a
 # second or more, and every further loss doubles that.
 CONFIG_LWIP_TCP_TMR_INTERVAL=100
+# With the default of 4, one lost packet of an answer throws away what follows it.
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12
 
 # The Wi-Fi adapter additionally sets WIFI_STORAGE_RAM + init.nvs_enable=0.
 CONFIG_ESP_WIFI_NVS_ENABLED=n

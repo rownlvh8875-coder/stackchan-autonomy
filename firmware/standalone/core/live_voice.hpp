@@ -30,6 +30,9 @@ class LiveVoice final {
   static constexpr uint64_t kAnswerWaitMs = 15000;
   // Now and then the service takes a question and never reacts. Ask once more.
   static constexpr uint64_t kSilentMs = 5000;
+  // The service reacts to the start of a question at once. An open connection that
+  // brings nothing for this long is dead, although nobody has told the robot.
+  static constexpr uint64_t kDeadMs = 2000;
   static constexpr uint64_t kNoiseMs = 2500;
   static constexpr uint64_t kSlowUploadMs = 700;
   static constexpr std::size_t kNoiseSamples = 5 * 24000;
@@ -62,7 +65,8 @@ class LiveVoice final {
   // first sound leaves. False ends the session, as in the three-step path.
   bool question_started(uint64_t epoch, uint64_t unix_seconds) {
     sent_ = 0;
-    charged_ = asked_ = noise_ = false;
+    charged_ = asked_ = noise_ = renewed_ = false;
+    open_from_ = ports_.now_ms();
     if (link_lost()) return true; // answer() fails this one question.
     if (!allowed() || !ledger_.reserve(unix_seconds, time_.load(), consent_.load(), epoch) ||
         !ledger_.authorize_step(PaidStage::transcribe, consent_.load(), time_.load()) ||
@@ -80,6 +84,7 @@ class LiveVoice final {
   // The whole recording so far. Only the new part is sent.
   void hear(std::span<const int16_t> recorded) {
     if (!charged_ || asked_ || recorded.size() <= sent_) return;
+    renew_dead_connection();
     const auto fresh = recorded.subspan(sent_, (recorded.size() - sent_) / 240 * 240);
     talk_.hear(fresh);
     sent_ += fresh.size();
@@ -134,6 +139,7 @@ class LiveVoice final {
     if (!std::exchange(asked_, false)) talk_.end_question();
     agent_.live_question();
     slow_upload_ = false;
+    if (renewed_) TurnTrace::set(TurnTrace::Part::request, 3);
     const uint64_t asked = now_ms;
     uint64_t silent_from = now_ms;
     bool repeated = false;
@@ -162,7 +168,8 @@ class LiveVoice final {
         finish_conversation(now_ms);
         return closed;
       }
-      const bool silent = turn == Turn::waiting && !talk_.alive() && now_ms - silent_from >= kSilentMs;
+      const bool silent = turn == Turn::waiting && !talk_.alive() && 
+          now_ms - silent_from >= (talk_.messages() ? kSilentMs : kDeadMs);
       // Only a noise, and nobody waits for a reply to it. After an answer that is
       // likelier than a slow service.
       const auto patience = noise_ ? 0 : agent_.following_up() ? kNoiseMs : kSilentMs;
@@ -329,6 +336,19 @@ class LiveVoice final {
     bool in_gap = false, cut = false, interrupted = false;
   };
 
+  // While the owner still speaks, so that nobody notices. Everything said so far is
+  // sent again. The question was charged once and stays so.
+  void renew_dead_connection() {
+    const auto now = ports_.now_ms();
+    if (talk_.phase() != LiveTalk::Phase::open) open_from_ = now;
+    if (renewed_ || now - open_from_ < kDeadMs || talk_.messages() || talk_.turn() != Turn::hearing ||
+        !ports_.connect || link_lost()) return;
+    renewed_ = true;
+    talk_.close();
+    ports_.connect(now);
+    talk_.begin_question();
+    sent_ = 0;
+  }
   bool allowed() const { return !stop_.load() && consent_.load() && session_.cloud_enabled(); }
   bool link_lost() const { return ports_.link_lost && ports_.link_lost(); }
   bool give_up() {
@@ -368,6 +388,8 @@ class LiveVoice final {
   const std::atomic_bool& time_;
   Ports ports_;
   std::size_t sent_ = 0;
+  uint64_t open_from_ = 0;
+  bool renewed_ = false; // This question has already had a second connection.
   bool charged_ = false;
   bool noise_ = false;
   bool slow_upload_ = false;

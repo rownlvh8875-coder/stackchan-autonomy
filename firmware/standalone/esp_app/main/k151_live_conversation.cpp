@@ -11,7 +11,7 @@
 
 #ifndef CONFIG_LWIP_TCP_TMR_INTERVAL
 #error "This ESP-IDF has no setting for the resend timer"
-#elif CONFIG_LWIP_TCP_TMR_INTERVAL != 100
+#elif CONFIG_LWIP_TCP_TMR_INTERVAL != 100 || CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS != 12
 #error "sdkconfig.defaults was not applied: delete the old sdkconfig"
 #endif
 
