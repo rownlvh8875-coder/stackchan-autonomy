@@ -562,7 +562,7 @@ void looking() {
     answer_with(r, {"heard:봐 줘|look", "cancel", "done", "said:취소|pcm:7200|done"});
     assert(r.ask() && !r.looks && !r.link.count("inlineData"));
   }
-  for (auto words : {"카메라 켜지 마", "사진 찍지 말아 줘", "오늘 날씨 어때?", "무슨 요일이야?", "이거 봐 주지 마"}) {
+  for (auto words : {"카메라 켜지 마", "사진 찍지 말아 줘", "오늘은 월요일이지?", "사진 찍으면 안 돼", "이거 봐 주지 마"}) {
     Robot r;
     r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
       if (text == livewire::kActivityEnd) link.incoming = {std::string("heard:") + words + "|look", "done"};
@@ -582,7 +582,7 @@ void looking() {
   {
     Robot r; // One picture, only for words that ask for it, and only before the answer.
     r.link.on_send = [](ScriptedLink& link, std::string_view text) {
-      if (text == livewire::kActivityEnd) link.incoming = {"heard:이거 뭐야?|look", "done"};
+      if (text == livewire::kActivityEnd) link.incoming = {"heard:사진 한 장 찍어 줘|look", "done"};
       if (text.find("\"c5\"") != text.npos) link.incoming.push_back("said:빨간 컵이에요.|pcm:12000|done");
     };
     assert(r.ask() && r.looks == 1 && r.speaker.sound == 12000);

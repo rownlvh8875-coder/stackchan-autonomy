@@ -433,6 +433,48 @@ static void recovery() {
   assert(!s.played(70, s.epoch(), false) && !s.recover_cloud_failure(80)); // Speaker fault
 }
 
+// Real local policy and store, with the tool request supplied by a fake model.
+// A negative preference is data, not an instruction to refuse the action.
+static void everyday_korean() {
+  for (const auto* heard : {"지금 뭐가 보여?", "사진 한 장 찍어 줘", "저거 뭐야?", "나 어때 보여?"})
+    assert(agent::asks_to_look(heard));
+
+  const auto saves = [](std::string_view heard, bool requested) {
+    Kv kv;
+    GptAgent a;
+    a.attach(kv);
+    // Explicit saves must also work with automatic notes turned off.
+    if (requested) assert(a.live_call(call("set_habit", "remember", 0), "알아서 기억하지 마", 10) == "했음");
+    const auto result = a.live_call(call("remember", "시험 메모"), heard, 100, kNow);
+    return result == "했음" && a.notes().size() == 1 && a.notes()[0].asked == requested;
+  };
+  assert(saves("나 오이 싫어하는 거 기억해 줘", true));
+  assert(saves("나는 오이를 싫어해", false));
+  assert(saves("내일 병원 가는 거 잊지 마", true));
+  assert(saves("메모 좀 해 줘", true));
+  assert(saves("내일 약속 잊어버리지 마", true));
+  for (const auto* fact : {"나는 커피를 마시지 않아", "여긴 주차가 안 돼", "바둑을 그만뒀어",
+                           "커피 말고 차를 좋아해", "나는 사진 찍는 게 싫어"})
+    assert(saves(fact, false));
+  assert(saves("저녁엔 커피를 마시지 않아. 기억해 줘", true));
+
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  const auto ok = [&](LiveCall cmd, std::string_view heard) {
+    a.live_question();
+    return !a.live_call(cmd, heard, 100, kNow).starts_with("하지 못했음");
+  };
+  assert(ok(call("set_volume", "", 8), "잘 안 들려") && a.volume() == 8);
+  assert(ok(call("set_volume", "", 5), "볼륨 5로 해 줘") && a.volume() == 5);
+  assert(ok(call("set_timer", "", 180), "라면 3분 재 줘") && a.timer_due(180100));
+  assert(ok(call("set_timer", "", 300), "5분 후에 불러 줘") && a.timer_due(300100));
+  assert(ok(call("remember", "시험"), "시험 기억해 줘") && a.notes().size() == 1);
+  assert(ok(call("forget", "", 1), "그거 지워 줘") && a.notes().empty());
+  assert(ok(call("set_habit", "talk_first", 0), "먼저 말 걸지 마") && !a.habits().talk_first);
+  assert(ok(call("set_habit", "talk_first", 1), "이제 먼저 말 걸어도 돼") && a.habits().talk_first);
+}
+
 static void live_intent() {
   Kv kv;
   GptAgent a;
@@ -446,13 +488,18 @@ static void live_intent() {
   assert(a.notes().front().asked && a.notes().size() == 1);
   assert(!ok(call("forget_all"), "무엇을 기억하고 있어?"));
   assert(!ok(call("forget", "", 1), "메모 지우지 마"));
-  assert(!ok(call("remember", "요리"), "기억하지 마"));
+  for (const auto* refusal : {"기억하지 마", "기억하지 말아 줘", "메모하지 마", "그건 저장하지 마"})
+    assert(!ok(call("remember", "요리"), refusal));
+  assert(!ok(call("forget", "", 1), "내일 병원 가는 거 잊지 마"));
+  assert(!ok(call("forget", "", 1), "그거 지우지 마"));
+  assert(!ok(call("forget_all"), "메모 전부 삭제하지 마"));
   assert(!ok(call("remember", "보호"), "비밀 번호는 기억해 줘"));
   assert(!ok(call("remember", "요리"), "뭘 기억해?"));
   assert(!ok(call("remember", "산책"), "오늘은 저장 안 해도 돼"));
   assert(!ok(call("set_habit", "remember", 1), "내 얘기를 기억해 줘"));
   assert(!ok(call("set_habit", "remember", 0), "어제 저장한 기억은 지우지 마"));
-  assert(!ok(call("set_timer", "", 60), "오늘은 어때?"));
+  for (const auto* unrelated : {"오늘은 어때?", "오늘 기분 어때?", "초콜릿이 좋아"})
+    assert(!ok(call("set_timer", "", 60), unrelated));
   assert(!ok(call("set_timer", "", 60), "타이머 맞추지 마"));
   assert(!ok(call("set_timer", "", 60), "타이머가 얼마나 남았어?"));
   assert(!ok(call("set_volume", "", 9), "볼륨 올리지 말아 줘"));
@@ -479,13 +526,14 @@ static void live_intent() {
   assert(!ok(call("remember", "등산"), "등산 좋아해"));
   a.live_failed(); // No playback after the deletion. A fresh setup must not resurrect it.
   assert(a.turns() == 0 && !has(*a.live_setup("gemini-4-live", "Puck", 250, kNow), "등산"));
-  assert(!agent::asks_to_look("이게 무슨 뜻이야?"));
-  assert(!agent::asks_to_look("오늘 날씨 알아봐 줘"));
-  assert(!agent::asks_to_look("날씨 좀 봐 줘"));
+  for (const auto* refusal : {"카메라 켜지 마", "사진 찍지 마", "찍지 말아 줘", "카메라 좀 꺼 줘",
+                              "카메라로 보지 마", "이것 좀 봐 주지 마"})
+    assert(!agent::asks_to_look(refusal));
   assert(agent::asks_to_look("이거 좀 봐 줘"));
 }
 
 int main() {
+  everyday_korean();
   live_intent();
   speech_cleanup();
   context();
