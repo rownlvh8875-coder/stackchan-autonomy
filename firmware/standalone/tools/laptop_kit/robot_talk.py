@@ -39,7 +39,8 @@ speech_check.LINES = (
     ("space.wav", "ko-KR", "달은 왜 모양이 바뀌는지 자세히 설명해 줘."),
     ("stop.wav", "ko-KR", "잠깐만, 그만해."),
     ("change.wav", "ko-KR", "아니 그거 말고, 지금 몇 시야?"),
-    ("see.wav", "ko-KR", "이거 뭐야? 카메라로 좀 봐 줘."),
+    # A question mark inserts a long pause before the actual camera request.
+    ("see_once.wav", "ko-KR", "이거 뭐야 카메라로 좀 봐 줘."),
     ("see2.wav", "ko-KR", "지금 앞에 뭐가 보이는지 카메라로 봐 줘."),
     ("bye.wav", "ko-KR", "이제 그만 이야기하자. 잘 있어."),
     (
@@ -48,7 +49,8 @@ speech_check.LINES = (
         "오늘 아침에는 밥을 먹고 나서 설거지를 하고 빨래를 돌려야겠다. 날이 추우니까 창문은 조금만 열어 두자.",
     ),
 )
-if not all((T / n).is_file() for n, *_ in speech_check.LINES):
+speech_check.LINES = tuple(line for line in speech_check.LINES if not (T / line[0]).is_file())
+if speech_check.LINES:
     assert speech_check.make_lines(T)
 opener, port, buf, state = windows_port(sys.argv[1]), None, b"", ""
 out = HERE / "bench/talk.json"
@@ -56,6 +58,7 @@ log = []
 t0 = time.monotonic()
 last_turn = None
 stage = "?"
+fired = False
 
 
 def note(*w):
@@ -64,7 +67,7 @@ def note(*w):
 
 
 def step(seconds, until=None):
-    global port, buf, state, last_turn, stage
+    global port, buf, state, last_turn, stage, fired
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         try:
@@ -90,13 +93,21 @@ def step(seconds, until=None):
                     return True
             elif line.startswith("K151_TURN_V2"):
                 v = line.split()[1:]
+                if len(v) != 64 or not all(field.isdigit() for field in v):
+                    continue
                 if v[18:20] + v[53:55] != last_turn:
                     last_turn = v[18:20] + v[53:55]
                     stage = v[0]
                     note("turn", " ".join(v))
+            elif line.startswith("K151_OVER_V1 "):
+                fields = line.split()[1:]
+                fired = (
+                    len(fields) == 19 and all(f.isdigit() for f in fields) and int(fields[3]) > 0
+                )
+                note(line)
             elif line.startswith("K151_SAID"):
                 note(line)
-            elif re.match(r"K151_(OPEN|END|OVER|LOOK|NAME|FIRST)|rst:", line):
+            elif re.match(r"K151_(OPEN|END|LOOK|NAME|FIRST)|rst:", line):
                 note(line)
     return False
 
@@ -127,27 +138,27 @@ def seconds(name):
 def ask(name, over=None, after=9.0):
     """One question. The robot reports nothing until its answer has ended, so `over`
     comes some seconds after the question."""
+    global stage, fired
+    stage, fired = "?", False
     say(name)
     long = seconds(name)
     if over:
         if step(long + after, "4 (8|19|2)"):
             note("ended too early for the interruption", state)
             return state == "4 8"
-        got = False
-        for _ in range(5):  # A slow answer may not have begun yet.
-            say(over)
-            at = time.monotonic()
-            got = step(5, "4 8")
-            if got:
-                break
-        note("stopped after", round(time.monotonic() - at, 2) if got else None)
-        globals()["stage"] = "?"
-        step(2, "4 20")
-        ok = step(40, "4 (8|19|2)") and state == "4 8"
-        note("answered the interruption", ok and stage == "4", "stage", stage)
+        # One attempt per question. A natural end also reports 4 8.
+        say(over)
+        at = time.monotonic()
+        ended = step(40, "4 (8|19|2)") and state == "4 8"
+        stopped = ended and fired and stage == "4"
+        note("stopped after", round(time.monotonic() - at, 2) if stopped else None)
+        stage = "?"
+        listening = ended and step(2, "4 20")
+        ok = listening and step(40, "4 (8|19|2)") and state == "4 8"
+        note("answered the interruption", stopped and ok and stage == "4", "stage", stage)
     else:
         ok = step(long + 45, "4 (8|19|2)") and state == "4 8"
-        note("answered", ok)
+        note("answered", ok and stage == "4")
     return ok and step(4, "4 20")
 
 
@@ -187,11 +198,11 @@ if "quiet" in which and wake():  # It must not interrupt itself.
     step(15, "4 2")
 if "over" in which:
     for q, o, s in (
-        ("story.wav", "change.wav", 5.0),
-        ("space.wav", "change.wav", 5.0),
-        ("story.wav", "stop.wav", 5.0),
-        ("space.wav", "change.wav", 6.0),
-        ("story.wav", "change.wav", 6.0),
+        ("story.wav", "change.wav", 2.5),
+        ("space.wav", "change.wav", 2.5),
+        ("story.wav", "stop.wav", 2.5),
+        ("space.wav", "change.wav", 3.0),
+        ("story.wav", "change.wav", 3.0),
     ):
         if wake():
             ask(q, o, s)
@@ -211,7 +222,7 @@ if "fast" in which and wake():  # A reply right after the answer.
         note("fast reply after", d, "s of", round(at, 1), "answered", stage == "4")
     step(15, "4 2")
 if "look" in which:
-    for q in ("see2.wav", "see.wav", "see2.wav", "see.wav"):
+    for q in ("see_once.wav", "see2.wav") * 3:
         if wake():
             ask(q)
             step(20, "4 2")

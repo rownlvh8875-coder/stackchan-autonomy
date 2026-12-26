@@ -122,6 +122,19 @@ int main() {
   assert(run(head, {.user = 1}, 1) == -1 && head.most() == 0);
   head.motors(false);
   assert(run(head, {.user = 1}, 1) >= 0);
+  // A nearby speaker can be far quieter than the robot at its own microphone.
+  // Calibrate to the question. Count early detections and reject self-stops.
+  unsigned soft = 0;
+  for (unsigned seed = 1; seed <= 10; ++seed) {
+    TalkOver ear;
+    ear.expect(500);
+    assert(run(ear, {}, seed + 20) == -1);
+    const int ms = run(ear, {.user = 0.25F}, seed);
+    assert(ms != -2);
+    soft += ms >= 0 && ms <= 1200;
+  }
+  std::cout << soft << " of 10 quiet voices noticed by 1.2 s\n";
+  assert(soft >= 6);
   // Someone much farther away than the one who asked does not count.
   TalkOver near;
   assert(run(near, {}, 21) == -1);

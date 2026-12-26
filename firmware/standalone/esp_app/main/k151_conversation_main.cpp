@@ -221,9 +221,10 @@ class RunReport final {
   }
   // Whether the camera worked and how light it was. Never the picture.
   void report_look() {
+    const auto attempt = LookTrace::attempts.load();
+    if (attempt == look_seen_) return;
+    look_seen_ = attempt;
     const auto took = LookTrace::took_ms.load();
-    if (took == look_seen_) return;
-    look_seen_ = took;
     char line[96];
     const int size = std::snprintf(line, sizeof(line), "\nK151_LOOK_V1 %u %u %u %u %u %u %u %u\n",
                                    unsigned(LookTrace::step.load()), unsigned(took),

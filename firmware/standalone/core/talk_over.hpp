@@ -139,7 +139,12 @@ class TalkOver final {
     // settled. Never carry evidence across a servo movement or a false stop.
     const bool strong = since_ >= kEarlyBlocks && enough_ == settings_.enough &&
                         standing_out >= settings_.bands + 2 && now >= 2.25F * nearest_ * nearest_;
-    const int gain = strong ? 3 : standing_out > settings_.bands ? 2 : 1;
+    // A quieter talker may only clear the echo in short gaps between syllables.
+    // Count that evidence faster only while the speaker is low relative to the
+    // expected voice. Require energy in this block, not just a recent peak.
+    const bool in_gap = since_ >= kEarlyBlocks && enough_ == settings_.enough &&
+                        far_power_ < 36.0F * nearest_ * nearest_ && now >= nearest_ * nearest_;
+    const int gain = in_gap ? 6 : strong ? 3 : standing_out > settings_.bands ? 2 : 1;
     if (motors_) evidence_ = 0;
     else evidence_ = voice ? evidence_ + gain : std::max(0, evidence_ - 1);
     if (learning || since_ < kFirstBlocks) evidence_ = 0;
