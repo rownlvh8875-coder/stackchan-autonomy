@@ -191,7 +191,8 @@ class NativeVoiceLoop final {
   bool open_question(uint64_t epoch, uint64_t now_ms, bool follow_up) {
     going_on_ = std::exchange(talked_over_, false) && follow_up;
     if (extras_.question_opened) extras_.question_opened(follow_up);
-    return turn_.arm(epoch, now_ms, going_on_ ? QuestionCapture::Start::going_on : QuestionCapture::Start::after_quiet) &&
+    return turn_.arm(epoch, now_ms, going_on_ ? QuestionCapture::Start::going_on :
+                     follow_up ? QuestionCapture::Start::after_answer : QuestionCapture::Start::after_quiet) &&
            (network_down() || live_ready());
   }
   void quiesce() {

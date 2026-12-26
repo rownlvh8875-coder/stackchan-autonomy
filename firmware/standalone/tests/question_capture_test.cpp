@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "question_capture.hpp"
 #include "k151_question_pcm.hpp"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <iostream>
@@ -252,6 +253,41 @@ int main() {
     assert(cap.pause_frames() == 0 && feed(far, 50) == CaptureResult::ready);
     cap.reset(); // The same voice alone is a question.
     assert(feed(far, 40) == CaptureResult::speech_started && cap.pause_frames() == 0);
+  }
+  {
+    // A reply that begins before the quiet after an answer is over.
+    std::array<int16_t, QuestionCapture::kFrame> near{}, first{}, echo{};
+    near.fill(2000); first.fill(1777); echo.fill(500);
+    QuestionCapture cap(300, QuestionCapture::allocate_host_pcm, QuestionCapture::Start::after_quiet);
+    cap.answer_long_questions(true);
+    const auto feed = [&](const auto& pcm, int frames) {
+      auto last = cap.status();
+      for (int i = 0; i < frames; ++i) last = cap.push(pcm, false, false);
+      return last;
+    };
+    // Nobody has asked anything yet: only quiet opens the question.
+    cap.reset(QuestionCapture::Start::after_answer);
+    assert(feed(near, 40) == CaptureResult::awaiting_quiet);
+    assert(feed(silence, 25) == CaptureResult::listening);
+    assert(feed(near, 40) == CaptureResult::speech_started);
+    assert(feed(silence, 50) == CaptureResult::ready);
+    // Soft sounds and one short click still do not.
+    cap.reset(QuestionCapture::Start::after_answer);
+    assert(feed(echo, 100) == CaptureResult::awaiting_quiet);
+    assert(feed(near, 8) == CaptureResult::awaiting_quiet);
+    assert(feed(silence, 25) == CaptureResult::listening && cap.recorded().empty());
+    // A voice as loud as before does, with its first syllable.
+    cap.reset(QuestionCapture::Start::after_answer);
+    assert(feed(silence, 8) == CaptureResult::awaiting_quiet);
+    assert(feed(first, 1) == CaptureResult::awaiting_quiet);
+    assert(feed(near, 11) == CaptureResult::speech_started);
+    const auto kept = cap.recorded();
+    assert(std::find(kept.begin(), kept.end(), 1777) != kept.end());
+    assert(feed(near, 20) == CaptureResult::speech_started);
+    assert(feed(silence, 50) == CaptureResult::ready);
+    // After a wake word the end of the name is still waited out.
+    cap.reset(QuestionCapture::Start::after_quiet);
+    assert(feed(near, 40) == CaptureResult::awaiting_quiet);
   }
   std::cout << "bounded question capture PASS (host-only)\n";
 }
