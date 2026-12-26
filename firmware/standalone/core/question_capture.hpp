@@ -22,7 +22,8 @@ class QuestionCapture final {
   static constexpr size_t kFrame = 480; // 20ms at 24kHz mono PCM16
   static constexpr size_t kMaxSamples = 192000; // 8s, same as voice API
   static constexpr size_t kMaxFrames = kMaxSamples / kFrame;
-  static constexpr size_t kSettleFrames = 5; // 100 ms, for Start::going_on and after_answer.
+  static constexpr size_t kSettleFrames = 5; // 100 ms after playback.
+  static constexpr size_t kInterruptSettleFrames = 3; // 60 ms with a known speaker level.
   static constexpr size_t kStartFrames = 3; // 60ms continuous energy
   static constexpr size_t kEndFrames = 25; // 500ms below the energy threshold
   static constexpr size_t kInitialQuietFrames = kEndFrames;
@@ -235,7 +236,7 @@ class QuestionCapture final {
     voice_power_ = 0;
     // Only after playback has stopped. Preserve the first 40 ms that used
     // to be discarded on a confirmed interruption; still reject startup peaks.
-    settling_ = start_ == Start::going_on && asker_power_ && answer_long_ ? 3 :
+    settling_ = start_ == Start::going_on && asker_power_ && answer_long_ ? kInterruptSettleFrames :
                 start_ == Start::going_on || start_ == Start::after_answer ? kSettleFrames : 0;
     state_ = initial_state();
   }

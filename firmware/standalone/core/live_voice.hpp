@@ -221,6 +221,7 @@ class LiveVoice final {
         TurnTrace::set(TurnTrace::Part::cert, talk_.messages());
         talk_.close();
         ports_.connect(now_ms);
+        stats.rate = talk_.prefers_small() ? 8 : 16;
         talk_.begin_question();
         sent_ = 0;
         charged_ = true;

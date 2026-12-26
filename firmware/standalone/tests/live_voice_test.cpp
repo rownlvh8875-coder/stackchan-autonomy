@@ -151,13 +151,18 @@ struct Robot {
   }};
   Speaker speaker;
   std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
-  // Ten times faster than real time, so that waits stay short.
+  // Turn taking uses audio time. Other scenarios run at 10x real time.
+  uint64_t audio_time = 0;
   uint64_t now() const {
+    if (audio_time) return audio_time;
     return 1000 + static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - began).count() / 100);
   }
   LiveVoice voice{session, ledger, talk, agent, speaker, stop, consent, time,
-                  {[this] { return now(); }, [] { std::this_thread::sleep_for(200us); }, [this] { return lost.load(); },
+                  {[this] { return now(); }, [this] {
+                     if (audio_time) audio_time += 2;
+                     std::this_thread::sleep_for(200us);
+                   }, [this] { return lost.load(); },
                    [this](uint64_t) { connect(); }, [this] { faces.push_back(agent.face()); },
                    [this] { ++looks; return picture; }, [] { return kUnix; }, [this](float v) { voice_level = v; },
                    [this] { return talked_over; }}};
@@ -193,6 +198,7 @@ struct Robot {
   }
   uint64_t start() {
     while (session.state() != State::wake_wait) {
+      if (audio_time) audio_time += 10;
       session.tick(now());
       std::this_thread::sleep_for(1ms);
     }
@@ -437,8 +443,13 @@ struct Heard {
 };
 Heard converse(Robot& r, std::initializer_list<int> lengths_ms) {
   r.link.ack_start = true; // Normal service, not the dead connection test.
+  // Match VoiceTurnCoordinator::use_live for both recording deadlines.
+  r.audio_time = r.now();
+  r.speaker.on_block = [&](std::size_t) { r.audio_time += 10; };
+  r.session.allow_stories(true);
   const auto epoch = r.start();
   QuestionCapture capture;
+  capture.allow_stories(true);
   capture.answer_long_questions(true);
   std::vector<int16_t> frame(QuestionCapture::kFrame);
   bool loud = true, started = false;
@@ -451,8 +462,19 @@ Heard converse(Robot& r, std::initializer_list<int> lengths_ms) {
     if (event == CaptureResult::speech_started) {
       const auto pause = r.voice.pause(capture.pause_frames(), capture.voice_run());
       capture.end_after(pause.frames, pause.words);
+      // This script models an immediate transcript. A busy build host may
+      // otherwise consume the entire pause window before scheduling the
+      // network thread. Delayed and missing responses have separate tests.
+      if (capture.pause_frames() == LiveVoice::kAskPause) {
+        const auto deadline = std::chrono::steady_clock::now() + 1s;
+        while (r.talk.heard().empty()) {
+          assert(std::chrono::steady_clock::now() < deadline);
+          std::this_thread::sleep_for(1ms);
+        }
+      }
     }
-    std::this_thread::sleep_for(loud ? 1ms : 5ms); // Faster than real time.
+    r.audio_time += 20;
+    std::this_thread::sleep_for(1ms);
     return event == CaptureResult::ready;
   };
   for (const int length : lengths_ms) {
@@ -494,6 +516,7 @@ void turn_taking() {
     };
     const auto result = converse(r, {1000, 1000, 600});
     assert(result.answered && ends == 2 && r.speaker.sound == 12000 && r.link.count("toolResponse") == 1);
+    assert(r.link.count("지금부터 20초 타이머") == 1);
     assert(!r.agent.timer_due(r.now() + 15000) && r.agent.timer_due(r.now() + 21000));
     assert(r.link.count("activityStart") == 2 && r.ledger.live_questions() == 1);
     // Both parts are one question for the conversation.

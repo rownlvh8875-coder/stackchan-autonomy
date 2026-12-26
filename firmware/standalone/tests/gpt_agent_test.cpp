@@ -447,6 +447,11 @@ static void live_intent() {
   assert(!ok(call("forget_all"), "무엇을 기억하고 있어?"));
   assert(!ok(call("forget", "", 1), "메모 지우지 마"));
   assert(!ok(call("remember", "요리"), "기억하지 마"));
+  assert(!ok(call("remember", "보호"), "비밀 번호는 기억해 줘"));
+  assert(!ok(call("remember", "요리"), "뭘 기억해?"));
+  assert(!ok(call("remember", "산책"), "오늘은 저장 안 해도 돼"));
+  assert(!ok(call("set_habit", "remember", 1), "내 얘기를 기억해 줘"));
+  assert(!ok(call("set_habit", "remember", 0), "어제 저장한 기억은 지우지 마"));
   assert(!ok(call("set_timer", "", 60), "오늘은 어때?"));
   assert(!ok(call("set_timer", "", 60), "타이머 맞추지 마"));
   assert(!ok(call("set_timer", "", 60), "타이머가 얼마나 남았어?"));
@@ -456,10 +461,28 @@ static void live_intent() {
   assert(!ok(call("cancel_timer"), "타이머 얼마나 남았지?"));
   assert(ok(call("cancel_timer"), "타이머 취소해 줘"));
   assert(a.notes().size() == 1 && !ok(call("forget_all"), "메모를 모두 지워 줘"));
+  a.question_opened(true);
+  a.live_question();
+  assert(a.live_call(call("forget_all"), "메모 전체 삭제 확인", 30201).starts_with("하지 못했음"));
+  assert(a.notes().size() == 1);
+  a.live_question();
+  assert(!ok(call("forget_all"), "메모를 모두 지워 줘"));
+  a.question_opened(false);
+  a.live_question();
+  assert(!ok(call("forget_all"), "메모 전체 삭제 확인"));
+  a.live_answered("등산", "좋아요", 180);
+  assert(!ok(call("forget_all"), "메모를 모두 지워 줘"));
   assert(!ok(call("forget_all"), "메모 전체 삭제 확인") && a.notes().size() == 1);
   a.question_opened(true);
   a.live_question();
   assert(ok(call("forget_all"), "메모 전체 삭제 확인") && a.notes().empty());
+  assert(!ok(call("remember", "등산"), "등산 좋아해"));
+  a.live_failed(); // No playback after the deletion. A fresh setup must not resurrect it.
+  assert(a.turns() == 0 && !has(*a.live_setup("gemini-4-live", "Puck", 250, kNow), "등산"));
+  assert(!agent::asks_to_look("이게 무슨 뜻이야?"));
+  assert(!agent::asks_to_look("오늘 날씨 알아봐 줘"));
+  assert(!agent::asks_to_look("날씨 좀 봐 줘"));
+  assert(agent::asks_to_look("이거 좀 봐 줘"));
 }
 
 int main() {

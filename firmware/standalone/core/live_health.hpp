@@ -62,14 +62,14 @@ class LiveLog {
       return;
     }
     for (size_t i = 4; i < b.size() - 4; i += width) {
-      if (b[i] > static_cast<uint8_t>(LiveEnd::link_lost) || b[i+1] > 127 || b[i+2] > 3 ||
-          (b[i+3] != 8 && b[i+3] != 16)) {
+      if (b[i] > static_cast<uint8_t>(LiveEnd::link_lost) || b[i + 1] > 127 || b[i + 2] > 3 ||
+          (b[i + 3] != 8 && b[i + 3] != 16)) {
         count_ = 0;
         writable_ = false;
         return;
       }
-      rows_[count_++] = {static_cast<LiveEnd>(b[i]), b[i+1], b[i+2], b[i+3], get16(b,i+4),
-                         get16(b,i+6), get16(b,i+8), get16(b,i+10), get16(b,i+12)};
+      rows_[count_++] = {static_cast<LiveEnd>(b[i]), b[i + 1], b[i + 2], b[i + 3], get16(b, i + 4),
+                         get16(b, i + 6), get16(b, i + 8), get16(b, i + 10), get16(b, i + 12)};
     }
   }
   void append(LiveResult row) {
@@ -112,8 +112,8 @@ class LiveLog {
     size_t used = 0;
     const auto add = [&](const char* fmt, auto... args) {
       if (used >= out.size()) return false;
-      const int n = std::snprintf(out.data()+used, out.size()-used, fmt, unsigned(args)...);
-      if (n <= 0 || size_t(n) >= out.size()-used) return false;
+      const int n = std::snprintf(out.data() + used, out.size() - used, fmt, unsigned(args)...);
+      if (n <= 0 || size_t(n) >= out.size() - used) return false;
       used += size_t(n);
       return true;
     };

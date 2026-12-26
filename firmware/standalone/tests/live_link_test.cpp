@@ -170,6 +170,7 @@ static void setup_is_json() {
     LiveCall call{"x", name, "", 0, 0, 0};
     assert(agent.live_call(call, "기억 소리", 1000).find("할 수 없는") == std::string::npos);
   }
+  agent.live_question(); // The previous tool ended the conversation.
   assert(agent.live_call({"x", "launch", "", 0, 0, 0}, "", 1000).find("할 수 없는") != std::string::npos);
   std::cout << *body << '\n';
 }
