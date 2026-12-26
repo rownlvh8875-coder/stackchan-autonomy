@@ -77,7 +77,7 @@ class VoiceTurnCoordinator final {
     if (session_.state() != State::ready && session_.state() != State::record)
       return abort();
 
-    const CaptureResult event = bridge_.capture(capture_);
+    CaptureResult event = bridge_.capture(capture_);
     if (event == CaptureResult::rejected || !ready(live_readiness) ||
         !audio_allowed())
       return abort();
@@ -92,6 +92,7 @@ class VoiceTurnCoordinator final {
       if (event == CaptureResult::speech_started) {
         const auto pause = live_->pause(capture_.pause_frames(), capture_.voice_run());
         capture_.end_after(pause.frames, pause.words);
+        if (live_->hears_only_noise(capture_.recorded().size())) event = capture_.finish();
       }
     }
     if (event == CaptureResult::ready) {

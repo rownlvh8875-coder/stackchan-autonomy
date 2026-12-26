@@ -45,6 +45,8 @@ struct WordDecoder final : LiveDecoder {
       if (word == "ready") out.setup_complete = true;
       else if (word == "done") out.turn_complete = true;
       else if (word == "bye") out.going_away = true;
+      else if (word == "voice") out.voice = true;
+      else if (word == "session") continue;
       else if (word.starts_with("heard:")) out.heard = value;
       else if (word.starts_with("said:")) out.said = value;
       else if (word.starts_with("pcm:")) pcm.resize(std::stoul(value), 1000);
@@ -537,6 +539,31 @@ void looking() {
   }
 }
 
+void only_noise() {
+  Robot r; // The service says nothing about a question without a voice. Neither does the robot.
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+  };
+  const auto from = r.now();
+  assert(r.ask() && r.speaker.plays == 0 && r.link.opens == 1 && !r.agent.conversation_open());
+  assert(r.now() - from >= 5000 && r.now() - from < 14000);
+  // With a voice in it, the same question is asked once more on a new connection.
+  r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back(link.opens == 2 ? "voice" : "session");
+    if (text == livewire::kActivityEnd && link.opens == 3) link.incoming.push_back("heard:몇 시야?|said:세 시요.|pcm:12000|done");
+  };
+  assert(r.ask() && r.link.opens == 3 && r.speaker.sound == 12000);
+  // A noise that does not end is not followed for 15 seconds.
+  Robot fan;
+  fan.link.on_send = r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+  };
+  const auto epoch = fan.start();
+  assert(fan.voice.question_started(epoch, fan.unix_now));
+  while (!fan.talk.messages()) std::this_thread::sleep_for(1ms);
+  assert(!fan.voice.hears_only_noise(4 * 24000) && fan.voice.hears_only_noise(5 * 24000));
+}
+
 void interrupted() {
   Robot r;
   answer_with(r, {"heard:옛날이야기 해 줘|said:옛날 옛적에 산골 마을에 나무꾼이 살았어요.|pcm:96000"}); // More would follow.
@@ -650,7 +677,7 @@ int main(int argc, char** argv) {
   const std::string_view only = argc > 1 ? argv[1] : "";
   const std::pair<std::string_view, void (*)()> cases[]{
       {"wire", wire}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
-      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}, {"looking", looking}, {"interrupted", interrupted}, {"speaking_first", speaking_first}};
+      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}, {"looking", looking}, {"interrupted", interrupted}, {"only_noise", only_noise}, {"speaking_first", speaking_first}};
   int ran = 0;
   for (const auto& [name, run] : cases)
     if (only.empty() || only == name) {

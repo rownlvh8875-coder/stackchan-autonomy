@@ -445,6 +445,7 @@ bool K151LiveDecoder::decode(std::span<const uint8_t> json, LiveMessage& out,
  if (!cJSON_IsObject(root.get()) || get(root.get(), "error")) return false;
  out.setup_complete = get(root.get(), "setupComplete") != nullptr;
  out.going_away = get(root.get(), "goAway") != nullptr;
+ out.voice = string_value(get(get(root.get(), "voiceActivity"), "type")) == "ACTIVITY_START";
  if (const auto* content = get(root.get(), "serverContent")) {
   out.turn_complete = cJSON_IsTrue(get(content, "turnComplete"));
   out.heard = string_value(get(get(content, "inputTranscription"), "text"));

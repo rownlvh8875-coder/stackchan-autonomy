@@ -130,7 +130,7 @@ static void decoder() {
   // Shapes that the service really sent on 2026-12-25.
   assert(decode.decode(bytes("{}\n"), m, pcm) && !m.setup_complete && pcm.empty());
   assert(decode.decode(bytes("{\n  \"setupComplete\": {}\n}\n"), m, pcm) && m.setup_complete);
-  assert(decode.decode(bytes(R"({"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"2.795187500s"}})"), m, pcm));
+  assert(decode.decode(bytes(R"({"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"2.795187500s"}})"), m, pcm) && m.voice);
   assert(decode.decode(bytes(R"({"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AID/fw=="}}],"role":"model"}}})"), m, pcm));
   assert(pcm.size() == 2 && pcm[0] == -32768 && pcm[1] == 32767);
   assert(decode.decode(bytes(R"({"serverContent":{"inputTranscription":{"text":"날씨 어때?"}}})"), m, pcm) && m.heard == "날씨 어때?");

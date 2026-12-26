@@ -28,7 +28,8 @@ class LiveVoice final {
   static constexpr uint64_t kAnswerWaitMs = 15000;
   // Now and then the service takes a question and never reacts. Ask once more.
   static constexpr uint64_t kSilentMs = 5000;
-  static constexpr std::size_t kFragmentSamples = 24000 * 3 / 2;
+  static constexpr uint64_t kNoiseMs = 2500;
+  static constexpr std::size_t kNoiseSamples = 5 * 24000;
   // On a weak link, a few longer pauses are easier to follow than many short ones.
   static constexpr std::size_t kMostRefillSamples = 2 * 24000;
   static constexpr uint64_t kLongestGapMs = 3000; // Without any new sound.
@@ -57,7 +58,7 @@ class LiveVoice final {
   // first sound leaves. False ends the session, as in the three-step path.
   bool question_started(uint64_t epoch, uint64_t unix_seconds) {
     sent_ = 0;
-    charged_ = asked_ = false;
+    charged_ = asked_ = noise_ = false;
     if (link_lost()) return true; // answer() fails this one question.
     if (!allowed() || !ledger_.reserve(unix_seconds, time_.load(), consent_.load(), epoch) ||
         !ledger_.authorize_step(PaidStage::transcribe, consent_.load(), time_.load()) ||
@@ -78,6 +79,12 @@ class LiveVoice final {
     const auto fresh = recorded.subspan(sent_, (recorded.size() - sent_) / 240 * 240);
     talk_.hear(fresh);
     sent_ += fresh.size();
+  }
+
+  // Sound goes on and on, and the service has heard no voice in it.
+  bool hears_only_noise(std::size_t recorded_samples) {
+    if (charged_ && recorded_samples >= kNoiseSamples && talk_.only_noise()) noise_ = true;
+    return noise_;
   }
 
   // Call after hear(): how long a pause may be before this question ends.
@@ -145,10 +152,13 @@ class LiveVoice final {
         return closed;
       }
       const bool silent = turn == Turn::waiting && !talk_.alive() && now_ms - silent_from >= kSilentMs;
-      if (silent && agent_.following_up() && recorded.size() < kFragmentSamples && talk_.heard().empty()) {
-        // A noise after an answer, not a question. Nobody waits for a reply to it.
+      // Only a noise, and nobody waits for a reply to it. After an answer that is
+      // likelier than a slow service.
+      const auto patience = noise_ ? 0 : agent_.following_up() ? kNoiseMs : kSilentMs;
+      if (turn == Turn::waiting && talk_.only_noise() && now_ms - silent_from >= patience) {
         const bool closed = session_.thought(now_ms, epoch, true) &&
             session_.synthesized(now_ms, epoch, true) && session_.played(now_ms, epoch, true);
+        ledger_.cancel_permit();
         agent_.live_failed();
         talk_.close();
         return closed;
@@ -157,6 +167,7 @@ class LiveVoice final {
         // The same question on a new connection. It was charged once and stays so.
         repeated = true;
         TurnTrace::set(TurnTrace::Part::request, silent ? 1 : 2);
+        TurnTrace::set(TurnTrace::Part::cert, talk_.messages());
         talk_.close();
         ports_.connect(now_ms);
         talk_.begin_question();
@@ -168,6 +179,7 @@ class LiveVoice final {
         continue;
       }
       if (turn != Turn::waiting || now_ms - asked >= kAnswerWaitMs) {
+        TurnTrace::set(TurnTrace::Part::bridge, talk_.messages());
         TurnTrace::set(TurnTrace::Part::transport, 10U + static_cast<uint32_t>(talk_.phase()) + (talk_.alive() ? 10U : 0U));
         (void)session_.thought(now_ms, epoch, false);
         return give_up();
@@ -328,6 +340,7 @@ class LiveVoice final {
   Ports ports_;
   std::size_t sent_ = 0;
   bool charged_ = false;
+  bool noise_ = false;
   bool asked_ = false; // The service has been told that the question is over.
 };
 

@@ -58,7 +58,11 @@ class NativeVoiceLoop final {
     if (faulted_) return NativeVoiceStep::stopped;
     if (started_ && between_turns() && network_down()) return wait_for_network(now_ms);
     // A question in progress goes on without a link and then fails by itself.
-    if (reported_trial_standby_ || !((turn_.active() && network_down()) || live_ready())) return cancel();
+    if (reported_trial_standby_ || !((turn_.active() && network_down()) || live_ready())) {
+      // The link may have been lost a moment ago.
+      if (started_ && between_turns() && network_down()) return wait_for_network(now_ms);
+      return cancel();
+    }
     started_ = true;
     session_.tick(now_ms);
     if (turn_.active()) {

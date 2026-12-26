@@ -88,6 +88,11 @@ class QuestionCapture final {
     end_frames_ = std::clamp(quiet_frames, kShortestEndFrames, kLongestEndFrames);
     words_ = words;
   }
+  // Conversation mode: enough was heard, whatever still sounds.
+  CaptureResult finish() {
+    if (state_ == CaptureResult::speech_started) state_ = CaptureResult::ready;
+    return state_;
+  }
   // Frames since the last voice, and voiced frames in a row, once speech has begun.
   size_t pause_frames() const { return started_ ? consecutive_silence_ : 0; }
   size_t voice_run() const { return started_ ? voice_run_ : 0; }

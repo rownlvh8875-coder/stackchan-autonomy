@@ -11,10 +11,13 @@
 #include "turn_trace.hpp"
 #include <ctime>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <utility>
 
 namespace stackchan::standalone {
 namespace {
+constexpr int kMemoryWaitMs = 4000; // A write to a stalled link may take three seconds.
 bool turn_psram_available(std::size_t free, std::size_t largest) {
   multi_heap_info_t heap{};
   heap_caps_get_info(&heap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -72,8 +75,20 @@ bool K151VoiceRuntime::psram_ready() const {
 }
 
 bool K151VoiceRuntime::heap_ready() const {
-  return k151_mic_wake_internal_heap_available() ||
-         (live_ && live_->connected() && k151_live_internal_heap_available());
+  const auto enough = [this] {
+    return k151_mic_wake_internal_heap_available() ||
+           (live_ && live_->connected() && k151_live_internal_heap_available());
+  };
+  if (enough()) return true;
+  if (!live_) return false;
+  // On a weak link, sound that is still unsent fills the internal memory. Give up
+  // the connection rather than the whole conversation loop.
+  live_->rest();
+  for (int waited = 0; waited < kMemoryWaitMs && !stop_.load(); waited += 20) {
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (enough()) return true;
+  }
+  return false;
 }
 
 bool K151VoiceRuntime::admission_ready() const {

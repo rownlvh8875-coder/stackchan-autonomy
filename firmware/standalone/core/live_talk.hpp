@@ -208,6 +208,17 @@ class LiveTalk final {
     const std::lock_guard<std::mutex> lock(mutex_);
     return alive_;
   }
+  // Messages since the question began, understood or not. For the report.
+  // Whether the service answers at all but has heard no voice in this question.
+  // It then never says anything about it.
+  bool only_noise() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return messages_ > 0 && !voiced_ && !alive_ && heard_.empty();
+  }
+  unsigned messages() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return messages_;
+  }
   // Whether a part of the finished question still waits for the network.
   bool sending() const {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -312,6 +323,8 @@ class LiveTalk final {
     std::vector<std::optional<std::string>> found;
     for (const auto& call : news.calls) found.push_back(look_up_ ? look_up_(call) : std::nullopt);
     const std::lock_guard<std::mutex> lock(mutex_);
+    if (!news.setup_complete) ++messages_;
+    voiced_ |= news.voice;
     if (news.setup_complete && phase_ == Phase::opening) phase_ = Phase::open;
     if (news.going_away) going_away_ = true;
     if (turn_ == Turn::waiting && !news.heard.empty()) stale_ = false;
@@ -359,6 +372,8 @@ class LiveTalk final {
     text_.clear();
     wipe_text();
     start_wanted_ = end_wanted_ = called_ = alive_ = false;
+    messages_ = 0;
+    voiced_ = false;
   }
   void hear_words(const std::string& words) {
     if (heard_.size() + words.size() + 1 > kMaxTranscript || words.empty()) return;
@@ -394,6 +409,8 @@ class LiveTalk final {
   bool start_wanted_ = false, end_wanted_ = false, called_ = false, going_away_ = false, alive_ = false;
   // An answer was talked over, and its end has not arrived. A question goes on.
   bool stale_ = false, resumed_ = false;
+  bool voiced_ = false;
+  unsigned messages_ = 0;
   PcmRing question_, answer_;
   std::deque<LiveCall> calls_;
   std::deque<std::string> replies_;
