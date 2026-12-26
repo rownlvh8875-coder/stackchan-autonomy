@@ -21,8 +21,10 @@ class SpeechGate {
     const float level = loudness(pcm);
     // The quietest recent level, rising by 6 % a second so that a fan or an air
     // conditioner becomes the new silence.
-    floor_ = floor_ < 0 || level < floor_ ? level : floor_ * 1.002F;
-    const bool loud = level > std::max(floor_ * 1.5F, floor_ + 3.0F);
+    // The microphone starts with silence of its own, which is not the room's.
+    if (starting_) --starting_;
+    else floor_ = floor_ < 0 || level < floor_ ? level : std::max(floor_ * 1.002F, floor_ + 0.05F);
+    const bool loud = floor_ >= 0 && level > std::max(floor_ * 1.5F, floor_ + 3.0F);
     if (loud) {
       ++loud_chunks_;
       quiet_ = 0;
@@ -36,6 +38,7 @@ class SpeechGate {
   }
   // Listen at once, for example after an answer. The room stays known.
   void wake() {
+    starting_ = kStartChunks;
     quiet_ = 0;
     resting_ = false;
   }
@@ -44,6 +47,7 @@ class SpeechGate {
   uint32_t loud_chunks() const { return loud_chunks_; }
 
  private:
+  static constexpr unsigned kStartChunks = 10; // 0.3 s.
   // Steps between neighbouring samples: hum and rumble hardly count, and a
   // constant offset not at all.
   static float loudness(std::span<const int16_t> pcm) {
@@ -53,7 +57,7 @@ class SpeechGate {
     return static_cast<float>(sum) / static_cast<float>(pcm.size() - 1);
   }
   float floor_ = -1;
-  unsigned quiet_ = 0;
+  unsigned quiet_ = 0, starting_ = kStartChunks;
   uint32_t loud_chunks_ = 0;
   bool resting_ = false;
 };

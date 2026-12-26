@@ -71,6 +71,7 @@ class TalkOver final {
     power_.fill(0);
     tail_.fill(0);
     evidence_ = most_ = 0;
+    most_rest_ = most_far_ = rest_power_ = far_power_ = 0;
     filled_ = 0;
     since_ = 0;
   }
@@ -122,7 +123,13 @@ class TalkOver final {
     if (standing_out >= settings_.bands) evidence_ += standing_out > settings_.bands ? 2 : 1;
     else evidence_ = std::max(0, evidence_ - 1);
     if (learning || since_ < kFirstBlocks) evidence_ = 0;
-    most_ = std::max(most_, evidence_);
+    rest_power_ += (power(rest_) - rest_power_) / 16;
+    far_power_ += (power(far_) - far_power_) / 16;
+    if (evidence_ > most_) {
+      most_ = evidence_;
+      most_rest_ = rest_power_;
+      most_far_ = far_power_;
+    }
     // The first moments of an answer are the hardest to judge: the filter still
     // finds its place.
     if (since_ < kEarlyBlocks) ++since_;
@@ -132,6 +139,9 @@ class TalkOver final {
   // Numbers for tuning: how close it came during this answer.
   int most() const { return most_; }
   int enough() const { return enough_; }
+  // The levels just then: what was left in the microphone, and the loudspeaker's signal.
+  float level() const { return std::sqrt(most_rest_); }
+  float speaker_level() const { return std::sqrt(most_far_); }
   // What is left of each band against the loudspeaker's signal, as a power ratio.
   const std::array<float, kBands>& left() const { return left_; }
 
@@ -260,6 +270,11 @@ class TalkOver final {
     learned_ = 0;
   }
 
+  static float power(const Signal& signal) {
+    float sum = 0;
+    for (std::size_t i = kFrame - kHop; i < kFrame; ++i) sum += signal[i] * signal[i];
+    return sum / static_cast<float>(kHop);
+  }
   void measure(std::array<float, kBands>& heard, std::array<float, kBands>& played) {
     for (std::size_t i = 0; i < kFrame; ++i) work_[i] = {rest_[i] * window_[i], far_[i] * window_[i]};
     transform();
@@ -285,6 +300,7 @@ class TalkOver final {
   std::array<Spectrum, kParts> x_{}, w_{};
   std::array<float, kBins> power_{};
   std::array<float, kBands> left_{}, tail_{}, usual_{}, lowest_{}, before_{}, trust_{};
+  float rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;

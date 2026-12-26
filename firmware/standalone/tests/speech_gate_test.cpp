@@ -41,6 +41,16 @@ int main() {
   for (int i = 0; i < 50; ++i) (void)silent.next(zero);
   assert(silent.next(zero) == Step::rest);
   assert(silent.next(room(1, 0)) == Step::rest && silent.next({}) == Step::rest);
+  // The microphone's own silence at every start does not make the room loud.
+  for (int i = 0; i < 8; ++i) (void)gate.next(zero);
+  gate.wake();
+  for (int i = 0; i < 8; ++i) (void)gate.next(zero);
+  for (int i = 0; i < 1000; ++i) (void)gate.next(room(60, 0)); // Also after an earlier mistake.
+  gate.wake();
+  for (int i = 0; i < 8; ++i) (void)gate.next(zero);
+  const auto before = gate.loud_chunks();
+  for (int i = 0; i < 100; ++i) (void)gate.next(room(60, 0));
+  assert(gate.loud_chunks() == before && gate.next(room(60, 1000)) == Step::listen && gate.loud_chunks() == before + 1);
 
   SoundBacklog backlog;
   backlog.push(zero);
