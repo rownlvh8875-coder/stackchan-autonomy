@@ -32,11 +32,13 @@ def private_build():
     # Only the owner kit can opt in. Never pass the key bytes as command-line values.
     pair = PRIVATE / "k151-lan.key"
     voice = PRIVATE / "k151-voice.key"
+    update = PRIVATE / "k151-update.device"
     env, python, out, csv = p1.build(
         "private",
         f"-DK151_CONVERSATION_PRIVATE_POLICY={policy.as_posix()}",
         f"-DK151_LAN_KEYFILE={pair.as_posix() if pair.is_file() else ''}",
         f"-DK151_VOICE_KEYFILE={voice.as_posix() if voice.is_file() else ''}",
+        f"-DK151_UPDATE_KEYFILE={update.as_posix() if update.is_file() else ''}",
     )
     review(python, BACKUP / "nvs-a.bin", BUILD / "rehearsal", rehearsal=True)
     return hashlib.sha256((out / "k151_conversation_review.bin").read_bytes()).hexdigest()

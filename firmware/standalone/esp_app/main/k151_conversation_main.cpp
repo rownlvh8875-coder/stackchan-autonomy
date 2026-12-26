@@ -2,6 +2,7 @@
 // The separate K151 conversation build. The default HOLD uses app_main.cpp.
 #include "k151_camera.hpp"
 #include "k151_lan_diag.hpp"
+#include "k151_lan_update.hpp"
 #include "k151_conversation_owner.hpp"
 #include "k151_conversation_policy.hpp"
 #include "k151_owner_credential_cipher.hpp"
@@ -80,6 +81,10 @@ K151ConversationBootFacts observe_boot(const K151ConversationPolicy& policy) {
   if (app) {
     facts.ota1 = app->type == ESP_PARTITION_TYPE_APP &&
                  app->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1;
+#ifdef STACKCHAN_K151_LAN_UPDATE
+    facts.ota0 = app->type == ESP_PARTITION_TYPE_APP &&
+                 app->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 && !app->encrypted;
+#endif
     facts.slot_offset = app->address;
     facts.slot_bytes = app->size;
   }
@@ -466,6 +471,9 @@ bool k151_conversation_boot_armed() { return armed; }
 
 extern "C" void app_main() {
   using namespace stackchan::standalone;
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  lan::update::boot();
+#endif
 #if defined(STACKCHAN_K151_CONVERSATION_SETUP_PROBE)
   const auto& policy = k151_local_conversation_policy();
   const auto facts = local_conversation_scope_complete(policy) ? observe_boot(policy)

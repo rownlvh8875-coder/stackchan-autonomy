@@ -296,7 +296,7 @@ def ask_series(texts):
 
 
 @contextmanager
-def connect(lan):
+def connect(lan, *, update=False):
     target = None
     if diag.PEER.is_file():
         try:
@@ -324,7 +324,7 @@ def connect(lan):
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
         sock.settimeout(4)
         try:
-            sock.connect((diag.peer(lan, host), PORT))
+            sock.connect((diag.peer(lan, host), 45153 if update else PORT))
         except OSError as exc:
             raise NotSubmitted("로봇에 음성 연결을 열지 못했습니다.") from exc
         yield sock

@@ -281,6 +281,30 @@ int main() {
   combined.reboot_trial_id = K151BudgetDigest{0x37};
   combined.trial_budget_must_be_missing = true;
   const auto trial_plan = admit_conversation_boot(combined, facts);
+  auto alternate = facts;
+  alternate.ota1 = false;
+  alternate.slot_offset = 0x20000;
+  assert(conversation_boot_stage(reversible, alternate) == Boot::slot);
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  alternate.ota0 = true;
+  assert(admit_conversation_boot(reversible, alternate));
+  assert(conversation_boot_stage(combined, alternate) == Boot::slot);
+  assert(conversation_boot_stage(policy, alternate) == Boot::slot);
+  assert_measured_output_required(reversible, alternate, observations);
+  assert_owner_approved_functional_output(reversible, alternate);
+  auto wrong = alternate;
+  wrong.ota1 = true;
+  assert(!admit_conversation_boot(reversible, wrong));
+  wrong = alternate;
+  wrong.reversible_unlock_verified = false;
+  assert(conversation_boot_stage(reversible, wrong) == Boot::security);
+  wrong = alternate;
+  wrong.factory_identity_sha256[1] ^= 1;
+  assert(conversation_boot_stage(reversible, wrong) == Boot::identity);
+  wrong = alternate;
+  wrong.slot_bytes -= 4096;
+  assert(conversation_boot_stage(reversible, wrong) == Boot::slot);
+#endif
   assert(trial_plan && trial_plan->reboot_trial_id == combined.reboot_trial_id &&
          trial_plan->reversible_owner_unlock && !trial_plan->owner_hmac_slot);
   assert(matches_reviewed_trial_budget(combined, true, std::nullopt));

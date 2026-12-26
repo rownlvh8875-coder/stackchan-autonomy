@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "k151_lan_voice.hpp"
+#include "k151_lan_update.hpp"
 #ifdef STACKCHAN_K151_LAN_VOICE
 #include "lan_voice.hpp"
 #include <esp_heap_caps.h>
@@ -106,6 +107,12 @@ struct Channel {
 
 int listener = -1;
 Channel peer;
+#ifdef STACKCHAN_K151_LAN_UPDATE
+int install_listener = -1;
+Channel installer;
+update::Request proposal;
+#endif
+Channel* active = &peer;
 // The diagnostic worker owns the socket up to the authenticated header. The
 // owner task takes exclusive possession from handoff until close_client().
 std::atomic_bool handoff{false};
@@ -211,21 +218,46 @@ Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::f
 }
 } // namespace
 
+static int listen_on(uint16_t number) {
+  int fd = socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+  if (fd<0) return -1;
+  sockaddr_in addr{};
+  addr.sin_family=AF_INET;
+  addr.sin_port=htons(number);
+  addr.sin_addr.s_addr=htonl(INADDR_ANY);
+  if (bind(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr)) != 0 || listen(fd,1) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
 void start() {
   if (listener >= 0 || std::equal(voice_keys,voice_keys+32,voice_keys+32)) return;
   peer.buf = static_cast<Buffers*>(heap_caps_calloc(1,sizeof(Buffers),caps));
   if (!peer.buf || !import_key(voice_keys,PSA_KEY_USAGE_DECRYPT,peer.rx) ||
       !import_key(voice_keys+32,PSA_KEY_USAGE_ENCRYPT,peer.tx)) { stop(); return; }
-  listener = socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
-  sockaddr_in addr{};
-  addr.sin_family=AF_INET;
-  addr.sin_port=htons(tcp_port);
-  addr.sin_addr.s_addr=htonl(INADDR_ANY);
-  if (listener<0 || bind(listener,reinterpret_cast<sockaddr*>(&addr),sizeof(addr)) != 0 ||
-      listen(listener,1) != 0) stop();
+  listener = listen_on(tcp_port);
+  if (listener<0) { stop(); return; }
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  // One owner and one in-flight operation. The two ports never share keys.
+  installer.buf=peer.buf;
+  const auto* k=update::material;
+  if (k[64]==4 && !std::equal(k,k+32,k+32) && !std::equal(k,k+64,voice_keys) &&
+      import_key(k,PSA_KEY_USAGE_DECRYPT,installer.rx) &&
+      import_key(k+32,PSA_KEY_USAGE_ENCRYPT,installer.tx))
+    install_listener=listen_on(update::port);
+#endif
 }
 
 void stop() {
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  installer.close_client();
+  installer.buf=nullptr;
+  if (install_listener>=0) { close(install_listener); install_listener=-1; }
+  if (installer.rx) { (void)psa_destroy_key(installer.rx); installer.rx=0; }
+  if (installer.tx) { (void)psa_destroy_key(installer.tx); installer.tx=0; }
+#endif
   peer.close_client();
   handoff.store(false);
   if (listener>=0) { close(listener); listener=-1; }
@@ -239,40 +271,75 @@ void accept_one(unsigned station, unsigned mask, bool listening) {
   fd_set fds;
   FD_ZERO(&fds);
   FD_SET(listener,&fds);
+  int high=listener;
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  if (install_listener>=0) {
+    FD_SET(install_listener,&fds);
+    high=std::max(high,install_listener);
+  }
+#endif
   timeval poll{};
-  if (select(listener+1,&fds,nullptr,nullptr,&poll) != 1) return;
+  if (select(high+1,&fds,nullptr,nullptr,&poll) <= 0) return;
+  int server=listener;
+  active=&peer;
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  if (install_listener>=0 && FD_ISSET(install_listener,&fds)) {
+    server=install_listener;
+    active=&installer;
+  }
+#endif
+  auto& incoming=*active;
   sockaddr_in from{};
   socklen_t len=sizeof(from);
-  peer.fd=accept(listener,reinterpret_cast<sockaddr*>(&from),&len);
-  if (peer.fd < 0) return;
+  incoming.fd=accept(server,reinterpret_cast<sockaddr*>(&from),&len);
+  if (incoming.fd < 0) return;
   const timeval timeout{2,0};
-  peer.until=ms()+3000;
+  incoming.until=ms()+3000;
   if (from.sin_family==AF_INET && neighbor(ntohl(from.sin_addr.s_addr),station,mask) &&
-      setsockopt(peer.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))==0 &&
-      setsockopt(peer.fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))==0 &&
-      psa_generate_random(peer.aad.data()+4,16)==PSA_SUCCESS &&
-      peer.transfer(peer.aad.data()+4,16,true) && peer.receive()==9 &&
-      peer.req.parse(std::span(peer.buf->plain).first<9>(),std::time(nullptr))) {
-    if (listening) { handoff.store(true); return; }
-    peer.error(Error::busy);
+      setsockopt(incoming.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))==0 &&
+      setsockopt(incoming.fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))==0 &&
+      psa_generate_random(incoming.aad.data()+4,16)==PSA_SUCCESS &&
+      incoming.transfer(incoming.aad.data()+4,16,true)) {
+    const size_t n=incoming.receive();
+    const auto header=std::span(incoming.buf->plain).first(n);
+    bool ok=active==&peer && peer.req.parse(header,std::time(nullptr));
+#ifdef STACKCHAN_K151_LAN_UPDATE
+    if (active==&installer)
+      ok=update::authenticate(proposal,header,installer.aad.data()+4);
+#endif
+    if (ok && listening) { handoff.store(true); return; }
+    if (ok) incoming.error(Error::busy);
   }
-  peer.close_client();
+  incoming.close_client();
 }
 
 bool pending() { return handoff.load(); }
 
 void reject() {
   if (!pending()) return;
-  peer.error(Error::busy);
-  peer.close_client();
+  active->error(Error::busy);
+  active->close_client();
   handoff.store(false);
 }
 
 void run(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed) {
   if (!pending()) return;
-  const auto result = exchange(live,ledger,allowed);
-  if (result!=Error::ok) peer.error(result);
-  peer.close_client();
+  if (active==&peer) {
+    const auto result = exchange(live,ledger,allowed);
+    if (result!=Error::ok) peer.error(result);
+  }
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  else {
+    installer.until=ms()+230000;
+    const timeval timeout{8,0};
+    update::Pipe pipe{installer.buf->plain.data(),[]{return installer.receive();},
+                      [](size_t n){return installer.write(n);}};
+    if (!live.wireless_idle() ||
+        setsockopt(installer.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))!=0 ||
+        !update::run(proposal,pipe,allowed)) installer.error(Error::offline);
+  }
+#endif
+  active->close_client();
   handoff.store(false);
 }
 } // namespace stackchan::standalone::lan::voice

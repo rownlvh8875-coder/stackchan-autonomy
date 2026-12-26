@@ -11,6 +11,13 @@ namespace stackchan::standalone {
 
 ProvisionLoad K151DeviceProvision::load(RuntimeSecrets& secrets, DeviceSettings& settings) {
   const auto* app = esp_ota_get_running_partition();
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  if (app && app->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
+      app->address == 0x20000 && app->size == 0x4f0000 && !app->encrypted)
+    app = esp_partition_find_first(ESP_PARTITION_TYPE_APP,ESP_PARTITION_SUBTYPE_APP_OTA_1,"ota_1");
+  if (!app || app->encrypted || app->address != 0x510000 || app->size != 0x4f0000)
+    return ProvisionLoad::damaged;
+#endif
   if (!app || app->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_1 ||
       app->size < provision::kSectorBytes) return ProvisionLoad::damaged;
   const auto release = [](uint8_t* bytes) {

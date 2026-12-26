@@ -72,6 +72,9 @@ struct K151ConversationBootFacts {
   bool security_matches = false;
   std::optional<std::uint8_t> protected_owner_hmac_slot = std::nullopt;
   bool reversible_unlock_verified = false;
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  bool ota0 = false;
+#endif
 };
 
 struct K151AdmittedConversation {
@@ -153,9 +156,13 @@ inline K151ConversationBootStage conversation_board_boot_stage(
   using Stage = K151ConversationBootStage;
   if (!boot.esp32s3 || boot.chip_revision != 2) return Stage::chip;
   if (policy.expected_factory_identity != boot.factory_identity_sha256) return Stage::identity;
-  if (!boot.ota1 || !k151::board_probe_location_allowed(boot.slot_offset, boot.slot_bytes,
-                                                       boot.esp32s3, boot.chip_revision))
-    return Stage::slot;
+  bool slot = boot.ota1 && k151::board_probe_location_allowed(
+      boot.slot_offset, boot.slot_bytes, boot.esp32s3, boot.chip_revision);
+#ifdef STACKCHAN_K151_LAN_UPDATE
+  if (boot.ota0) slot = !boot.ota1 && policy.mode == K151ConversationBuildMode::continuous &&
+      policy.reversible_owner_unlock && boot.slot_offset == 0x20000 && boot.slot_bytes == 0x4f0000;
+#endif
+  if (!slot) return Stage::slot;
   if (!boot.psram_ready) return Stage::psram;
   if (boot.nvs_offset != 0x9000 || boot.nvs_bytes != 0x4000) return Stage::nvs;
   const bool security_ok = policy.mode == K151ConversationBuildMode::one_paid_turn

@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 
-def test_k151_conversation_boot_policy(tmp_path):
+@pytest.mark.parametrize("wireless_install", [False, True])
+def test_k151_conversation_boot_policy(tmp_path, wireless_install):
     compiler = shutil.which("g++")
     if not compiler:
         pytest.skip("C++20 compiler required")
@@ -22,6 +23,7 @@ def test_k151_conversation_boot_policy(tmp_path):
             "-Wextra",
             "-Werror",
             "-pedantic",
+            *(["-DSTACKCHAN_K151_LAN_UPDATE=1"] if wireless_install else []),
             "-I",
             str(root / "core"),
             "-I",
