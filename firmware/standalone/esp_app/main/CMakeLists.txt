@@ -25,7 +25,8 @@ idf_component_register(
     ${k151_embed}
 )
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_20)
-set_source_files_properties("k151_talk_over.cpp" PROPERTIES COMPILE_OPTIONS "-O2")
+# The answer arrives as text, half a megabit per second of it, beside the echo filter.
+set_source_files_properties("k151_talk_over.cpp" "k151_live_link.cpp" "k151_voice_decode.cpp" "k151_live_conversation.cpp" PROPERTIES COMPILE_OPTIONS "-O2")
 if(k151_review)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_CONVERSATION_IMAGE=1)
     idf_build_get_property(k151_setup_probe K151_CONVERSATION_SETUP_PROBE)

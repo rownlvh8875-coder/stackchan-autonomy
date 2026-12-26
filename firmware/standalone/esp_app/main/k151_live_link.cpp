@@ -3,6 +3,7 @@
 
 #include "audio_wipe.hpp"
 #include "k151_connection_note.hpp"
+#include "over_trace.hpp"
 #include "turn_trace.hpp"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <esp_timer.h>
 #include <esp_transport_ssl.h>
 #include <esp_transport_ws.h>
+#include <utility>
 
 namespace stackchan::standalone {
 namespace {
@@ -38,6 +40,7 @@ struct K151LiveLink::Socket {
   std::string outgoing;
   std::size_t frame_left = 0;
   bool continuation = false;
+  int64_t handed_over = 0; // When the latest message was passed on, or 0.
   ~Socket() {
     wipe_audio_bytes(chunk);
     if (ws) {
@@ -114,7 +117,14 @@ LiveLink::Read K151LiveLink::read(std::vector<uint8_t>& message, unsigned wait_m
   auto& s = *socket_;
   // ESP-IDF 6.1 can reuse an old frame length if reading a header times out, so
   // wait for data first.
+  const auto count_time = [](OpenTrace::Link part, int64_t from) {
+    const auto now = esp_timer_get_time();
+    OpenTrace::link[part].fetch_add(static_cast<uint32_t>(now - from));
+    return now;
+  };
+  const auto entered = s.handed_over ? count_time(OpenTrace::worked, std::exchange(s.handed_over, 0)) : esp_timer_get_time();
   const auto ready = esp_transport_poll_read(s.ws, static_cast<int>(wait_ms));
+  const auto began = count_time(OpenTrace::waited, entered);
   if (ready < 0) return Read::lost;
   if (ready == 0) return Read::nothing;
   while (allowed()) {
@@ -146,7 +156,12 @@ LiveLink::Read K151LiveLink::read(std::vector<uint8_t>& message, unsigned wait_m
     if (length > s.frame_left || (length == 0 && s.frame_left)) return Read::lost;
     message.insert(message.end(), s.chunk.begin(), s.chunk.begin() + length);
     s.frame_left -= length;
-    if (!s.frame_left && !s.continuation) return Read::message;
+    if (!s.frame_left && !s.continuation) {
+      s.handed_over = count_time(OpenTrace::read, began);
+      OpenTrace::link[OpenTrace::bytes].fetch_add(static_cast<uint32_t>(message.size()));
+      OpenTrace::link[OpenTrace::messages].fetch_add(1);
+      return Read::message;
+    }
   }
   return Read::lost;
 }

@@ -291,7 +291,10 @@ class LiveVoice final {
       const auto turn = voice.talk_.turn();
       const auto ready = voice.talk_.buffered();
       const bool last = turn != Turn::waiting;
-      if (!began) began = now;
+      if (!began) {
+        began = now;
+        for (auto& value : OpenTrace::link) value.store(0);
+      }
       if (!complete) {
         OpenTrace::arrived.store(static_cast<uint32_t>((length + ready) / 24 - gap_ms));
         OpenTrace::arriving.store(static_cast<uint32_t>(now - began));
