@@ -51,6 +51,7 @@ struct Scene {
   float from = 4;     // Seconds.
   float noise = 5;    // Steady noise of the room.
   float louder = 1;   // The echo from the fifth second on.
+  int moved = 0;      // Samples by which the echo comes later or earlier.
 };
 int16_t whole(float v) { return static_cast<int16_t>(std::clamp(v, -32768.0F, 32767.0F)); }
 
@@ -68,8 +69,8 @@ int run(TalkOver& ear, const Scene& scene, unsigned seed) {
     for (std::size_t i = 0; i < mic.size(); ++i) {
       const auto n = at + i;
       float echo = 0;
-      for (const auto& [late, gain] : paths)
-        if (n >= late) echo += gain * std::tanh(robot[n - late] / 2) * 2;
+      for (const auto& [usual, gain] : paths)
+        if (const auto late = static_cast<std::size_t>(static_cast<int>(usual) + scene.moved); n >= late) echo += gain * std::tanh(robot[n - late] / 2) * 2;
       if (n > 5 * kRate) echo *= scene.louder;
       const float extra = scene.user > 0 && n >= start && n - start < other.size() ? scene.user * other[n - start] : 0;
       mic[i] = whole(2000 * (echo + extra) + scene.noise * hiss(random));
@@ -103,6 +104,17 @@ int main() {
   }
   std::cout << noticed << " of " << tried << " noticed\n";
   assert(noticed == tried);
+  // Every answer starts at a slightly different place. The better the filter had
+  // fitted, the easier it took its own echo for somebody else.
+  unsigned mistaken = 0; // 3 before the usual rest had a floor.
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    TalkOver ear;
+    ear.expect(350);
+    for (const int moved : {0, 0, 0, 0, -20, 20, 0, -20, 20, 0})
+      mistaken += run(ear, {.moved = moved}, seed * 100 + static_cast<unsigned>(moved + 30)) != -1;
+  }
+  std::cout << mistaken << " of 60 mistaken\n";
+  assert(mistaken <= 1);
   // While the head turns nobody can interrupt, and then again.
   TalkOver head;
   assert(run(head, {}, 21) == -1);

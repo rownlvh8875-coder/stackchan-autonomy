@@ -259,6 +259,7 @@ class RunReport final {
       line[used++] = *text;
     }
     for (const auto& value : OpenTrace::level) if (!add(value.load())) return;
+    if (!add(OpenTrace::arrived.load()) || !add(OpenTrace::arriving.load())) return;
     line[used++] = '\n';
     (void)usb_serial_jtag_write_bytes(line, used, 0);
   }

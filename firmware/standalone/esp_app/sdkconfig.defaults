@@ -22,8 +22,11 @@ CONFIG_WS_TRANSPORT=y
 # On a weak link a window of four segments rarely brings the three duplicate
 # acknowledgements that trigger a quick resend, so every loss cost a full timeout.
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=23040
-CONFIG_LWIP_TCP_WND_DEFAULT=23040
-CONFIG_LWIP_TCP_RECVMBOX_SIZE=20
+# An answer is half a megabit per second. With a quarter of a second to the service
+# and back, a smaller window could not carry it.
+CONFIG_LWIP_TCP_WND_DEFAULT=46080
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=40
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=48
 CONFIG_LWIP_TCP_SACK_OUT=y
 CONFIG_LWIP_TCP_RTO_TIME=1000
 # lwIP counts its timeouts in steps of twice this. With 250 ms a lost packet waits a

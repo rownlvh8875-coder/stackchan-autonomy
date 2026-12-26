@@ -6,6 +6,7 @@
 
 #include "gpt_agent.hpp"
 #include "live_talk.hpp"
+#include "over_trace.hpp"
 #include "offline_voice_cycle.hpp"
 #include "question_capture.hpp"
 #include "spoken_korean.hpp"
@@ -290,6 +291,12 @@ class LiveVoice final {
       const auto turn = voice.talk_.turn();
       const auto ready = voice.talk_.buffered();
       const bool last = turn != Turn::waiting;
+      if (!began) began = now;
+      if (!complete) {
+        OpenTrace::arrived.store(static_cast<uint32_t>((length + ready) / 24 - gap_ms));
+        OpenTrace::arriving.store(static_cast<uint32_t>(now - began));
+        complete = last;
+      }
       // Local work, such as writing a note to flash, waits for a moment without sound.
       if (ready < block.size()) voice.run_calls(now, true);
       if (last && !ready) {
@@ -332,8 +339,8 @@ class LiveVoice final {
     }
     LiveVoice& voice;
     std::size_t length = 0, refill = kStartSamples, waiting = 0;
-    uint64_t gap_from = 0, news_at = 0, gap_ms = 0;
-    bool in_gap = false, cut = false, interrupted = false;
+    uint64_t began = 0, gap_from = 0, news_at = 0, gap_ms = 0;
+    bool complete = false, in_gap = false, cut = false, interrupted = false;
   };
 
   // While the owner still speaks, so that nobody notices. Everything said so far is

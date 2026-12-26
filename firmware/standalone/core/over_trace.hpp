@@ -37,6 +37,9 @@ class OverTrace final {
 // question without a wake word. Shows how long the microphone cracks.
 struct OpenTrace {
   inline static std::array<std::atomic<uint32_t>, 16> level{};
+  // The latest answer: milliseconds of sound that had arrived by the time in
+  // milliseconds after the start of playback at which it was complete.
+  inline static std::atomic<uint32_t> arrived{}, arriving{};
 };
 
 } // namespace stackchan::standalone

@@ -71,6 +71,9 @@ class TalkOver final {
     power_.fill(0);
     tail_.fill(0);
     evidence_ = most_ = 0;
+    // What fitted the end of the last answer very closely may be some samples off now.
+    // The filter would take its own echo for somebody else's voice and stop learning.
+    for (std::size_t b = 0; b < kBands; ++b) left_[b] = std::max(left_[b], kFreshLeft[b]);
     most_rest_ = most_far_ = rest_power_ = far_power_ = loudest_ = 0;
     filled_ = 0;
     since_ = 0;
@@ -121,7 +124,7 @@ class TalkOver final {
       if (played[b] > kSounding && tail_[b] <= played[b] * 1.01F) {
         const float ratio = heard[b] / played[b];
         const float up = learning ? 1.3F : ratio > settings_.margin * left_[b] ? 1.01F : settings_.learn_up;
-        left_[b] = std::clamp(left_[b] * (ratio > left_[b] ? up : settings_.learn_down), 1e-7F, 1e4F);
+        left_[b] = std::clamp(left_[b] * (ratio > left_[b] ? up : settings_.learn_down), kLeastLeft[b], 1e4F);
       }
       // The filter learns from the robot's own echo and hardly from other voices.
       trust_[b] = learning ? 1.0F : std::clamp((2 * echo + noise) / (heard[b] + 1.0F), 0.0F, 1.0F);
@@ -166,6 +169,10 @@ class TalkOver final {
   static constexpr unsigned kNoiseBlocks = 100, kFirstBlocks = 40, kEarlyBlocks = 100;
   static constexpr int kEarlyCaution = 15;
   static constexpr float kNearly = 0.55F, kQuietest = 60.0F, kLoudVoice = 1500.0F;
+  // Power ratios, a little below what the robot usually reaches: the rest of the echo to
+  // expect at the start of an answer, and the least to rely on at any time.
+  static constexpr std::array<float, kBands> kFreshLeft{.0063F, .016F, .08F, .16F, .63F, .63F, .63F, 1.0F};
+  static constexpr std::array<float, kBands> kLeastLeft{.0006F, .0016F, .008F, .016F, .063F, .063F, .063F, .16F};
   static constexpr float kFades = 1.0F - 1.0F / static_cast<float>(kParts);
 
   void halve(Input& in, std::span<const int16_t, kBlock> fresh, std::span<float, kHop> out) const {
