@@ -61,6 +61,10 @@ class K151LocalOwnerSetup final {
   SavedSetupLoad restore_saved(SavedOwnerCredentials& saved, uint64_t now_ms) {
     return setup_.restore_saved(saved, now_ms);
   }
+  ProvisionLoad restore_provisioned(DeviceProvisionPort& port, DeviceSettings& settings,
+                                    uint64_t now_ms) {
+    return setup_.restore_provisioned(port, settings, now_ms);
+  }
   bool save_first(SavedOwnerCredentials& saved, bool local_save_confirmed) {
     return setup_.save_first(saved, local_save_confirmed);
   }

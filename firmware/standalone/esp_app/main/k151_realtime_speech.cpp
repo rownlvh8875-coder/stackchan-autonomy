@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "k151_realtime_speech.hpp"
+#include "k151_connection_note.hpp"
 
 #include "audio_wipe.hpp"
 #include "k151_voice_decode.hpp"
 #include "live_io_gate.hpp"
+#include "turn_trace.hpp"
 #include <algorithm>
 #include <array>
 #include <esp_crt_bundle.h>
@@ -13,9 +15,13 @@
 
 namespace stackchan::standalone {
 namespace {
+bool refused(uint32_t line = __builtin_LINE()) {
+  return TurnTrace::refuse(TurnTrace::Part::transport, line);
+}
 constexpr char kHost[] = "api.openai.com";
 constexpr char kUpgradePathPrefix[] = "/v1/realtime?model=";
-constexpr int kConnectTimeoutMs = 1500;
+constexpr int kConnectAttempts = 3;
+constexpr int kConnectTimeoutMs = 6000; // Long enough for one lost first packet.
 constexpr int kReadTimeoutMs = 250;
 constexpr int kWriteTimeoutMs = 1500;
 
@@ -106,6 +112,7 @@ class ReceiveBuffer {
       continuation_ = !esp_transport_ws_get_fin_flag(socket.ws);
     }
     if (length > frame_left_) return false;
+    TurnTrace::add(TurnTrace::Part::sent, static_cast<uint32_t>(length));
     if (message_.capacity() == 0) message_.reserve(K151RealtimeSpeechExchange::kMaxEventBytes);
     message_.insert(message_.end(), chunk_.begin(), chunk_.begin() + length);
     frame_left_ -= length;
@@ -136,48 +143,69 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
   if (request.stage != VoiceApiStage::synthesize || !realtime_speech_model(request.model) ||
       request.fixed_path != kRealtimeSpeechPath || !request.pcm24k.empty() ||
       !request.pcm_output || request.store || request.deadline_ms <= request.started_ms ||
-      request.deadline_ms - request.started_ms > 30000U || !spend_dispatch) return false;
+      request.deadline_ms - request.started_ms > 30000U || !spend_dispatch) return refused();
   LiveIoGate gate(network_ready, consent, stop, request.deadline_ms);
-  if (!live_time(gate, request.started_ms)) return false;
-  auto body = K151RealtimeSpeechExchange::response_request(request.voice, request.text);
-  if (!body) return false;
+  if (!live_time(gate, request.started_ms)) return refused();
+  // Telephone-quality audio is a sixth of the size. Use it only where the full
+  // answer would not arrive in time.
+  const bool compact = link_is_weak(); // Measured just before the answer request.
+  auto body = K151RealtimeSpeechExchange::response_request(request.voice, request.text, compact);
+  if (!body) return refused();
   WipedBody wipe_body{*body};
   // Retain the fixed prefix in the linked image for offline artifact inspection.
   const char* volatile prefix = kUpgradePathPrefix;
   const auto path = std::string(prefix).append(request.model);
   Socket socket;
   if (!configure(socket, key, path.c_str()) || !live_time(gate, request.started_ms) || !spend_dispatch() ||
-      !live_time(gate, request.started_ms)) return false;
-  const int connected = esp_transport_connect(socket.ws, kHost, 443, kConnectTimeoutMs);
+      !live_time(gate, request.started_ms)) return refused();
+  // Nothing is asked of the model before the upgrade is accepted, so a connection
+  // that got no answer at all may be tried again.
+  prepare_connection(kHost);
+  int connected = -1;
+  for (int attempt = 0; attempt < kConnectAttempts && connected != 0; ++attempt) {
+    if (!live_time(gate, request.started_ms)) return refused();
+    if (attempt > 0) (void)esp_transport_close(socket.ws);
+    const auto connecting = esp_timer_get_time();
+    connected = esp_transport_connect(socket.ws, kHost, 443, kConnectTimeoutMs);
+    TurnTrace::set(TurnTrace::Part::connect_ms, elapsed_ms_since(connecting));
+    TurnTrace::add(TurnTrace::Part::connecting_ms, elapsed_ms_since(connecting));
+    TurnTrace::set(TurnTrace::Part::connected, connected == 0);
+    TurnTrace::set(TurnTrace::Part::attempts, static_cast<uint32_t>(attempt + 1));
+    if (connected == 0) break;
+    note_connection_error(esp_transport_get_error_handle(socket.tls));
+    if (esp_transport_ws_get_upgrade_request_status(socket.ws) > 0) break;
+  }
   const int upgrade_status = esp_transport_ws_get_upgrade_request_status(socket.ws);
-  if (!live_time(gate, request.started_ms)) return false;
+  TurnTrace::set(TurnTrace::Part::http, static_cast<uint32_t>(std::max(upgrade_status, 0)));
+  if (!live_time(gate, request.started_ms)) return refused();
   model_check = model_access_denied(upgrade_status);
   const auto auth_cleared = esp_transport_ws_set_auth(socket.ws, nullptr);
-  if (connected != 0 || upgrade_status != 101 || auth_cleared != ESP_OK) return false;
+  if (connected != 0 || upgrade_status != 101 || auth_cleared != ESP_OK) return refused();
 
-  K151RealtimeSpeechExchange exchange;
+  K151RealtimeSpeechExchange exchange(compact);
   ReceiveBuffer receive;
   using State = K151RealtimeSpeechExchange::State;
   while (live_time(gate, request.started_ms) && receive.read(socket, gate, request.started_ms, exchange)) {
     if (exchange.state() == State::ready) {
-      if (!exchange.begin_response() || !live_time(gate, request.started_ms)) return false;
+      if (!exchange.begin_response() || !live_time(gate, request.started_ms)) return refused();
       constexpr auto text = static_cast<ws_transport_opcodes_t>(
           WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN);
       const auto size = static_cast<int>(body->size());
       const auto sent = esp_transport_ws_send_raw(socket.ws, text, body->data(), size, kWriteTimeoutMs);
       wipe_body.clear();
-      if (sent != size) return false;
+      if (sent != size) return refused();
     }
     if (exchange.state() == State::complete) {
       const auto now = live_time(gate, request.started_ms);
-      if (!now) return false;
+      if (!now) return refused();
       completed_ms = *now;
       pcm24k = exchange.take_pcm();
+      pause_link_probe();
       return !pcm24k.empty();
     }
   }
   model_check = exchange.model_check() && live_time(gate, request.started_ms).has_value();
-  return false;
+  return refused();
 }
 
 } // namespace stackchan::standalone

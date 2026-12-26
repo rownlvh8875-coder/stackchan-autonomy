@@ -140,7 +140,7 @@ class PersistentGuard {
     const bool ok = budget_->reserve(epoch, trusted_clock, [this](std::span<const uint8_t> wire) {
       if (reboot_trial_) return write_trial_budget(claimed_phase(), trial_used_ + 1, wire);
       return verified_commit(kBudgetKey, wire);
-    });
+    }, turns_per_minute_);
     if (budget_->faulted()) fatal_ = true;
     if (ok && !fatal_) {
       paid_trial_spent_ = limit_to_one_paid_turn_;
@@ -152,9 +152,22 @@ class PersistentGuard {
     return ok && !fatal_;
   }
 
+  // Owner choice from the installer. The hourly and daily limits never change.
+  bool set_turns_per_minute(size_t turns) {
+    if (turns < 2 || turns > 6 || limit_to_one_paid_turn_ || reboot_trial_) return false;
+    turns_per_minute_ = turns;
+    return true;
+  }
   bool has_profile() const { return profile_.has_value(); }
   bool has_budget() const { return budget_.has_value(); }
   bool fatal() const { return fatal_; }
+  // Only the continuous owner loop may pause and re-arm on a rolling limit.
+  std::optional<uint32_t> standby_wait_seconds(uint64_t now) const {
+    if (fatal_ || !budget_ || trial_stopped_ || permit_active_ || builtin_wake_epoch_)
+      return std::nullopt;
+    if (limit_to_one_paid_turn_ || reboot_trial_) return 0;
+    return budget_->wait_seconds(now, turns_per_minute_);
+  }
   // Independent of the rolling ledger window and not cleared by cancellation.
   bool paid_trial_spent() const {
     return reboot_trial_ ? trial_used_ >= (before_reboot() ? 1 : 3) : paid_trial_spent_;
@@ -300,6 +313,7 @@ class PersistentGuard {
   static constexpr std::string_view kProfileKey = "wake_profile";
   static constexpr std::string_view kBudgetKey = "budget";
   AtomicKv& store_;
+  size_t turns_per_minute_ = 2;
   const bool limit_to_one_paid_turn_ = false;
   const std::optional<RebootTrialScope> reboot_trial_;
   std::optional<std::vector<uint8_t>> profile_;

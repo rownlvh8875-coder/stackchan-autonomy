@@ -117,14 +117,26 @@ bool initial_saved_conversation() {
   return scenario.starts_with("bootstrap_conversation_save_") || combined_before();
 }
 bool continuous_conversation() {
-  return scenario == "bootstrap_conversation_continuous" || restored_conversation() ||
+  return scenario == "bootstrap_conversation_continuous" ||
+         scenario.starts_with("bootstrap_conversation_agent_") || restored_conversation() ||
          initial_saved_conversation();
 }
+// The agent runs only in the continuous owner loop, never in a bounded trial.
+bool agent_conversation() { return continuous_conversation() && !combined_trial(); }
+bool agent_memory() { return scenario == "bootstrap_conversation_agent_memory"; }
+bool installed_conversation() { return scenario.starts_with("bootstrap_conversation_agent_installed"); }
+unsigned alarm_chunks = 0;
+bool agent_recovery() { return scenario.starts_with("bootstrap_conversation_agent_retry_"); }
+int failed_turns = 0, failed_calls = 0;
 bool realtime_conversation() {
   return conversation_case();
 }
 int failed_conversation_call() {
-  if (scenario == "bootstrap_conversation_stt_failure") return 1;
+  if (scenario == "bootstrap_conversation_stt_failure" ||
+      scenario == "bootstrap_conversation_combined_before_stt_failure") return 1;
+  if (scenario == "bootstrap_conversation_agent_retry_stt") return 1;
+  if (scenario == "bootstrap_conversation_agent_retry_gpt") return 2;
+  if (scenario == "bootstrap_conversation_agent_retry_tts") return 3;
   if (scenario == "bootstrap_conversation_gpt_failure") return 2;
   if (scenario == "bootstrap_conversation_tts_failure") return 3;
   return 0;
@@ -141,11 +153,21 @@ void display_press() {
 }
 int nvs_init_calls = 0, nvs_write_opens = 0, nvs_sets = 0, nvs_commits = 0;
 std::vector<uint8_t> durable_budget, durable_profile{0x7b}, staged;
+std::vector<uint8_t> durable_startup;
 std::vector<uint8_t> durable_checkpoint;
+std::vector<uint8_t> durable_notes;
+std::vector<uint8_t> durable_volume;
+bool head_on = false;
+unsigned head_starts = 0;
+size_t nvs_free_entries = 300;
+bool staged_notes = false;
 constexpr std::array<uint8_t, 32> kCombinedId{0x37};
 std::vector<uint8_t> durable_owner_setup;
 bool stop_owner_at_open = false, refuse_owner_commit = false;
 bool code_nvs_case() { return scenario == "owner_code_nvs"; }
+bool startup_nvs_case() { return scenario.starts_with("setup_startup_nvs"); }
+bool head_nvs_case() { return scenario.starts_with("head_init_nvs"); }
+std::vector<uint8_t> durable_head_init;
 std::string_view owner_nvs_key() { return code_nvs_case() ? "owner_cfg_v2" : "owner_cfg_v1"; }
 bool staged_profile = false;
 bool staged_checkpoint = false;
@@ -222,6 +244,9 @@ int xPortGetCoreID() { return 0; }
 extern "C" bool lv_is_initialized() { return lvgl_on; }
 extern "C" void lv_init() { assert(board_bus_registered); lvgl_on = true; }
 extern "C" void lv_deinit() { assert(!setup_usb && !codec_running); lvgl_on = false; }
+namespace stackchan::standalone {
+bool restore_board_setup(i2c_master_bus_handle_t bus) { return bus == &menu_bus; }
+}
 extern "C" esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t* config,
                                        i2c_master_bus_handle_t* out) {
   assert(conversation_case() && !board_bus_registered && config->i2c_port == I2C_NUM_1);
@@ -357,7 +382,8 @@ extern "C" void heap_caps_free(void* pcm) { std::free(pcm); }
 extern "C" bool esp_ptr_external_ram(const void*) { return true; }
 
 extern "C" esp_err_t nvs_flash_init() {
-  if (scenario != "bootstrap_scopes_separate" && scenario != "owner_nvs" && !code_nvs_case()) {
+  if (scenario != "bootstrap_scopes_separate" && scenario != "owner_nvs" && !code_nvs_case() &&
+      !startup_nvs_case() && !head_nvs_case()) {
     assert(stop_timer_active && (stop_masks[0] & 0x18) == 0x18 && (stop_masks[1] & 0x0c) == 0x08);
   }
   ++nvs_init_calls;
@@ -370,6 +396,11 @@ extern "C" esp_err_t nvs_open(const char* space, nvs_open_mode_t mode, nvs_handl
     if (mode == NVS_READONLY && durable_owner_setup.empty()) return ESP_ERR_NVS_NOT_FOUND;
     *handle = mode == NVS_READONLY ? 3 : 4;
     if (mode == NVS_READWRITE && stop_owner_at_open) stop = true;
+    return ESP_OK;
+  }
+  if (std::string_view{space} == "sc_diag") {
+    assert(head_nvs_case());
+    *handle = mode == NVS_READONLY ? 5 : 6;
     return ESP_OK;
   }
   assert(std::string_view{space} == "sc_gpt");
@@ -391,9 +422,35 @@ extern "C" esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* ou
     *len = durable_owner_setup.size();
     return ESP_OK;
   }
+  if (handle == 5) {
+    assert(head_nvs_case() && std::string_view{key} == "head_init");
+    if (durable_head_init.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    if (out) {
+      assert(*len == durable_head_init.size());
+      std::memcpy(out, durable_head_init.data(), *len);
+      if (scenario == "head_init_nvs_readback_mismatch") static_cast<uint8_t*>(out)[45] ^= 1;
+    }
+    *len = durable_head_init.size();
+    return ESP_OK;
+  }
+  if (std::string_view{key} == IsolatedNvs::kAgentNotesKey) {
+    assert(handle == 1 && (conversation_case() ? agent_conversation() : scenario.starts_with("bootstrap_")));
+    if (durable_notes.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    if (out) std::memcpy(out, durable_notes.data(), durable_notes.size());
+    *len = durable_notes.size();
+    return ESP_OK;
+  }
+  if (std::string_view{key} == IsolatedNvs::kAgentVolumeKey) {
+    assert(handle == 1 && (conversation_case() ? agent_conversation() : scenario.starts_with("bootstrap_")));
+    if (durable_volume.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    if (out) std::memcpy(out, durable_volume.data(), durable_volume.size());
+    *len = durable_volume.size();
+    return ESP_OK;
+  }
   const bool checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
-  assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == "budget"));
-  const auto& data = checkpoint ? durable_checkpoint : durable_budget;
+  const auto plain_key = startup_nvs_case() ? "setup_startup" : "budget";
+  assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == plain_key));
+  const auto& data = startup_nvs_case() ? durable_startup : checkpoint ? durable_checkpoint : durable_budget;
   if (data.empty()) return ESP_ERR_NVS_NOT_FOUND;
   if (out) {
     assert(*len == data.size());
@@ -414,10 +471,26 @@ extern "C" esp_err_t nvs_set_blob(nvs_handle_t handle, const char* key, const vo
     ++nvs_sets;
     return ESP_OK;
   }
+  if (handle == 6) {
+    assert(head_nvs_case() && std::string_view{key} == "head_init" && size == 53 && !stop.load());
+    const auto* data = static_cast<const uint8_t*>(bytes);
+    staged.assign(data, data + size);
+    ++nvs_sets;
+    return ESP_OK;
+  }
   assert(handle == 2);
+  if (startup_nvs_case()) {
+    assert(std::string_view{key} == "setup_startup" && size == 43 && !stop.load());
+    const auto* data = static_cast<const uint8_t*>(bytes);
+    staged.assign(data, data + size);
+    ++nvs_sets;
+    return ESP_OK;
+  }
   staged_profile = std::string_view{key} == "wake_profile";
   staged_checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
-  assert(staged_profile ? scenario == "bootstrap_scopes_separate" :
+  staged_notes = std::string_view{key} == IsolatedNvs::kAgentNotesKey;
+  if (staged_notes) assert(agent_memory() && budget_writes && consent && !stop_source());
+  else assert(staged_profile ? scenario == "bootstrap_scopes_separate" :
                         ((std::string_view{key} == "budget" || (staged_checkpoint && combined_before())) &&
                          budget_writes && consent && !stop_source()));
   assert(!mic_open && !amp_open);
@@ -433,14 +506,34 @@ extern "C" esp_err_t nvs_commit(nvs_handle_t handle) {
     ++nvs_commits;
     return ESP_OK;
   }
+  if (handle == 6) {
+    assert(head_nvs_case());
+    ++nvs_commits;
+    if (scenario == "head_init_nvs_commit_failed") return ESP_FAIL;
+    durable_head_init = staged;
+    return ESP_OK;
+  }
   assert(handle == 2);
   ++nvs_commits;
+  if (startup_nvs_case()) {
+    if (scenario == "setup_startup_nvs_failed") return ESP_FAIL;
+    durable_startup = staged;
+    return ESP_OK;
+  }
   if (scenario == "bootstrap_commit_error") return ESP_FAIL;
-  (staged_profile ? durable_profile : staged_checkpoint ? durable_checkpoint : durable_budget) = staged;
+  (staged_notes ? durable_notes : staged_profile ? durable_profile : staged_checkpoint ? durable_checkpoint : durable_budget) = staged;
   if (scenario == "bootstrap_stop_at_reservation" && nvs_commits == 2) display_press();
   return ESP_OK;
 }
-extern "C" void nvs_close(nvs_handle_t handle) { assert(handle >= 1 && handle <= 4); }
+extern "C" esp_err_t nvs_get_stats(const char* partition, nvs_stats_t* stats) {
+  assert(!partition && stats && agent_memory());
+  *stats = {};
+  stats->available_entries = nvs_free_entries;
+  return ESP_OK;
+}
+extern "C" void nvs_close(nvs_handle_t handle) {
+  assert(handle >= 1 && handle <= (head_nvs_case() ? 6U : 4U));
+}
 
 extern "C" esp_err_t i2c_master_get_bus_handle(i2c_port_t port, i2c_master_bus_handle_t* out) {
   assert(port == I2C_NUM_1);
@@ -473,15 +566,30 @@ TouchConsentEvent K151HeadTouchOwner::poll_once(uint64_t) {
   return TouchConsentEvent::owner_window_open;
 }
 bool K151HeadTouchOwner::detach() { owner_mode_ = false; return !setup_usb; }
+bool K151FaceTask::stop() { return true; } // Drawing has its own harness.
+// The motors have their own harness too. Here only when they may run counts.
+bool K151HeadMotion::start(i2c_master_bus_handle_t given) {
+  assert(K151CodecPort::is_registered_board_bus(given) && !head_on && !mic_open && !amp_open && !stop_source());
+  ++head_starts;
+  head_on = !scenario.ends_with("retry_gpt"); // A robot without working motors still talks.
+  return head_on;
+}
+bool K151HeadMotion::stop() { head_on = false; return true; }
+bool K151HeadMotion::send(std::span<const uint8_t>) { return false; }
+std::size_t K151HeadMotion::request(std::span<const uint8_t>, std::span<uint8_t>) { return 0; }
 bool K151SetupLvgl::attach(K151LcdPanel&, bool exact, bool lock, bool local) {
   return exact && lock && local && lvgl_on;
 }
 bool K151SetupLvgl::present(TouchConsentPhase, OwnerSetupPhase, bool, bool, bool lock) {
   return lock && lvgl_on;
 }
-bool K151SetupLvgl::present_saved_setup(SavedSetupScreen) {
-  return (restored_conversation() || initial_saved_conversation()) &&
+bool K151SetupLvgl::begin_head_setup(bool save_after_pairing) {
+  return save_after_pairing == (restored_conversation() || initial_saved_conversation()) &&
          lvgl_on && !setup_usb && !network_starts;
+}
+bool K151SetupLvgl::present_head_setup_phase(TouchConsentPhase) { return false; }
+bool K151SetupLvgl::present_saved_setup() {
+  return restored_conversation() && lvgl_on && !setup_usb && !network_starts;
 }
 bool K151SetupLvgl::present_unlock(UnlockScreen screen, const OwnerCode* generated) {
   assert(restored_conversation() && !generated && !setup_usb && !network_starts);
@@ -494,13 +602,18 @@ K151SetupLvgl::UnlockChoice K151SetupLvgl::poll_unlock() {
   assert(restored_conversation() && !setup_usb && !network_starts);
   return deriving_setup ? UnlockChoice::waiting : UnlockChoice::confirm;
 }
+bool K151SetupLvgl::present_unlock_failure(UnlockFailure) { return false; }
+bool K151SetupLvgl::present_installed_setup() {
+  assert(installed_conversation() && lvgl_on && !setup_usb && !network_starts);
+  return true;
+}
 bool K151SetupLvgl::finish_unlock(bool restored) {
   return restored && deriving_setup && lvgl_on && !setup_usb && !network_starts;
 }
 bool K151SetupLvgl::detach(bool lock) { return lock && !setup_usb && !codec_running; }
 bool K151SetupLvgl::begin_voice_review(uint64_t now, bool first, bool lock, bool one_turn,
                                        std::optional<RebootTrialBoot> trial) {
-  assert(first == !restored_conversation());
+  assert(!installed_conversation() && first == !restored_conversation());
   assert(lock && !setup_usb && !network_starts && !nvs_init_calls);
   assert(one_turn == !continuous_conversation());
   const auto expected = combined_trial() ? std::optional{combined_before()
@@ -513,17 +626,25 @@ K151SetupLvgl::ReviewResult K151SetupLvgl::poll_voice_review(uint64_t now, bool 
   assert(lock && review_started_ms && !setup_usb && !network_starts && !nvs_init_calls);
   return now - review_started_ms >= 1200 ? ReviewResult::approved : ReviewResult::waiting;
 }
-bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
+// The unlock-code path is covered by the owner-session harness.
+bool K151SetupLvgl::approve_unlocked_voice() { return installed_conversation(); }
+bool K151SetupLvgl::present_voice_status(K151VoiceStatus status, uint32_t wait_seconds,
+                                         RobotFace face) {
+  if (status == K151VoiceStatus::playing && agent_conversation()) assert(face == RobotFace::happy);
+  if (status == K151VoiceStatus::budget_wait)
+    assert(wait_seconds > 0 && wait_seconds <= 60 && !mic_open && !amp_open);
   assert(conversation_case() && lvgl_on && stop_timer_active && !setup_usb && !K151DisplayStop::flag());
   if (!voice_status.empty() && voice_status.back() == status) return true;
   voice_status.push_back(status);
-  const int calls_this_turn = calls - 3 * plays;
-  if (status == K151VoiceStatus::connecting) assert(!nvs_init_calls && !network_starts);
+  const int calls_this_turn = calls - 3 * plays - failed_calls;
+  if (status == K151VoiceStatus::connecting)
+    assert(nvs_init_calls == int(combined_trial()) && !network_starts);
   if (status == K151VoiceStatus::checking_budget)
-    assert(combined_after() && !nvs_init_calls && !network_starts);
+    assert(combined_trial() && !nvs_init_calls && !network_starts);
   if (status == K151VoiceStatus::budget_verified)
     assert(combined_after() && !network_starts && nvs_commits == 1);
-  if (status == K151VoiceStatus::question) assert(mic_open && calls_this_turn == 0);
+  if (status == K151VoiceStatus::question || status == K151VoiceStatus::recording)
+    assert(mic_open && calls_this_turn == 0);
   switch (status) {
     case K151VoiceStatus::transcribing: assert(!mic_open && !amp_open && calls_this_turn == 0); break;
     case K151VoiceStatus::generating: assert(!mic_open && !amp_open && calls_this_turn == 1); break;
@@ -543,6 +664,19 @@ bool K151SetupLvgl::present_voice_status(K151VoiceStatus status) {
     display_press();
   return !K151DisplayStop::flag();
 }
+static std::optional<K151OwnerStorageStatus> owner_storage_status;
+bool K151SetupLvgl::present_owner_storage_status(K151OwnerStorageStatus status) {
+  assert(conversation_case() && lvgl_on && stop_timer_active && !setup_usb && !network_starts);
+  assert(!mic_open && !amp_open && !calls && !owner_storage_status);
+  owner_storage_status = status;
+  return !K151DisplayStop::flag();
+}
+bool K151SetupLvgl::present_voice_failure(const char* restart_code) {
+  assert((restart_code != nullptr) == installed_conversation());
+  assert(conversation_case() && lvgl_on && stop_timer_active && !setup_usb);
+  assert(!mic_open && !amp_open && !model_loaded && !codec_running);
+  return !voice_status.empty() && !K151DisplayStop::flag();
+}
 bool K151SetupLvgl::present_model_check() {
   assert(lvgl_on && !setup_usb && !mic_open && !amp_open && !codec_running && !model_loaded);
   assert((!calls && !network_starts) || (network_stops == 1 && stop_timer_active));
@@ -550,9 +684,11 @@ bool K151SetupLvgl::present_model_check() {
 }
 void K151SecurePcSetup::stop() {}
 K151ScpsUsbPort::~K151ScpsUsbPort() { assert(!setup_usb); }
-bool K151ScpsUsbPort::start(uint64_t, bool exact, bool panel, bool uart, bool exclusive) {
+std::optional<scpswire::SetupFailure> K151ScpsUsbPort::start(
+    uint64_t, bool exact, bool panel, bool uart, bool exclusive) {
   assert(exact && panel && uart && exclusive && lvgl_on && !restored_conversation());
-  return running_ = setup_usb = true;
+  running_ = setup_usb = true;
+  return std::nullopt;
 }
 bool K151ScpsUsbPort::poll_once(uint64_t, bool lock) { return lock && setup_usb; }
 bool K151ScpsUsbPort::finalize_after_touch(uint64_t now) {
@@ -607,15 +743,22 @@ bool K151CodecPort::capture_mono_24k(std::span<int16_t> pcm) {
   assert(mic_open && !amp_open && pcm.size() == 240);
   const int frame = capture_reads++ / 2;
   const int onset = QuestionCapture::kInitialQuietFrames;
-  const bool question_capture = mic_opens == 2 || (continuous_conversation() && mic_opens == 4);
-  const bool question_frame = question_capture && frame >= onset && frame < onset + 4;
-  const int16_t level = mic_opens == 4 ? 2400 : 2000;
+  const bool question_capture = mic_opens == 2 ||
+      (continuous_conversation() && mic_opens == (installed_conversation() ? 3 : 4));
+  const bool question_frame = question_capture && frame >= onset && frame < onset + int(QuestionCapture::kMinVoicedFrames) &&
+      scenario != "bootstrap_conversation_combined_before_no_question";
+  const int16_t level = mic_opens == 2 ? 2000 : 2400;
   std::fill(pcm.begin(), pcm.end(), question_frame ? level : 0);
   return true;
 }
-bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& given_consent) {
+bool K151CodecPort::speaker_on(const std::atomic_bool& given_consent) {
   assert((conversation_case() || &given_consent == &consent) &&
-         given_consent && !stop_source() && capture_idle() && calls == 3 * (plays + 1));
+         given_consent && !stop_source() && capture_idle() &&
+         (calls == 3 * (plays + 1) + failed_calls || (installed_conversation() && plays == 2)));
+  // The owner's saved loudness, or the quiet setting of the hardware trials.
+  const auto level = durable_volume.empty() ? speaker::kDefaultLevel : durable_volume[0];
+  if (agent_conversation()) assert(volume() == speaker::driver_volume(level));
+  else if (conversation_case()) assert(volume() == speaker::kBenchVolume);
 #ifdef STACKCHAN_TEST_REALTIME_WIRE
   assert(!speech_connected && speech_requested);
 #endif
@@ -623,11 +766,17 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& given_consent)
 }
 bool K151CodecPort::play_mono_24k(std::span<const int16_t> pcm) {
   assert(amp_open && !mic_open);
+  if (installed_conversation() && plays == 2) { // Local timer sound, no request.
+    assert(calls == 6 && voice_status.back() == K151VoiceStatus::alarm);
+    ++alarm_chunks;
+    return pending_pcm = true;
+  }
 #ifdef STACKCHAN_TEST_REALTIME_WIRE
   assert(pcm.size() == 1 && pcm.front() == (plays == 0 ? 10 : 20));
 #else
   assert(pcm.size() == 240 && pcm.front() == 10);
 #endif
+  if (scenario == "bootstrap_conversation_combined_before_playback_failure") return false;
   ++plays;
   if (plays == 2 && (scenario == "bootstrap_conversation_reboot_stop_playback" ||
                     scenario == "bootstrap_conversation_combined_after"))
@@ -670,7 +819,8 @@ bool K151WifiTimePort::poll(const std::atomic_bool&) {
   ++network_polls;
   admission_ready_ = network_polls >= 2;
   if (scenario == "revoke_during_poll") consent = false;
-  return scenario != "network_failure";
+  return scenario != "network_failure" &&
+      !(scenario == "bootstrap_conversation_combined_before_wifi_failure" && network_polls >= 2);
 }
 bool K151WifiTimePort::shutdown() {
   assert(!codec_running && !model_loaded);
@@ -683,7 +833,8 @@ bool K151WifiTimePort::copy_api_key(EphemeralApiKey& out) const {
   return live_network_ready() && out.load("mock-only-credential");
 }
 
-bool K151WakeNetPort::prepare_embedded(const std::atomic_bool& given_owner,
+bool K151WakeTask::stop() { return true; } // The recognizer above it is a double here.
+bool K151PhraseWakePort::prepare_embedded(const std::atomic_bool& given_owner,
                                       const std::atomic_bool& given_stop,
                                       std::span<const uint8_t> supplied) {
   assert((conversation_case() || &given_owner == &owner) && given_owner &&
@@ -695,14 +846,17 @@ bool K151WakeNetPort::prepare_embedded(const std::atomic_bool& given_owner,
   if (scenario == "stop_during_model") stop = true;
   return model_loaded = true;
 }
-bool K151WakeNetPort::ready() const { return model_loaded && owner && !stop_source(); }
-bool K151WakeNetPort::reset() { return ready(); }
-NativeWakeResult K151WakeNetPort::detect(std::span<int16_t>) {
+bool K151PhraseWakePort::ready() const { return model_loaded && owner && !stop_source(); }
+bool K151PhraseWakePort::reset() { return ready(); }
+NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t>) {
   if (conversation_case() && wake_detections++ < 2) return NativeWakeResult::none;
-  const bool hear_wake = mic_opens == 1 || (continuous_conversation() && mic_opens == 3);
+  if (scenario == "bootstrap_conversation_combined_before_wake_failure")
+    return NativeWakeResult::error;
+  const bool hear_wake = mic_opens == 1 ||
+      (continuous_conversation() && !installed_conversation() && mic_opens == 3);
   return hear_wake ? NativeWakeResult::detected : NativeWakeResult::none;
 }
-void K151WakeNetPort::close() {
+void K151PhraseWakePort::close() {
   if (model_loaded) ++model_stops;
   model_loaded = false;
 }
@@ -713,25 +867,44 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
   assert(!mic_open && !amp_open && ready() && allowed && !stopped && spend() && !spend());
   const std::array expected{httpwire::Endpoint::transcription, httpwire::Endpoint::responses,
                             httpwire::Endpoint::speech};
-  const int call_in_turn = calls - 3 * plays;
+  const int call_in_turn = calls - 3 * plays - failed_calls;
   assert(call_in_turn >= 0 && call_in_turn < 3 && req.endpoint == expected[call_in_turn]);
   assert(!realtime_conversation() || call_in_turn < 2);
   if (call_in_turn == 0) {
     if (scenario.starts_with("bootstrap_")) {
       const auto ledger = stored_budget(durable_budget);
       const int already_charged = restored_conversation() ? 1 : 0;
-      assert(ledger && ledger->count() == static_cast<size_t>(plays + 1 + already_charged));
-      assert(nvs_commits == plays + 2 - already_charged + combined_after());
+      assert(ledger && ledger->count() == static_cast<size_t>(plays + failed_turns + 1 + already_charged));
+      assert(nvs_commits == plays + failed_turns + 2 - already_charged + combined_after());
     }
-    assert(req.pcm24k.size() == 4 * QuestionCapture::kFrame);
-    for (int16_t sample : req.pcm24k) assert(sample == (plays == 0 ? 2000 : 2400));
+    // The voice, then the short quiet end that conversation mode keeps.
+    constexpr size_t voiced = QuestionCapture::kMinVoicedFrames * QuestionCapture::kFrame;
+    constexpr size_t kept = QuestionCapture::kKeptEndFrames * QuestionCapture::kFrame;
+    assert(req.pcm24k.size() == voiced + kept ||
+           (req.pcm24k.size() == voiced && !installed_conversation()));
+    for (size_t i = 0; i < req.pcm24k.size(); ++i)
+      assert(req.pcm24k[i] == (i >= voiced ? 0 : plays + failed_turns == 0 ? 2000 : 2400));
+  }
+  // Exactly one prepared agent request per turn, with the previous turn only
+  // after it was answered. Trials keep the plain single-question request.
+  const bool uses_agent = conversation_case() ? agent_conversation() : scenario.starts_with("bootstrap_") &&
+                                                scenario != "bootstrap_one_paid_trial";
+  assert(req.prepared_json.empty() == !(uses_agent && call_in_turn == 1));
+  if (!req.prepared_json.empty()) {
+    const auto contains = [&](std::string_view part) { return req.prepared_json.find(part) != req.prepared_json.npos; };
+    assert(contains(req.text) && contains(R"("web_search")") && contains(R"("store":false)"));
+    assert(contains(R"("role":"assistant","content":"test reply")") == (plays > 0));
+    assert(contains("부르는 말 없이") == (installed_conversation() && plays > 0));
   }
 #ifdef STACKCHAN_TEST_REALTIME_WIRE
   assert(realtime_conversation() && call_in_turn < 2 && !setup_usb);
-  constexpr std::string_view transcript = R"({"text":"test question"})";
-  constexpr std::string_view answer =
+  const std::string_view transcript = agent_memory() ? R"({"text":"내 자리를 기억해 줘"})"
+                                                     : R"({"text":"test question"})";
+  const std::string_view answer =
+      agent_memory() ? R"({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"speech\":\"test reply\",\"face\":\"happy\",\"memory\":{\"action\":\"remember\",\"text\":\"자리는 창가\",\"number\":0},\"timer\":{\"action\":\"none\",\"seconds\":0},\"volume\":0,\"end_conversation\":false}"}]}]})" :
+      agent_conversation() ? R"({"status":"completed","error":null,"output":[{"type":"reasoning","summary":[]},{"type":"web_search_call","status":"completed","action":{"type":"search"}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"speech\":\"test reply\",\"face\":\"happy\",\"memory\":{\"action\":\"none\",\"text\":\"\",\"number\":0},\"timer\":{\"action\":\"set\",\"seconds\":30},\"volume\":0,\"end_conversation\":false}","annotations":[]}]}]})" :
       R"({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"test reply"}]}]})";
-  assert(call_in_turn == 0 || req.text == "test question");
+  assert(call_in_turn == 0 || agent_memory() || req.text == "test question");
   assert(req.model == (call_in_turn == 0 ? "gpt-transcribe" : "gpt-6-luna"));
   const auto wire = call_in_turn == 0 ? transcript : answer;
   out.body.assign(wire.begin(), wire.end());
@@ -744,7 +917,10 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
     out.status = 404;
     return false;
   }
-  if (calls == failed_conversation_call()) return false;
+  if (calls == failed_conversation_call()) {
+    if (agent_recovery()) { failed_calls = calls; ++failed_turns; }
+    return false;
+  }
   if (scenario == "revoke_during_stt") consent = false;
   if (scenario == "bootstrap_revoke_storage_at_stt") budget_writes = false;
   if (scenario == kStopDuringRequest[call_in_turn]) display_press();
@@ -752,7 +928,15 @@ bool K151HttpsVoicePort::post_once(const Request& req, std::string_view,
 }
 #ifndef STACKCHAN_TEST_REALTIME_WIRE
 bool K151VoiceDecoder::transcription(std::span<const uint8_t>, std::string& out) {
-  out = "test question"; return true;
+  out = agent_memory() ? "내 자리를 기억해 줘" : "test question"; return true;
+}
+bool K151VoiceDecoder::agent_reply(std::span<const uint8_t>, AgentReply& out) {
+  out = {};
+  out.speech = "test reply";
+  out.face = RobotFace::happy;
+  if (installed_conversation()) { out.timer = AgentTimerAction::set; out.timer_seconds = 30; }
+  if (agent_memory()) { out.action = AgentMemoryAction::remember; out.note = "자리는 창가"; }
+  return true;
 }
 bool K151VoiceDecoder::response_text(std::span<const uint8_t>, std::string& out) {
   out = "test reply"; return true;
@@ -764,12 +948,13 @@ bool K151RealtimeSpeechPort::synthesize_once(const VoiceApiRequest& request, std
     const std::function<bool()>& network_ready, const std::atomic_bool& paid,
     const std::atomic_bool& stopped, const std::function<bool()>& spend,
     std::vector<uint8_t>& pcm, uint64_t& completed_ms, bool& model_check) const {
-  assert(realtime_conversation() && calls == 3 * plays + 2 && !mic_open && !amp_open);
+  assert(realtime_conversation() && calls == 3 * plays + failed_calls + 2 && !mic_open && !amp_open);
   assert(request.fixed_path == "/v1/realtime" && request.model == "gpt-realtime-2.1-mini");
   assert(request.voice == "marin" && request.text == "test reply" && request.pcm24k.empty());
   assert(key == "mock-only-credential" && paid && !stopped && network_ready() && spend() && !spend());
   ++calls;
   model_check = scenario == "bootstrap_conversation_ws_403";
+  if (calls == failed_conversation_call() && agent_recovery()) { failed_calls = calls; ++failed_turns; }
   if (model_check || calls == failed_conversation_call()) return false;
   pcm = {10, 0};
   completed_ms = static_cast<uint64_t>(now_us / 1'000);
@@ -799,8 +984,8 @@ extern "C" esp_err_t esp_transport_ws_set_config(esp_transport_handle_t ws,
 extern "C" int esp_transport_connect(esp_transport_handle_t ws, const char* host, int port,
                                      int timeout) {
   assert(ws == &ws_socket && std::string_view(host) == "api.openai.com" && port == 443);
-  assert(timeout == 1500 && !setup_usb && !mic_open && !amp_open && !speech_connected);
-  assert(calls == 3 * plays + 2);
+  assert(timeout == 6000 && !setup_usb && !mic_open && !amp_open && !speech_connected);
+  assert(calls == 3 * plays + failed_calls + 2);
   ++calls;
   speech_connected = true;
   speech_requested = false;
@@ -830,6 +1015,10 @@ extern "C" int esp_transport_read(esp_transport_handle_t ws, char* out, int size
   speech_event = events[speech_events_read++];
   if (speech_events_read == 4 && plays == 1)
     speech_event = R"({"type":"response.output_audio.delta","response_id":"resp_a","item_id":"msg_a","output_index":0,"content_index":0,"delta":"FAA="})";
+  if (speech_events_read == events.size() && calls == failed_conversation_call() && agent_recovery()) {
+    failed_calls = calls;
+    ++failed_turns;
+  }
   if (speech_events_read == events.size() && calls == failed_conversation_call())
     speech_event = R"({"type":"response.done","response":{"id":"resp_a","status":"incomplete"}})";
   assert(speech_event.size() <= static_cast<size_t>(size));
@@ -875,7 +1064,86 @@ extern "C" esp_err_t esp_transport_destroy(esp_transport_handle_t port) {
 }
 #endif
 
+// One robot start with settings installed over USB: no head touch, pairing,
+// lock code, screen review or second wake word between the two questions.
+void exercise_installed() {
+  using Phase = K151ConversationOwner::Phase;
+  struct Installed final : DeviceProvisionPort {
+    unsigned loads = 0;
+    ProvisionLoad load(RuntimeSecrets& secrets, DeviceSettings& settings) override {
+      ++loads;
+      constexpr std::array<uint8_t, 4> ssid{'t', 'e', 's', 't'};
+      settings = {true, true, 4};
+      return secrets.provision(ssid, "mock-password", "not-a-real-key-test", true,
+                               SpeechModel::realtime_mini) ? ProvisionLoad::loaded
+                                                           : ProvisionLoad::damaged;
+    }
+  } installed;
+  const bool again = scenario.ends_with("_again");
+  if (again) {
+    auto ledger = BudgetLedger::fresh();
+    assert(ledger.reserve(static_cast<uint64_t>(std::time(nullptr)) - 120, true,
+                          [](auto) { return true; }));
+    durable_budget = ledger.serialize();
+  }
+  const auto before = durable_budget;
+  board_bus_registered = false;
+  auto& robot = K151ConversationOwner::instance();
+  MockOwnerRecords records;
+  MockOwnerCipher cipher;
+  SavedOwnerCredentials saved(records, cipher);
+  RuntimeTestUnlock unlock(saved);
+  assert(robot.start({true, true}, true, nullptr, &unlock, {}, true, &installed));
+  assert(installed.loads == 1 && robot.installed_setup() && !robot.voice_status());
+  assert(robot.poll().phase == Phase::cloud_off && !network_starts && !calls);
+  assert(robot.request_voice({"gpt-transcribe", "gpt-6-luna", {}, "marin"}, pack, true, true, true,
+                             K151VoiceMode::continuous));
+  assert(robot.poll().phase == Phase::voice && network_starts == 1 && !review_started_ms);
+  assert(!records.commits && !cipher.opens && !cipher.seals && nvs_commits == (again ? 0 : 1));
+  if (again) assert(durable_budget == before);
+  auto state = robot.poll();
+  assert(state.voice == NativeVoiceStep::waiting_network);
+  state = robot.poll();
+  assert(state.voice == NativeVoiceStep::listening && robot.voice_status() == K151VoiceStatus::listening);
+  if (again) {
+    display_press();
+    assert(robot.poll().phase == Phase::stopped && !board_bus_registered);
+    return;
+  }
+  const auto run_until = [&](NativeVoiceStep wanted, unsigned most) {
+    for (unsigned i = 0; i < most && state.voice != wanted; ++i) {
+      now_us += 20'000;
+      state = robot.poll();
+      assert(state.phase == Phase::voice);
+    }
+    assert(state.voice == wanted);
+  };
+  run_until(NativeVoiceStep::answered, 400);
+  assert(calls == 3 && plays == 1 && mic_opens == 2);
+  now_us += 600'000;
+  state = robot.poll();
+  assert(state.voice == NativeVoiceStep::questioning && mic_opens == 3); // No wake stream.
+  assert(voice_status.back() == K151VoiceStatus::follow_up);
+  run_until(NativeVoiceStep::answered, 400);
+  assert(calls == 6 && plays == 2 && stored_budget(durable_budget)->count() == 2);
+  now_us += 600'000;
+  state = robot.poll();
+  assert(state.voice == NativeVoiceStep::questioning && mic_opens == 4);
+  run_until(NativeVoiceStep::cooldown, 450); // Nobody spoke: nothing is sent or charged.
+  assert(calls == 6 && stored_budget(durable_budget)->count() == 2 && !mic_open);
+  run_until(NativeVoiceStep::listening, 40);
+  assert(mic_opens == 5);
+  run_until(NativeVoiceStep::alarm, 1500); // 30 s after the second answer.
+  assert(alarm_chunks > 100 && calls == 6 && plays == 2 && !amp_open && !mic_open);
+  now_us += 20'000;
+  state = robot.poll();
+  assert(state.voice == NativeVoiceStep::listening && mic_opens == 6 && nvs_commits == 3);
+  display_press();
+  assert(robot.poll().phase == Phase::stopped && !board_bus_registered && !stop_timer_active);
+}
+
 void exercise_conversation() {
+  if (installed_conversation()) return exercise_installed();
   using Phase = K151ConversationOwner::Phase;
   auto& conversation = K151ConversationOwner::instance();
   board_bus_registered = false;
@@ -912,6 +1180,7 @@ void exercise_conversation() {
     }
   } else if (initial_saved_conversation()) {
     records.fail_commit = scenario == "bootstrap_conversation_save_failed";
+    records.disagree_on_readback = scenario == "bootstrap_conversation_save_readback_mismatch";
     records.before_commit = [] {
       const auto budget = stored_budget(durable_budget);
       assert(budget && budget->count() == 0 && nvs_commits == 1 &&
@@ -965,18 +1234,32 @@ void exercise_conversation() {
       scenario == "bootstrap_conversation_combined_after_bad_checkpoint" ||
       scenario == "bootstrap_conversation_combined_after_missing_checkpoint" ||
       scenario == "bootstrap_conversation_combined_after_spent") {
-    assert(started == Phase::fault && !network_starts && !nvs_commits && !calls && !mic_opens);
-    if (combined_after())
+    assert(!network_starts && !nvs_commits && !calls && !mic_opens);
+    if (combined_after()) {
+      assert(started == Phase::showing_trial_result);
       assert(voice_status == std::vector{K151VoiceStatus::checking_budget});
+      now_us += 9'999'000;
+      assert(conversation.poll().phase == Phase::showing_trial_result);
+      now_us += 1'000;
+      assert(conversation.poll().phase == Phase::stopped);
+    } else {
+      assert(started == Phase::fault);
+    }
     assert(!board_bus_registered && !stop_timer_active && !setup_usb);
     return;
   }
   if (initial_saved_conversation() && !combined_before()) {
     assert(records.commits == 1 && cipher.seals == 1 && nvs_commits == 1 && !calls && !mic_opens);
-    if (records.fail_commit) {
-      assert(started == Phase::fault && records.data.empty() && !network_starts &&
-             !board_bus_registered && !stop_timer_active);
+    if (records.fail_commit || records.disagree_on_readback) {
+      assert(owner_storage_status == K151OwnerStorageStatus::save_unverified);
+      assert(started == Phase::showing_trial_result && records.data.empty() == records.fail_commit &&
+             !network_starts && board_bus_registered && !stop_timer_active);
+      now_us += 29'999'000;
+      assert(conversation.poll().phase == Phase::showing_trial_result && board_bus_registered);
+      now_us += 1'000;
+      assert(conversation.poll().phase == Phase::stopped && !board_bus_registered);
     } else {
+      assert(owner_storage_status == K151OwnerStorageStatus::verified && records.reads >= 2);
       assert(started == Phase::voice && !records.data.empty() && network_starts == 1);
       display_press();
       assert(conversation.poll().phase == Phase::stopped && !board_bus_registered &&
@@ -997,9 +1280,10 @@ void exercise_conversation() {
     }
   }
   assert(conversation.poll().voice == NativeVoiceStep::waiting_network);
-  const auto expected_start = combined_after()
-      ? std::vector{K151VoiceStatus::checking_budget, K151VoiceStatus::budget_verified}
-      : std::vector{K151VoiceStatus::connecting};
+  std::vector<K151VoiceStatus> expected_start;
+  if (combined_trial()) expected_start.push_back(K151VoiceStatus::checking_budget);
+  if (combined_after()) expected_start.push_back(K151VoiceStatus::budget_verified);
+  expected_start.push_back(K151VoiceStatus::connecting);
   assert(voice_status == expected_start);
   if (scenario == "bootstrap_conversation_stop") {
     display_press();
@@ -1008,19 +1292,53 @@ void exercise_conversation() {
     return;
   }
   auto state = conversation.poll();
+  if (scenario == "bootstrap_conversation_combined_before_wifi_failure") {
+    assert(state.phase == Phase::showing_trial_result && state.voice == NativeVoiceStep::stopped);
+    assert(voice_status.back() == K151VoiceStatus::connecting && !calls && !mic_opens);
+    assert(conversation.shutdown());
+    return;
+  }
   assert(state.voice == NativeVoiceStep::listening && voice_status.back() == K151VoiceStatus::listening);
+  if (scenario == "bootstrap_conversation_combined_before_wake_failure") {
+    for (int i = 0; i < 4 && state.phase == Phase::voice; ++i) {
+      now_us += 20'000;
+      state = conversation.poll();
+    }
+    assert(state.phase == Phase::showing_trial_result && state.voice == NativeVoiceStep::stopped);
+    assert(voice_status.back() == K151VoiceStatus::listening && !calls && mic_opens == 1);
+    assert(conversation.shutdown());
+    return;
+  }
   const auto capture_and_answer = [&] {
     for (int i = 0; i < 4 && state.voice == NativeVoiceStep::listening; ++i) {
       now_us += 20'000;
       state = conversation.poll();
     }
-    assert(state.voice == NativeVoiceStep::questioning && voice_status.back() == K151VoiceStatus::question);
-    for (unsigned i = 0; i < 200 && state.voice == NativeVoiceStep::questioning; ++i) {
+    assert(state.voice == NativeVoiceStep::questioning && voice_status.back() == K151VoiceStatus::awaiting_quiet);
+    for (unsigned i = 0; i < 320 && state.voice == NativeVoiceStep::questioning; ++i) {
       now_us += 20'000;
       state = conversation.poll();
+      if (i < 24) assert(voice_status.back() == K151VoiceStatus::awaiting_quiet);
+      if (i == 24) assert(voice_status.back() == K151VoiceStatus::question);
     }
   };
   capture_and_answer();
+  if (scenario == "bootstrap_conversation_combined_before_no_question") {
+    assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::cooldown);
+    assert(voice_status.back() == K151VoiceStatus::no_question && !calls && !plays);
+    assert(nvs_commits == 1 && stored_budget(durable_budget)->count() == 0);
+    now_us += 100'000;
+    assert(conversation.poll().voice == NativeVoiceStep::cooldown &&
+           voice_status.back() == K151VoiceStatus::no_question);
+    assert(conversation.shutdown());
+    return;
+  }
+  if (scenario == "bootstrap_conversation_combined_before_playback_failure") {
+    assert(state.phase == Phase::showing_trial_result && state.voice == NativeVoiceStep::stopped);
+    assert(voice_status.back() == K151VoiceStatus::playing && calls == 3 && !plays && !amp_open);
+    assert(conversation.shutdown());
+    return;
+  }
   if (scenario == "bootstrap_conversation_http_404" ||
       scenario == "bootstrap_conversation_ws_403") {
     const int failed_stage = scenario == "bootstrap_conversation_http_404" ? 2 : 3;
@@ -1041,6 +1359,27 @@ void exercise_conversation() {
     assert(voice_status.back() == K151VoiceStatus::transcribing);
     return;
   }
+  if (agent_recovery()) {
+    // One lost answer is charged, never resent, and only a new wake word resumes.
+    const int lost = failed_conversation_call();
+    assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::turn_failed);
+    assert(voice_status.back() == K151VoiceStatus::turn_failed && calls == lost && !plays);
+    assert(stop_timer_active && !mic_open && !amp_open && mic_opens == 2 && network_stops == 0);
+    assert(stored_budget(durable_budget)->count() == 1);
+    now_us += 1'000'000;
+    state = conversation.poll();
+    assert(state.voice == NativeVoiceStep::cooldown && !mic_open && calls == lost &&
+           voice_status.back() == K151VoiceStatus::turn_failed);
+    now_us += 1'600'000;
+    state = conversation.poll();
+    assert(state.voice == NativeVoiceStep::listening && mic_opens == 3);
+    capture_and_answer();
+    assert(state.voice == NativeVoiceStep::answered && calls == lost + 3 && plays == 1);
+    assert(stored_budget(durable_budget)->count() == 2);
+    display_press();
+    assert(conversation.poll().phase == Phase::stopped && !mic_open && !board_bus_registered);
+    return;
+  }
   if (const auto failed_call = failed_conversation_call()) {
     assert(state.phase == Phase::showing_trial_result && state.voice == NativeVoiceStep::stopped);
     const std::array stages{K151VoiceStatus::transcribing, K151VoiceStatus::generating,
@@ -1051,7 +1390,7 @@ void exercise_conversation() {
     assert(!speech_connected && speech_requested);
 #endif
     assert(board_bus_registered && lvgl_on && !stop_timer_active && network_stops == 1);
-    now_us += 2'999'000;
+    now_us += combined_trial() ? 9'999'000 : 2'999'000;
     assert(conversation.poll().phase == Phase::showing_trial_result && board_bus_registered);
     now_us += 1'000;
     assert(conversation.poll().phase == Phase::stopped);
@@ -1059,6 +1398,26 @@ void exercise_conversation() {
     return;
   }
   assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::answered && calls == 3);
+  if (agent_memory()) {
+    const auto saved_notes = agent::decode_notes(durable_notes);
+    assert(saved_notes && saved_notes->size() == 1 && saved_notes->front() == "자리는 창가");
+    assert(nvs_commits == 3 && stored_budget(durable_budget)->count() == 1);
+    // A nearly full partition refuses notes and keeps room for the budget.
+    IsolatedNvs port(owner, consent, budget_writes, K151DisplayStop::flag());
+    owner = true;
+    const auto before = durable_notes;
+    const auto next = agent::encode_notes({"가"});
+    assert(port.init_without_erase());
+    nvs_free_entries = 40;
+    assert(!port.commit(IsolatedNvs::kAgentNotesKey, next) && durable_notes == before);
+    assert(!port.commit(IsolatedNvs::kAgentVolumeKey, agent::encode_volume(2)) && durable_volume[0] == 3);
+    nvs_free_entries = 300;
+    display_press();
+    assert(!port.commit(IsolatedNvs::kAgentVolumeKey, agent::encode_volume(2)) && durable_volume[0] == 3);
+    assert(!port.commit(IsolatedNvs::kAgentNotesKey, next) && durable_notes == before);
+    assert(conversation.poll().phase == Phase::stopped && !board_bus_registered);
+    return;
+  }
   now_us += 600'000;
   state = conversation.poll();
   if (combined_before()) {
@@ -1131,8 +1490,8 @@ void exercise_conversation() {
     assert(nvs_commits == (restored_conversation() ? 2 : 3));
     now_us += 600'000;
     state = conversation.poll();
-    assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::listening);
-    assert(voice_status.back() == K151VoiceStatus::listening && mic_opens == 5 && mic_open);
+    assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::budget_wait);
+    assert(voice_status.back() == K151VoiceStatus::budget_wait && mic_opens == 4 && !mic_open);
     assert(network_starts == 1 && model_starts == 1 && codec_starts == 1);
     display_press();
     assert(conversation.poll().phase == Phase::stopped && !mic_open && !board_bus_registered);
@@ -1151,8 +1510,10 @@ void exercise_conversation() {
     std::_Exit(0); // The real owner task and borrowed board live until reset.
   }
   assert(state.phase == Phase::showing_trial_result && state.voice == NativeVoiceStep::trial_standby);
-  const std::vector expected{K151VoiceStatus::connecting, K151VoiceStatus::listening,
-      K151VoiceStatus::question, K151VoiceStatus::transcribing, K151VoiceStatus::generating,
+  const std::vector expected{K151VoiceStatus::connecting, K151VoiceStatus::starting_audio,
+      K151VoiceStatus::listening, K151VoiceStatus::awaiting_quiet,
+      K151VoiceStatus::question, K151VoiceStatus::recording,
+      K151VoiceStatus::transcribing, K151VoiceStatus::generating,
       K151VoiceStatus::synthesizing, K151VoiceStatus::playing,
       K151VoiceStatus::returning, K151VoiceStatus::trial_finished};
   assert(voice_status == expected);
@@ -1162,6 +1523,7 @@ void exercise_conversation() {
   now_us += 1'000;
   assert(conversation.poll().phase == Phase::trial_complete);
   assert(!board_bus_registered && !lvgl_on && !stop_timer_active && !request(true, true));
+  assert(!head_on && head_starts == unsigned(agent_conversation())); // Not in the single-question trials.
   assert(conversation.poll().phase == Phase::trial_complete && calls == 3 && nvs_commits == 2);
 }
 
@@ -1316,6 +1678,88 @@ void exercise_bootstrap() {
 int main(int argc, char** argv) {
   assert(argc == 2);
   scenario = argv[1];
+  if (agent_memory()) durable_volume = {3, 252};
+  if (head_nvs_case()) {
+    constexpr K151HeadInitNvs::ImageIdentity image{7};
+    constexpr HeadInitEvidence failure{8, HeadInitOutcome::config_failed,
+        {HeadInitConfigPhase::initial_mode, HeadInitConfigIssue::mismatch, 0x09},
+        true, {0x00, {}}};
+    const bool legacy = scenario == "head_init_nvs_legacy_previous";
+    if (legacy) {
+      durable_head_init.resize(50);
+      std::ranges::copy(std::string_view{"KHD1"}, durable_head_init.begin());
+      durable_head_init[4] = 8;
+      durable_head_init[36] = 3;
+      durable_head_init[40] = 10;
+      durable_head_init[41] = 1;
+      durable_head_init[45] = 1;
+      const uint32_t checksum = crc32(std::span(durable_head_init).first(46));
+      for (unsigned i = 0; i < 4; ++i)
+        durable_head_init[46 + i] = static_cast<uint8_t>(checksum >> (8 * i));
+    }
+    if (scenario == "head_init_nvs_corrupt_previous") durable_head_init = {1, 2, 3};
+    stop = scenario == "head_init_nvs_stopped";
+    K151HeadInitNvs recorder(stop);
+    assert(recorder.record(failure, image) == (scenario == "head_init_nvs_verified" || legacy));
+    assert(!recorder.record(failure, image)); // One attempt per boot.
+    if (scenario == "head_init_nvs_corrupt_previous" || scenario == "head_init_nvs_stopped") {
+      assert(!nvs_sets && !nvs_commits);
+    } else if (scenario == "head_init_nvs_commit_failed") {
+      assert(nvs_sets == 1 && nvs_commits == 1 && durable_head_init.empty());
+    } else {
+      assert(nvs_sets == 1 && nvs_commits == 1 && durable_head_init.size() == 53);
+      assert(std::string_view(reinterpret_cast<const char*>(durable_head_init.data()), 4) == "KHD2");
+      assert(std::ranges::equal(image, std::span(durable_head_init).subspan(4, image.size())));
+      assert(get32(durable_head_init, 36) == (legacy ? 4U : 1U) && durable_head_init[40] == 8 &&
+             durable_head_init[41] == 2 && durable_head_init[42] == 1 &&
+             durable_head_init[43] == 2 && durable_head_init[44] == 0x09 && durable_head_init[45] == 1);
+      assert(durable_head_init[46] == 1 && durable_head_init[47] == 0 && durable_head_init[48] == 0);
+      assert(get32(durable_head_init, 49) == crc32(std::span(durable_head_init).first(49)));
+      if (scenario == "head_init_nvs_verified") {
+        K151HeadInitNvs after_reset(stop);
+        assert(after_reset.record({10, HeadInitOutcome::ready, {}, true, {0x07, 0x07}}, image));
+        assert(nvs_sets == 2 && nvs_commits == 2 && get32(durable_head_init, 36) == 2);
+        assert(durable_head_init[41] == 1 && durable_head_init[42] == 0);
+        assert(durable_head_init[46] == 3 && durable_head_init[47] == 7 && durable_head_init[48] == 7);
+      }
+    }
+    assert(durable_budget.empty() && durable_owner_setup.empty() && !network_starts && !calls);
+    return 0;
+  }
+  if (startup_nvs_case()) {
+    constexpr std::array<uint8_t, 32> trial_id{1};
+    K151SetupStartupNvs recorder(stop, trial_id);
+    recorder.record({});
+    recorder.record({});
+    assert(nvs_commits == 1 && nvs_sets == 1);
+    if (scenario == "setup_startup_nvs_failed") {
+      recorder.record({SetupStartupLcd::ready_for_touch});
+      assert(durable_startup.empty() && nvs_commits == 1);
+      return 0;
+    }
+    for (unsigned i = 0; i < 60; ++i) {
+      const auto stage = i % 2 == 0 ? SetupStartupLcd::keep_head_clear
+                                    : SetupStartupLcd::ready_for_touch;
+      recorder.record({stage});
+    }
+    assert(nvs_commits == 21 && durable_startup[38] == 0);
+    recorder.record({SetupStartupLcd::hold_accepted_lift, SetupHelloQueue::uncertain});
+    recorder.record({SetupStartupLcd::hold_accepted_lift, SetupHelloQueue::queued});
+    recorder.record({SetupStartupLcd::hello_queued, SetupHelloQueue::queued});
+    assert(nvs_commits == 24 && durable_startup.size() == 43);
+    assert(std::string_view(reinterpret_cast<const char*>(durable_startup.data()), 4) == "KSD1");
+    assert(std::equal(trial_id.begin(), trial_id.end(), durable_startup.begin() + 4));
+    assert(durable_startup[36] == 6 && durable_startup[37] == 3 && durable_startup[38] == 1);
+    assert(get32(durable_startup, 39) == crc32(std::span(durable_startup).first(39)));
+    const auto saved = durable_startup;
+    K151SetupStartupNvs second_boot(stop, trial_id);
+    second_boot.record({});
+    stop = true;
+    K151SetupStartupNvs stopped_record(stop, trial_id);
+    stopped_record.record({});
+    assert(nvs_commits == 24 && durable_startup == saved && durable_budget.empty());
+    return 0;
+  }
   if (code_nvs_case()) {
     K151OwnerCodeNvs storage(stop);
     const K151OwnerCodeNvs::Salt salt{123};

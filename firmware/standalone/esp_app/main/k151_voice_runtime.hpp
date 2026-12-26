@@ -6,8 +6,9 @@
 #include "k151_pcm_speaker_sink.hpp"
 #include "k151_voice_api_adapter.hpp"
 #include "k151_voice_status.hpp"
-#include "k151_wakenet_port.hpp"
+#include "k151_phrase_wake.hpp"
 #include "native_voice_loop.hpp"
+#include <optional>
 
 namespace stackchan::standalone {
 
@@ -32,9 +33,15 @@ class K151VoiceRuntime final {
   // before opening audio and must continue through listening and cooldown.
   // A rejected start leaves the network with its original owner.
   bool start(VoiceModelConfig models, std::span<const uint8_t> model_pack);
+  // Call before start, after NVS and the budget are ready. The store must
+  // outlive this object. Paid trials keep the single-question behavior.
+  bool enable_agent(AtomicKv& notes, bool follow_up = false);
   NativeVoiceStep poll();
+  uint32_t budget_wait_seconds() const { return loop_.budget_wait_seconds(); }
+  RobotFace face() const { return api_.face(); }
+  std::optional<K151VoiceStatus> last_status() const { return last_status_; }
   bool finish_trial();
-  void stop();
+  void stop(unsigned line = __builtin_LINE());
   bool board_release_verified() const {
     return (phase_ == Phase::cold || phase_ == Phase::stopped) && !codec_.cleanup_unverified();
   }
@@ -58,11 +65,12 @@ class K151VoiceRuntime final {
   const K151AudioBoardEvidence evidence_;
   const i2c_master_bus_handle_t board_bus_;
   std::function<bool(K151VoiceStatus)> show_status_;
+  mutable std::optional<K151VoiceStatus> last_status_;
   K151CodecPort codec_;
   AudioGuard audio_;
   std::atomic_bool busy_{false};
   Session session_;
-  K151WakeNetPort model_;
+  K151PhraseWakePort model_;
   K151MicReader mic_;
   K151PcmSpeakerSink sink_;
   GuardedVoiceSpeaker speaker_;
@@ -74,6 +82,7 @@ class K151VoiceRuntime final {
   NativeVoiceLoop loop_;
   VoiceModelConfig models_;
   std::span<const uint8_t> model_pack_;
+  bool follow_up_open_ = false;
   Phase phase_ = Phase::cold;
 };
 

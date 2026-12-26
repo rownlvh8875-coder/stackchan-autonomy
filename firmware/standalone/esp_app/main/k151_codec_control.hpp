@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "k151_speaker_startup_stage.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -67,6 +68,102 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
     return mute && power;
   }
 
+  // Returns the chip to its defaults, which are muted and powered down, and
+  // writes the driver's settings back in standby. A lasting fault shows again.
+  template <typename Allowed, typename Pause>
+  bool reset_aw88298_in_standby(Allowed allowed, Pause pause) {
+    if (!allowed() || !aw88298_standby_verified()) return false;
+    constexpr std::array<int, 5> kSettings{0x05, 0x04, 0x06, 0x0c, 0x61};
+    std::array<std::array<uint8_t, 2>, kSettings.size()> saved{};
+    for (std::size_t i = 0; i < kSettings.size(); ++i)
+      if (read(this, kSettings[i], 1, saved[i].data(), 2) != ESP_CODEC_DEV_OK) return false;
+    std::array<uint8_t, 2> reset{0x55, 0xaa};
+    if (!allowed() || write(this, 0x00, 1, reset.data(), 2) != ESP_CODEC_DEV_OK) return false;
+    pause();
+    for (std::size_t i = 0; i < kSettings.size(); ++i) {
+      std::array<uint8_t, 2> observed{};
+      if (write(this, kSettings[i], 1, saved[i].data(), 2) != ESP_CODEC_DEV_OK ||
+          read(this, kSettings[i], 1, observed.data(), 2) != ESP_CODEC_DEV_OK ||
+          observed != saved[i]) return false;
+    }
+    return allowed() && muted_startup_verified() && aw88298_standby_verified();
+  }
+
+  // For the report only. SYSST and BSTCTRL2 have no side effect when read.
+  uint32_t aw88298_word(int reg) {
+    std::array<uint8_t, 2> value{};
+    if (!healthy() || read(this, reg, 1, value.data(), 2) != ESP_CODEC_DEV_OK) return 0xffffffff;
+    return (static_cast<uint32_t>(value[0]) << 8) | value[1];
+  }
+
+  // Owner-approved test (2026-12-25): with only the boost over-current indicator
+  // left after clock setup, power the muted output stage for under 10 ms to see
+  // whether the indicator follows once the boost converter runs. It never unmutes,
+  // ends at any other protection flag, and always powers the stage down again.
+  struct MutedProbe {
+    enum class Result : uint8_t { not_run, cleared, stayed, other_fault, failed };
+    Result result = Result::not_run;
+    int32_t on_us = 0;
+    uint16_t on_status = 0, off_status = 0;
+  };
+  static constexpr int64_t kMutedProbeUs = 8'000; // Leaves time for the last two transfers.
+
+  template <typename Allowed, typename Clock>
+  MutedProbe probe_muted_output(Allowed allowed, Clock clock) {
+    using Result = MutedProbe::Result;
+    constexpr uint8_t kPowerMask = 0x43, kConfiguring = 0x42, kOperating = 0x40;
+    constexpr uint16_t kSwitching = 0x0100;
+    MutedProbe probe;
+    std::array<uint8_t, 2> power{}, value{};
+    const auto status = [&](uint16_t& word) {
+      if (read(this, 0x01, 1, value.data(), 2) != ESP_CODEC_DEV_OK) return false;
+      word = (static_cast<uint16_t>(value[0]) << 8) | value[1];
+      return true;
+    };
+    uint16_t before{};
+    if (profile_ != Profile::aw88298_muted_startup || !allowed() || !healthy() ||
+        read(this, 0x05, 1, value.data(), 2) != ESP_CODEC_DEV_OK || !(value[1] & 0x10) ||
+        read(this, 0x04, 1, power.data(), 2) != ESP_CODEC_DEV_OK ||
+        (power[1] & kPowerMask) != kConfiguring || !status(before) || (before & kSwitching) ||
+        (before & aw88298_protection::mask) != aw88298_protection::boost_overcurrent)
+      return probe;
+    const auto off = power;
+    power[1] = (power[1] & ~kPowerMask) | kOperating;
+    verified_ &= ~kPowerVerified;
+    probe.result = Result::stayed;
+    const int64_t started = clock();
+    if (record(base_->write_reg(base_, 0x04, 1, power.data(), 2)) != ESP_CODEC_DEV_OK)
+      probe.result = Result::failed;
+    // The count bounds the loop if the clock never advances.
+    for (int poll = 0; probe.result == Result::stayed && poll < 40; ++poll) {
+      if (!status(probe.on_status) || !allowed()) {
+        probe.result = Result::failed;
+        break;
+      }
+      const uint16_t flags = probe.on_status & aw88298_protection::mask;
+      if (flags & ~aw88298_protection::boost_overcurrent) probe.result = Result::other_fault;
+      else if (!flags && (probe.on_status & kSwitching)) probe.result = Result::cleared;
+      const int64_t now = clock();
+      if (now < started || now - started >= kMutedProbeUs) break;
+    }
+    // Always, even after a bus error.
+    power = off;
+    bool stopped = false;
+    for (int attempt = 0; attempt < 2 && !stopped; ++attempt)
+      stopped = base_->write_reg(base_, 0x04, 1, power.data(), 2) == ESP_CODEC_DEV_OK &&
+                base_->read_reg(base_, 0x04, 1, value.data(), 2) == ESP_CODEC_DEV_OK &&
+                (value[1] & kPowerMask) == kConfiguring;
+    probe.on_us = static_cast<int32_t>(clock() - started);
+    if (!stopped) {
+      (void)record(ESP_CODEC_DEV_DRV_ERR);
+      (void)request_aw88298_standby();
+      probe.result = Result::failed;
+    } else if (!status(probe.off_status)) {
+      probe.result = Result::failed;
+    }
+    return probe;
+  }
+
   template <typename Allowed>
   bool request_aw88298_amplifier_off(Allowed allowed) {
     if (profile_ != Profile::aw88298_muted_startup || !allowed() || !healthy() ||
@@ -98,8 +195,10 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
   // on failure, including revocation detected during the unmute transaction.
   template <typename Allowed, typename Clock, typename Pause, typename VoltageRead = std::nullptr_t,
             typename StatusRead = std::nullptr_t>
-  [[nodiscard]] K151SpeakerStartupDiagnostic start_aw88298_low_volume(Allowed allowed, Clock clock,
-      Pause pause, VoltageRead read_voltage = nullptr, StatusRead read_followup = nullptr) {
+  [[nodiscard]] K151SpeakerStartupDiagnostic start_aw88298(Allowed allowed, Clock clock,
+      Pause pause, VoltageRead read_voltage = nullptr, StatusRead read_followup = nullptr,
+      int64_t settle_limit_us = 2'000,
+      uint16_t settling_flags = aw88298_protection::undervoltage) {
     using Stage = K151SpeakerStartupStage;
     using Exit = K151ClockWaitExit;
     using Sample = K151ClockWaitSample;
@@ -185,10 +284,12 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
         if (!read_status(status)) return false;
         const auto elapsed = sampled - stage_started;
         if (protection_flags) {
-          // During the existing clock setup interval, an isolated UVLS keeps
-          // the output powered down and muted. All other faults stop now.
-          if (operating || (status & kSwitching) || protection_flags != kUnderVoltage ||
-              elapsed >= kStageSettleUs) {
+          // During clock setup AMPPD keeps the boost converter and the output
+          // powered down, and HMUTE keeps them muted. The caller names the
+          // indicators it waits out there. Every other one stops now, and so
+          // does any indicator once AMPPD is released.
+          if (operating || (status & kSwitching) || (protection_flags & ~settling_flags) ||
+              elapsed >= std::max(kStageSettleUs, settle_limit_us)) {
             wait_exit = Exit::protection_active;
             return false;
           }
@@ -286,7 +387,8 @@ class K151CodecControl final : private audio_codec_ctrl_if_t {
   }
  private:
   static constexpr uint8_t kPowerVerified = 1, kMuteVerified = 2, kAttenuationVerified = 4;
-  static constexpr uint8_t kMinAttenuation = 0x60, kMaxAttenuation = 0xc0;
+  // 0.5 dB per count. The loudest owner step needs about 0x04; full output is never used.
+  static constexpr uint8_t kMinAttenuation = 0x04, kMaxAttenuation = 0xc0;
 
   bool force_standby_register(int reg) {
     std::array<uint8_t, 2> value{};

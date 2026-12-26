@@ -22,3 +22,5 @@ build/
 # Private wake-phrase samples and local corpus manifests must not be committed.
 *.[wW][aA][vV]
 *.wake-corpus.json
+# Model packs are rebuilt from the pinned library.
+/firmware/standalone/esp_app/phrases.bin

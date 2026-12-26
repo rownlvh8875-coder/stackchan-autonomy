@@ -4,6 +4,7 @@
 // owner controller, never from SCFG, HTTP, GPT output, or a generic USB frame.
 #pragma once
 
+#include "device_provision.hpp"
 #include "network_time_guard.hpp"
 #include "saved_owner_credentials.hpp"
 
@@ -55,6 +56,25 @@ class OwnerSetupController final {
       return SavedSetupLoad::unusable;
     }
     if (loaded == SavedSetupLoad::restored) {
+      started_ms_ = last_ms_ = now;
+      phase_ = OwnerSetupPhase::ready;
+    }
+    return loaded;
+  }
+
+  // Settings the owner installed over USB. Absent keeps the normal first setup.
+  ProvisionLoad restore_provisioned(DeviceProvisionPort& port, DeviceSettings& settings,
+                                    uint64_t now) {
+    if (phase_ != OwnerSetupPhase::hold || output_.valid() ||
+        !owner_.load() || !input_.load() || stop_.load())
+      return ProvisionLoad::damaged;
+    const auto loaded = port.load(output_, settings);
+    if (!owner_.load() || !input_.load() || stop_.load() || loaded == ProvisionLoad::damaged ||
+        (loaded == ProvisionLoad::loaded) != output_.valid()) {
+      (void)fault();
+      return ProvisionLoad::damaged;
+    }
+    if (loaded == ProvisionLoad::loaded) {
       started_ms_ = last_ms_ = now;
       phase_ = OwnerSetupPhase::ready;
     }

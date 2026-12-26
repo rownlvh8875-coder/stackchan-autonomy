@@ -51,12 +51,43 @@ int main() {
     assert(feed(g,0,3500,kTouch)==TouchConsentEvent::none);
     assert(g.phase()==TouchConsentPhase::clear_for_arm);
     assert(!g.owner_window_open(3500));
+    assert(feed(g,3550,3850,kClear)==TouchConsentEvent::none);
+    assert(g.phase()==TouchConsentPhase::wait_arm_press);
+    assert(feed(g,3900,6900,kTouch)==TouchConsentEvent::none);
+    assert(g.phase()==TouchConsentPhase::arm_release);
+    assert(feed(g,6950,7200,kClear)==TouchConsentEvent::none);
+    assert(!g.owner_window_open(7200));
+    assert(feed(g,7250,7250,kTouch)==TouchConsentEvent::none); // Unstable lift restarts the clear window.
+    assert(feed(g,7300,7550,kClear)==TouchConsentEvent::none);
+    assert(feed(g,7600,7600,kClear)==TouchConsentEvent::owner_window_open);
+  }
+  { // The PC can end its receive window before untouched firmware faults.
+    HeadTouchConsent g;
+    assert(g.begin(true, 0));
+    assert(feed(g, 0, 20000, kClear) == TouchConsentEvent::none);
+    assert(g.phase() == TouchConsentPhase::wait_arm_press);
+    assert(!g.owner_window_open(20000));
+    assert(feed(g, 20050, 29950, kClear) == TouchConsentEvent::none);
+    assert(g.sample(kClear, 30000, true, false) == TouchConsentEvent::invalidated);
   }
   { // A short head tap never grants local presence.
     HeadTouchConsent g;assert(g.begin(true,0));
     feed(g,0,300,kClear);feed(g,350,2000,kTouch);
     feed(g,2050,2350,kClear);
     assert(!g.owner_window_open(2350));
+  }
+  { // A stuck release discards the old hold and requires a fresh full gesture.
+    HeadTouchConsent g;
+    g.enable_retouch();
+    assert(g.begin(true, 0));
+    feed(g, 0, 300, kClear);
+    feed(g, 350, 8350, kTouch);
+    assert(g.phase() == TouchConsentPhase::retry_clear);
+    assert(!g.owner_window_open(8350));
+    feed(g, 8400, 8700, kClear);
+    assert(g.phase() == TouchConsentPhase::wait_arm_press);
+    feed(g, 8750, 11750, kTouch);
+    assert(feed(g, 11800, 12100, kClear) == TouchConsentEvent::owner_window_open);
   }
   { // Missing I2C samples and out-of-range readings permanently fault.
     HeadTouchConsent g;assert(g.begin(true,0));

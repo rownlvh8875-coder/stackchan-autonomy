@@ -3,6 +3,8 @@
 #include "saved_owner_credentials.hpp"
 #include <nvs.h>
 #include <nvs_flash.h>
+#include <algorithm>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -11,11 +13,22 @@ namespace {
 constexpr char kNamespace[] = "sc_gpt";
 constexpr char kOwnerNamespace[] = "sc_owner";
 constexpr char kOwnerCodeKey[] = "owner_cfg_v2";
+constexpr char kSetupStartupKey[] = "setup_startup";
+constexpr size_t kSetupStartupBytes = 43;
 constexpr std::array<uint8_t, 4> kOwnerCodeMagic{'K', 'C', 'P', '2'};
 constexpr size_t kEnvelopePrefix = kOwnerCodeMagic.size() + K151OwnerCodeNvs::Salt{}.size();
 constexpr size_t kEnvelopeSize = kEnvelopePrefix + SavedOwnerCredentials::kRecordBytes;
 bool allowed_key(std::string_view key) {
-  return key == "wake_profile" || key == "budget";
+  return key == "wake_profile" || key == "budget" || key == IsolatedNvs::kAgentNotesKey ||
+         key == IsolatedNvs::kAgentVolumeKey;
+}
+// Notes and the loudness are optional and the paid budget is not. Keep room for two complete
+// budget records (818 bytes each) after replacing them.
+bool room_for_notes(size_t bytes) {
+  constexpr size_t kBudgetReserve = 2 * (818 / 32 + 3);
+  nvs_stats_t stats{};
+  return nvs_get_stats(nullptr, &stats) == ESP_OK &&
+         stats.available_entries >= bytes / 32 + 4 + kBudgetReserve;
 }
 ReadValue read_blob(const char* space, const char* key, size_t max_bytes) {
   nvs_handle_t handle{};
@@ -39,10 +52,10 @@ ReadValue read_blob(const char* space, const char* key, size_t max_bytes) {
   return {ReadCode::found, std::move(data)};
 }
 
-bool write_owner_blob(const char* key, std::span<const uint8_t> bytes,
-                      const std::atomic_bool& stop) {
+bool write_blob(const char* space, const char* key, std::span<const uint8_t> bytes,
+                const std::atomic_bool& stop) {
   nvs_handle_t handle{};
-  if (stop.load() || nvs_open(kOwnerNamespace, NVS_READWRITE, &handle) != ESP_OK)
+  if (stop.load() || nvs_open(space, NVS_READWRITE, &handle) != ESP_OK)
     return false;
   // Finish an admitted set/commit as one update. STOP after set still denies Wi-Fi.
   const bool committed = !stop.load() &&
@@ -72,6 +85,7 @@ bool IsolatedNvs::commit(std::string_view key, std::span<const uint8_t> bytes) {
   if (!initialized_ || !write_authorized(key) || bytes.empty() || bytes.size() > 4096) {
     return false;
   }
+  if ((key == kAgentNotesKey || key == kAgentVolumeKey) && !room_for_notes(bytes.size())) return false;
   const std::string k(key);
   nvs_handle_t handle{};
   const esp_err_t opened = nvs_open(kNamespace, NVS_READWRITE, &handle);
@@ -87,7 +101,7 @@ bool IsolatedNvs::commit(std::string_view key, std::span<const uint8_t> bytes) {
 
 bool IsolatedNvs::write_authorized(std::string_view key) const {
   if (key == "wake_profile") return approved_;
-  return (key == "budget" || trial_checkpoint(key)) && owner_ &&
+  return (key == "budget" || key == kAgentNotesKey || key == kAgentVolumeKey || trial_checkpoint(key)) && owner_ &&
          owner_->load() && paid_consent_->load() &&
          budget_writes_->load() && !stop_->load();
 }
@@ -108,7 +122,7 @@ bool K151SavedOwnerNvs::commit(std::string_view key, std::span<const uint8_t> by
   if (!SavedOwnerCredentials::has_record_envelope(bytes) ||
       read(key, SavedOwnerCredentials::kRecordBytes).code != ReadCode::missing || stop_.load())
     return false;
-  return write_owner_blob(SavedOwnerCredentials::kKey.data(), bytes, stop_);
+  return write_blob(kOwnerNamespace, SavedOwnerCredentials::kKey.data(), bytes, stop_);
 }
 
 ReadValue K151OwnerCodeNvs::envelope() {
@@ -163,7 +177,94 @@ bool K151OwnerCodeNvs::commit(std::string_view key, std::span<const uint8_t> byt
   auto end = std::copy(kOwnerCodeMagic.begin(), kOwnerCodeMagic.end(), record.begin());
   end = std::copy(salt_.begin(), salt_.end(), end);
   std::copy(bytes.begin(), bytes.end(), end);
-  return write_owner_blob(kOwnerCodeKey, record, stop_);
+  return write_blob(kOwnerNamespace, kOwnerCodeKey, record, stop_);
+}
+
+void K151SetupStartupNvs::record(SetupStartupEvidence state) {
+  if (stop_.load() || disabled_ || state == written_) return;
+  if (!written_ && (std::ranges::none_of(trial_id_, [](auto value) { return value != 0; }) ||
+      nvs_flash_init() != ESP_OK ||
+      read_blob(kNamespace, kSetupStartupKey, kSetupStartupBytes).code != ReadCode::missing)) {
+    disabled_ = true; // An existing first-boot receipt is never overwritten.
+    return;
+  }
+  constexpr unsigned kMaxLcdUpdates = 20;
+  constexpr unsigned kMaxUpdates = 24;
+  if (writes_ >= kMaxUpdates) return;
+  if (writes_ >= kMaxLcdUpdates && state.hello_queue == written_->hello_queue &&
+      state.last_lcd != SetupStartupLcd::hello_queued) {
+    if (!written_->lcd_complete) return;
+    state = *written_;
+    state.lcd_complete = false;
+  }
+  std::array<uint8_t, kSetupStartupBytes> bytes{'K', 'S', 'D', '1'};
+  std::ranges::copy(trial_id_, bytes.begin() + 4);
+  bytes[36] = static_cast<uint8_t>(state.last_lcd);
+  bytes[37] = static_cast<uint8_t>(state.hello_queue);
+  bytes[38] = state.lcd_complete ? 1 : 0;
+  const auto sum = crc32(std::span(bytes).first(39));
+  for (unsigned i = 0; i < 4; ++i) bytes[39 + i] = static_cast<uint8_t>(sum >> (8 * i));
+  ++writes_;
+  if (!write_blob(kNamespace, kSetupStartupKey, bytes, stop_)) {
+    disabled_ = true;
+    return;
+  }
+  written_ = state;
+}
+
+bool K151HeadInitNvs::record(HeadInitEvidence evidence, const ImageIdentity& image) {
+  if (std::exchange(attempted_, true) || stop_.load() || !evidence.valid() ||
+      !std::ranges::any_of(image, [](uint8_t byte) { return byte != 0; }) ||
+      nvs_flash_init() != ESP_OK) return false;
+  constexpr char space[] = "sc_diag";
+  constexpr char key[] = "head_init";
+  constexpr std::array<uint8_t, 4> legacy_magic{'K', 'H', 'D', '1'};
+  constexpr std::array<uint8_t, 4> magic{'K', 'H', 'D', '2'};
+  constexpr size_t crc_offset = 49;
+  std::array<uint8_t, crc_offset + 4> wire{};
+  const auto previous = read_blob(space, key, wire.size());
+  uint32_t generation = 0;
+  const auto read_u32 = [](const auto& bytes, size_t offset) {
+    uint32_t value = 0;
+    for (unsigned i = 0; i < 4; ++i) value |= uint32_t(bytes[offset + i]) << (8 * i);
+    return value;
+  };
+  if (previous.code == ReadCode::found) {
+    const bool legacy = previous.bytes.size() == 50 &&
+        std::equal(legacy_magic.begin(), legacy_magic.end(), previous.bytes.begin());
+    const bool current = previous.bytes.size() == wire.size() &&
+        std::equal(magic.begin(), magic.end(), previous.bytes.begin());
+    if (!legacy && !current) return false;
+    const size_t previous_crc_offset = previous.bytes.size() - 4;
+    if (read_u32(previous.bytes, previous_crc_offset) !=
+        crc32(std::span(previous.bytes).first(previous_crc_offset)))
+      return false;
+    generation = read_u32(previous.bytes, 36);
+    if (generation == 0 || generation == std::numeric_limits<uint32_t>::max()) return false;
+  } else if (previous.code != ReadCode::missing) {
+    return false;
+  }
+  std::ranges::copy(magic, wire.begin());
+  std::ranges::copy(image, wire.begin() + 4);
+  const auto write_u32 = [&](size_t offset, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) wire[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+  };
+  write_u32(36, generation + 1);
+  wire[40] = evidence.setup_stage;
+  wire[41] = static_cast<uint8_t>(evidence.outcome);
+  wire[42] = static_cast<uint8_t>(evidence.config.phase);
+  wire[43] = static_cast<uint8_t>(evidence.config.issue);
+  wire[44] = evidence.config.reg;
+  wire[45] = evidence.released ? 1 : 0;
+  const auto& reads = evidence.control_reads;
+  wire[46] = (reads.initial_0x09 ? 1 : 0) | (reads.settled_0x09 ? 2 : 0);
+  wire[47] = reads.initial_0x09.value_or(0);
+  wire[48] = reads.settled_0x09.value_or(0);
+  write_u32(crc_offset, crc32(std::span(wire).first(crc_offset)));
+  if (!write_blob(space, key, wire, stop_)) return false;
+  const auto observed = read_blob(space, key, wire.size());
+  return !stop_.load() && observed.code == ReadCode::found &&
+         std::ranges::equal(wire, observed.bytes);
 }
 
 }  // namespace stackchan::standalone

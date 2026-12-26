@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "k151_voice_runtime.hpp"
 
+#include "alarm_chime.hpp"
+#include "end_trace.hpp"
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
+#include "turn_trace.hpp"
 #include <ctime>
 #include <esp_timer.h>
 #include <utility>
@@ -29,7 +32,16 @@ K151VoiceRuntime::K151VoiceRuntime(
       owner_(local_owner), consent_(paid_consent), budget_writes_(budget_writes), stop_(stop),
       evidence_(evidence), board_bus_(board_bus),
       show_status_(std::move(show_status)),
-      audio_(k151_audio_hooks(codec_, owner_, stop_, consent_, evidence_, board_bus_)),
+      audio_([this] {
+        auto hooks = k151_audio_hooks(codec_, owner_, stop_, consent_, evidence_, board_bus_);
+        hooks.amp_on = [this, amp_on = std::move(hooks.amp_on)] {
+          // The owner's loudness. Trials without the agent stay at the quiet setting.
+          if (api_.agent().attached()) codec_.set_level(api_.agent().volume());
+          TurnTrace::set(TurnTrace::Part::volume, static_cast<uint32_t>(codec_.volume()));
+          return amp_on();
+        };
+        return hooks;
+      }()),
       mic_(codec_), sink_(codec_, stop, paid_consent, local_owner),
       speaker_(audio_, sink_, stop, paid_consent, busy_,
                []() -> std::optional<uint64_t> {
@@ -79,7 +91,29 @@ bool K151VoiceRuntime::live_ready() const {
 }
 
 bool K151VoiceRuntime::publish_status(K151VoiceStatus status) const {
-  return authorized() && (!show_status_ || show_status_(status)) && authorized();
+  if (!authorized() || (show_status_ && !show_status_(status)) || !authorized()) return false;
+  last_status_ = status;
+  return true;
+}
+
+bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
+  if (phase_ != Phase::cold || !authorized()) return false;
+  api_.enable_agent(notes);
+  turn_.recover_cloud_failures(true);
+  dialog_.tolerate_lost_link([this] { return !network_.live_network_ready(); });
+  NativeVoiceLoop::Extras extras;
+  if (follow_up) extras.follow_up_wanted = [this] { return api_.agent().conversation_open(); };
+  extras.question_opened = [this](bool opened) {
+    follow_up_open_ = opened;
+    api_.agent().question_opened(opened);
+  };
+  extras.alarm_due = [this](uint64_t now) { return api_.agent().timer_due(now); };
+  extras.network_down = [this] { return !network_.live_network_ready(); };
+  extras.play_alarm = [this](uint64_t now) {
+    return publish_status(K151VoiceStatus::alarm) &&
+           speaker_.play_pcm24k(alarm_chime(), now).complete;
+  };
+  return loop_.configure(std::move(extras));
 }
 
 bool K151VoiceRuntime::start(VoiceModelConfig models, std::span<const uint8_t> model_pack) {
@@ -91,6 +125,7 @@ bool K151VoiceRuntime::start(VoiceModelConfig models, std::span<const uint8_t> m
   models_ = std::move(models);
   model_pack_ = model_pack;
   phase_ = Phase::waiting_network;
+  EndTrace::clear();
   return true;
 }
 
@@ -113,8 +148,13 @@ NativeVoiceStep K151VoiceRuntime::poll() {
   if (phase_ == Phase::cold || phase_ == Phase::stopped) return NativeVoiceStep::stopped;
   if (authorized() && network_.poll(stop_) && authorized()) {
     if (phase_ == Phase::waiting_network) {
-      if (!network_.live_network_ready()) return NativeVoiceStep::waiting_network;
-      if (!start_voice()) {
+      if (!network_.live_network_ready()) {
+        if (network_.phase() != ConnectivityPhase::waiting_time ||
+            publish_status(K151VoiceStatus::synchronizing_time)) return NativeVoiceStep::waiting_network;
+        stop();
+        return NativeVoiceStep::stopped;
+      }
+      if (!publish_status(K151VoiceStatus::starting_audio) || !start_voice()) {
         stop();
         return NativeVoiceStep::stopped;
       }
@@ -132,10 +172,27 @@ NativeVoiceStep K151VoiceRuntime::poll() {
       bool shown = false;
       switch (step) {
         case NativeVoiceStep::listening: shown = publish_status(K151VoiceStatus::listening); break;
-        case NativeVoiceStep::questioning: shown = publish_status(K151VoiceStatus::question); break;
-        case NativeVoiceStep::answered:
-        case NativeVoiceStep::cooldown: shown = publish_status(K151VoiceStatus::returning); break;
+        case NativeVoiceStep::budget_wait: shown = publish_status(K151VoiceStatus::budget_wait); break;
+        case NativeVoiceStep::questioning:
+          shown = publish_status(session_.state() == State::record ? K151VoiceStatus::recording :
+              follow_up_open_ ? K151VoiceStatus::follow_up :
+              turn_.awaiting_quiet() ? K151VoiceStatus::awaiting_quiet : K151VoiceStatus::question);
+          break;
+        case NativeVoiceStep::turn_failed: shown = publish_status(K151VoiceStatus::turn_failed); break;
+        case NativeVoiceStep::answered: shown = publish_status(K151VoiceStatus::returning); break;
+        case NativeVoiceStep::alarm: shown = true; break;
+        case NativeVoiceStep::cooldown:
+          shown = publish_status(
+              last_status_ == K151VoiceStatus::turn_failed ? K151VoiceStatus::turn_failed :
+              last_status_ == K151VoiceStatus::question || last_status_ == K151VoiceStatus::awaiting_quiet ||
+              last_status_ == K151VoiceStatus::no_question
+                  ? K151VoiceStatus::no_question : K151VoiceStatus::returning);
+          break;
         case NativeVoiceStep::trial_standby: return step;
+        case NativeVoiceStep::waiting_network:
+          shown = publish_status(network_.phase() == ConnectivityPhase::waiting_time
+                                     ? K151VoiceStatus::synchronizing_time : K151VoiceStatus::connecting);
+          break;
         default: break;
       }
       if (shown) return step;
@@ -145,8 +202,9 @@ NativeVoiceStep K151VoiceRuntime::poll() {
   return NativeVoiceStep::stopped;
 }
 
-void K151VoiceRuntime::stop() {
+void K151VoiceRuntime::stop(unsigned line) {
   if (phase_ == Phase::cold || phase_ == Phase::stopped) return;
+  EndTrace::note(EndTrace::Part::runtime, line);
   if (audio_.state() != AudioState::cold) (void)loop_.cancel();
   (void)release_ports();
 }
@@ -159,6 +217,7 @@ bool K151VoiceRuntime::finish_trial() {
 bool K151VoiceRuntime::release_ports() {
   phase_ = Phase::stopped;
   model_pack_ = {};
+  api_.end_agent_session(); // Conversation text never outlives the session.
   session_.cloud_enable(false);
   const bool codec_released = audio_.state() == AudioState::cold || codec_.shutdown();
   model_.close();

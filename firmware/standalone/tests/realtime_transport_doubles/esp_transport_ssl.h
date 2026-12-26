@@ -3,6 +3,7 @@
 struct esp_transport;
 using esp_transport_handle_t = esp_transport*;
 extern "C" {
+void* esp_transport_get_error_handle(esp_transport_handle_t);
 esp_transport_handle_t esp_transport_ssl_init();
 void esp_transport_ssl_crt_bundle_attach(esp_transport_handle_t, esp_err_t (*)(void*));
 int esp_transport_connect(esp_transport_handle_t, const char*, int, int);

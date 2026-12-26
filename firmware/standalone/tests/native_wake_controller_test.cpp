@@ -11,6 +11,7 @@
 #include <iostream>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 using namespace stackchan::standalone;
 struct Store:AtomicKv {
@@ -130,6 +131,115 @@ struct Fixture {
 int main(int argc,char** argv) {
   assert(argc==2);const std::string_view test=argv[1];
   Fixture x;
+  if (test.starts_with("limit_")) {
+    auto ledger = BudgetLedger::fresh();
+    constexpr uint64_t now = 1800000000;
+    if (test == "limit_storage_fault") {
+      assert(!ledger.reserve(now, true, [](auto){return false;}));
+      assert(!ledger.wait_seconds(now + 86400).has_value());
+      return 0;
+    }
+    const bool day = test == "limit_day";
+    const unsigned count = day ? 100 : 30, interval = day ? 600 : 30;
+    const uint64_t next = now + (day ? 86400 : 3600);
+    for (unsigned i=0; i<count; ++i)
+      assert(ledger.reserve(now + interval*i, true, [](auto){return true;}));
+    const auto saved = ledger.serialize();
+    auto restored = BudgetLedger::restore(saved);
+    assert(restored && restored->wait_seconds(now + (count-1)*interval) == (day ? 27000 : 2730));
+    assert(restored->wait_seconds(next-1) == 1 && restored->wait_seconds(next) == 0);
+    assert(!restored->reserve(next-1, true, [](auto){assert(false);return true;}));
+    assert(restored->serialize() == saved);
+    assert(restored->reserve(next, true, [](auto){return true;}));
+    return 0;
+  }
+  if (test.starts_with("loop_limit_")) {
+    constexpr uint64_t t = 1800000000;
+    for (auto at : {t, t + 20}) {
+      assert(x.ledger.reserve(at, true, true));
+      x.ledger.cancel_permit();
+    }
+    const auto previous = x.store.budget;
+    x.session.cloud_enable(true);
+    NativeVoiceLoop loop{x.session,x.ledger,*x.native,x.turn,x.audio,x.model,
+                         x.stop,x.consent,x.busy,[]{return true;}};
+    auto poll = [&](uint64_t ms, uint64_t sec){return loop.poll(ms,t+sec,x.models);};
+    assert(poll(1000, 59) != NativeVoiceStep::stopped);
+    assert(!x.hardware.mic && !x.hardware.amp && !x.turn.active() && !x.native->active());
+    assert(x.store.budget == previous && !x.ledger.permit_active() && !x.api.calls);
+    if (test != "loop_limit_resume") {
+      if (test == "loop_limit_stop") x.stop = true;
+      assert(poll(1010, test == "loop_limit_stop" ? 60 : 58) == NativeVoiceStep::stopped);
+      assert(poll(2000, 60) == NativeVoiceStep::stopped && x.store.budget == previous);
+      return 0;
+    }
+    assert(poll(2000, 60) == NativeVoiceStep::listening && x.hardware.mic);
+    assert(!x.api.calls && x.store.budget == previous);
+    // Only a fresh wake and a new question can charge the next turn.
+    assert(poll(2010, 60) == NativeVoiceStep::listening);
+    assert(poll(2020, 60) == NativeVoiceStep::questioning);
+    x.question_mic.signal = [](int read) -> int16_t {
+      const int frame = (read - 1) / 2;
+      return frame >= 25 && frame < 29 ? 2000 : 0;
+    };
+    for (int i = 1; i < 54; ++i)
+      assert(poll(2020 + i*20, 60) == NativeVoiceStep::questioning);
+    assert(poll(3100, 61) == NativeVoiceStep::answered);
+    assert(x.api.calls == 3 && x.sink.calls == 1 && x.ledger.reserved_conversations() == 3);
+    return 0;
+  }
+  if (test.starts_with("loop_network_")) {
+    x.session.cloud_enable(true);
+    x.model.reply = NativeWakeResult::none;
+    bool online = true;
+    int due = 0, rung = 0;
+    NativeVoiceLoop loop{x.session, x.ledger, *x.native, x.turn, x.audio, x.model,
+                         x.stop, x.consent, x.busy, [&] { return online; }};
+    NativeVoiceLoop::Extras extras;
+    if (test != "loop_network_strict") extras.network_down = [&] { return !online; };
+    extras.alarm_due = [&](uint64_t) { return std::exchange(due, 0) == 1; };
+    extras.play_alarm = [&](uint64_t) { assert(!x.hardware.mic); ++rung; return true; };
+    assert(loop.configure(std::move(extras)));
+    const auto poll = [&](uint64_t ms) { return loop.poll(ms, 1800000000 + ms / 1000, x.models); };
+    assert(poll(1000) == NativeVoiceStep::listening && x.hardware.mic);
+    if (test == "loop_network_during_listening") {
+      // The link falls while the microphone or the model is busy.
+      x.model.hook = [&] { online = false; };
+      assert(poll(1010) == NativeVoiceStep::listening);
+      assert(poll(1020) == NativeVoiceStep::waiting_network && !x.hardware.mic);
+      x.model.hook = {};
+    } else {
+      online = false;
+    }
+    if (test == "loop_network_strict") {
+      assert(poll(1010) == NativeVoiceStep::stopped && !x.hardware.mic);
+      return 0;
+    }
+    // Twenty minutes without a network: nothing listens and nothing is lost.
+    for (uint64_t ms = 1040; ms < 1'200'000; ms += 100'000)
+      assert(poll(ms) == NativeVoiceStep::waiting_network && !x.hardware.mic && !x.audio.stopped());
+    due = 1;
+    assert(poll(1'200'000) == NativeVoiceStep::alarm && rung == 1);
+    assert(poll(1'200'010) == NativeVoiceStep::waiting_network && rung == 1);
+    if (test == "loop_network_stop") {
+      x.stop = true;
+      assert(poll(1'200'020) == NativeVoiceStep::stopped && x.audio.stopped());
+      online = true;
+      assert(poll(1'200'030) == NativeVoiceStep::stopped);
+      return 0;
+    }
+    online = true;
+    assert(poll(1'200'020) == NativeVoiceStep::listening && x.hardware.mic);
+    x.model.reply = NativeWakeResult::detected;
+    NativeVoiceStep step{};
+    for (uint64_t ms = 1'200'030; ms < 1'200'100 && step != NativeVoiceStep::questioning; ms += 10)
+      step = poll(ms);
+    assert(step == NativeVoiceStep::questioning && !x.native->faulted());
+    // A question in progress still ends with the link.
+    online = false;
+    assert(poll(1'200'110) == NativeVoiceStep::stopped);
+    return 0;
+  }
   if (test == "loop_stop_once") {
     NativeVoiceLoop loop{x.session, x.ledger, *x.native, x.turn, x.audio, x.model,
                          x.stop, x.consent, x.busy, [] { return true; }};
@@ -216,6 +326,63 @@ int main(int argc,char** argv) {
       const int frame=(read-1)/2;
       return frame>=initial_quiet && frame<initial_quiet+4?2000:0;
     };
+  }
+  if(test.starts_with("loop_link_lost_during_")) {
+    // The same moments as below, but only the Wi-Fi link is gone: the owner loop
+    // drops at most this question and listens again when the link is back.
+    const auto when=test.substr(std::string_view("loop_link_lost_during_").size());
+    bool online=true;
+    const auto lose=[&]{online=false;};
+    NativeVoiceLoop loop{x.session,x.ledger,*x.native,x.turn,x.audio,x.model,
+                         x.stop,x.consent,x.busy,[&]{return online;}};
+    NativeVoiceLoop::Extras extras;
+    extras.network_down=[&]{return !online;};
+    assert(loop.configure(std::move(extras)));
+    x.entry.tolerate_lost_link([&]{return !online;});
+    x.turn.recover_cloud_failures(true);
+    x.session.cloud_enable(true);
+    uint64_t now=1000;
+    const auto poll=[&](uint64_t step){const auto r=loop.poll(now,1800000000+now/1000,x.models);now+=step;return r;};
+    if(when=="wake_open")x.hardware.mic_opening=lose;
+    if(when=="wake_read")x.wake_mic.hook=lose;
+    if(when=="detect")x.model.hook=lose;
+    if(when=="reservation")x.store.on_commit=[&,first=true]()mutable{if(std::exchange(first,false))lose();};
+    if(when=="stt")x.api.on_reply=[&](VoiceApiStage stage){if(stage==VoiceApiStage::transcribe)lose();};
+    if(when=="tts")x.api.on_reply=[&](VoiceApiStage stage){if(stage==VoiceApiStage::synthesize)lose();};
+    if(when=="playback")x.sink.on_play=lose;
+    bool failed=false,answered=false,waited=false;
+    int listened=0;
+    for(int i=0;i<4000 && !(waited && listened>1);++i) {
+      const auto step=poll(x.turn.active()?20:10);
+      assert(step!=NativeVoiceStep::stopped);
+      if(step==NativeVoiceStep::questioning && x.turn.active()) {
+        if(when=="question_open")x.hardware.mic_opening=nullptr;
+        if(when=="question_read")x.question_mic.hook=lose;
+        if(when=="question_close")x.hardware.mic_closing=lose;
+      }
+      if(when=="question_open" && step==NativeVoiceStep::listening)x.hardware.mic_opening=lose;
+      failed|=step==NativeVoiceStep::turn_failed;
+      answered|=step==NativeVoiceStep::answered;
+      if(step==NativeVoiceStep::waiting_network && !std::exchange(waited,true)) {
+        assert(!x.hardware.mic && !x.hardware.amp && !x.ledger.permit_active());
+        x.hardware.mic_opening=x.hardware.mic_closing=nullptr;
+        x.wake_mic.hook=x.model.hook=x.question_mic.hook=nullptr;
+        x.model.reply=NativeWakeResult::none;
+        now+=200'000;
+        assert(poll(10)==NativeVoiceStep::waiting_network);
+        online=true;
+      }
+      if(waited && step==NativeVoiceStep::listening)++listened;
+    }
+    assert(waited && listened==2 && x.hardware.mic && !x.audio.stopped());
+    const bool spoken=when=="tts" || when=="playback", asked=!when.starts_with("wake_");
+    assert(answered==spoken && failed==(asked && !spoken));
+    assert(x.ledger.reserved_conversations()==(when=="reservation" || when=="stt" || spoken?1u:0u));
+    assert(x.api.calls==(spoken?3:when=="stt"?1:0) && x.sink.calls==(spoken?1:0));
+    // STOP ends it at any time.
+    x.stop=true;
+    assert(poll(10)==NativeVoiceStep::stopped);
+    std::cout<<"PASS "<<test<<'\n';return 0;
   }
   if(test.starts_with("loop_lost_during_")) {
     bool measured_ready=true;
@@ -418,7 +585,19 @@ int main(int argc,char** argv) {
     auto e=x.wake();assert(e.step==NativeWakeStep::rejected && !e.epoch && x.api.calls==0);
   } else if(test=="gap" || test=="clock_rollback") {
     assert(x.native->begin(1000));
-    auto e=x.native->poll(test=="gap"?1101:999);
+    if(test=="gap") {
+      // The robot needed over 100 ms between its first two polls, because the
+      // first interval holds the model reset, microphone start and screen.
+      EndTrace::clear();
+      assert(x.native->poll(1000).step==NativeWakeStep::listening);
+      assert(x.native->poll(1000+NativeWakeController::kMaxOpeningGapMs).step==NativeWakeStep::listening);
+      const auto reads=x.wake_mic.calls;
+      assert(x.native->poll(3501).step==NativeWakeStep::rejected && x.native->faulted());
+      const auto trace=EndTrace::read();
+      assert(x.wake_mic.calls==reads && trace[1] && trace[6]==501 && !trace[2]);
+      return 0;
+    }
+    auto e=x.native->poll(999);
     assert(e.step==NativeWakeStep::rejected && !e.epoch);
     assert(x.wake_mic.calls==0 && x.model.calls==0 && x.native->faulted());
   } else if(test=="resume_between_polls" || test=="resume_in_read" ||

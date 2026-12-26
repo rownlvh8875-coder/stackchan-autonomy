@@ -1,5 +1,6 @@
 """Cross-check exact SCPS framing bytes across C++20 and Python."""
 
+import io
 import shutil
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import pytest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from scps_usb_wire import Frame, Op, encode  # noqa: E402
+from scps_usb_wire import Frame, Op, ScpsLocalSetupFailure, encode, expect  # noqa: E402
 
 
 def test_scps_cpp_python_byte_for_byte(tmp_path):
@@ -49,4 +50,25 @@ def test_scps_cpp_python_byte_for_byte(tmp_path):
         encode(Frame(Op.STOP)).hex(),
         encode(Frame(Op.LOCAL_SETUP_FAULT, b"\x04")).hex(),
     ]
-    assert lines == expected
+    assert lines[:-3] == expected
+    from head_init_diagnostic import inspect_terminal
+
+    for line, code, initial, settled in zip(
+        lines[-3:], (5, 5, 13), ("0x05", "0x05", "0x00"), ("0x07", None, None), strict=True
+    ):
+        wire = bytes.fromhex(line)
+        with pytest.raises(ScpsLocalSetupFailure):
+            expect(io.BytesIO(wire), Op.DEVICE_HELLO, 1)
+        observation = inspect_terminal(wire)
+        assert observation["fault_code"] == code
+        assert observation["control_0x09_initial"] == initial
+        assert observation["control_0x09_settled"] == settled
+        assert observation["outcome"] == ("ready" if code == 5 else "config_failed")
+        for offset in range(len(wire)):
+            broken = bytearray(wire)
+            broken[offset] ^= 1
+            with pytest.raises(ValueError):
+                inspect_terminal(bytes(broken))
+        for malformed in (wire[:13], wire[:-1], wire + b"x"):
+            with pytest.raises(ValueError):
+                inspect_terminal(malformed)

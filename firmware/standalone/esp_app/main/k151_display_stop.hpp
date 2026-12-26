@@ -34,6 +34,8 @@ struct K151AecStopSource {
 class K151DisplayStop final {
  public:
   static const std::atomic_bool& flag();
+  // A touch was sampled. Unlike flag(), normal cleanup never sets this.
+  static bool pressed();
 
  private:
   friend class K151VoiceBootstrap;

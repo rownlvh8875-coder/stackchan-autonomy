@@ -5,6 +5,7 @@
 
 #include "audio_wipe.hpp"
 #include "offline_voice_cycle.hpp"
+#include "turn_trace.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -49,11 +50,14 @@ class BoundVoiceApiPort final : public VoiceApiPort {
         stop_(stop), consent_(consent), trusted_(trusted_clock) {}
 
   VoiceApiReply request(const VoiceApiRequest& req) override {
-    VoiceApiReply fail{};
+    const auto refused = [](uint32_t line = __builtin_LINE()) {
+      (void)TurnTrace::refuse(TurnTrace::Part::bridge, line);
+      return VoiceApiReply{};
+    };
     if (!valid_request(req) || !now_ || stop_.load() || !consent_.load() ||
-        !trusted_.load()) return fail;
+        !trusted_.load()) return refused();
     const uint64_t before = now_();
-    if (before < req.started_ms || before >= req.deadline_ms) return fail;
+    if (before < req.started_ms || before >= req.deadline_ms) return refused();
 
     std::vector<uint8_t> raw;
     struct WipeReply {
@@ -70,17 +74,17 @@ class BoundVoiceApiPort final : public VoiceApiPort {
     };
     const bool posted = http_.post_once(req, spend, raw, completed_ms);
     if (!posted || !req.dispatch_permit->used() ||
-        stop_.load() || !consent_.load() || !trusted_.load()) return fail;
+        stop_.load() || !consent_.load() || !trusted_.load()) return refused();
     const uint64_t after = now_();
     if (after < completed_ms || completed_ms < req.started_ms ||
         completed_ms >= req.deadline_ms || after >= req.deadline_ms ||
-        raw.empty()) return fail;
+        raw.empty()) return refused();
 
     // Existing TLS port caps JSON to 256 KiB and PCM to 960,000 bytes.
     // This second independent boundary rejects an unsafe mock/adapter too.
     const size_t cap = req.stage == VoiceApiStage::synthesize ?
         20U * 24000U * 2U : 256U * 1024U;
-    if (raw.size() > cap) return fail;
+    if (raw.size() > cap) return refused();
     VoiceApiReply reply;
     bool decoded = false;
     if (req.stage == VoiceApiStage::transcribe) {
@@ -94,9 +98,9 @@ class BoundVoiceApiPort final : public VoiceApiPort {
                 !reply.pcm24k.empty() && reply.pcm24k.size() <= 20U * 24000U;
     }
     if (!decoded || stop_.load() || !consent_.load() || !trusted_.load())
-      return fail;
+      return refused();
     const uint64_t decoded_at = now_();
-    if (decoded_at < after || decoded_at >= req.deadline_ms) return fail;
+    if (decoded_at < after || decoded_at >= req.deadline_ms) return refused();
     reply.finished_ms = decoded_at;
     reply.http_status = 200;
     reply.success = true;

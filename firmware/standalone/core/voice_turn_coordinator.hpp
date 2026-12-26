@@ -3,6 +3,7 @@
 #pragma once
 
 #include "audio_guard.hpp"
+#include "end_trace.hpp"
 #include "mic_frame_bridge.hpp"
 #include "wake_voice_entry.hpp"
 
@@ -12,7 +13,7 @@
 
 namespace stackchan::standalone {
 
-enum class VoiceTurnStep { inactive, waiting_for_speech, recording, answered, no_speech, aborted };
+enum class VoiceTurnStep { inactive, waiting_for_speech, recording, answered, no_speech, aborted, failed };
 
 // Orchestrates an ALREADY-approved and initialized audio guard after a wake
 // event. The device transport and real speech models are separate tasks.
@@ -64,7 +65,7 @@ class VoiceTurnCoordinator final {
       // Retire this epoch's unused permission and release the microphone.
       capture_.reset();
       ledger_.cancel_permit();
-      if (!audio_.capture_end() || (live_readiness && !live_readiness()) ||
+      if (!audio_.capture_end() || !ready(live_readiness) ||
           !audio_allowed() || session_.epoch() != epoch_ ||
           session_.state() != State::cooldown)
         return abort();
@@ -76,7 +77,7 @@ class VoiceTurnCoordinator final {
       return abort();
 
     const CaptureResult event = bridge_.capture(capture_);
-    if (event == CaptureResult::rejected || (live_readiness && !live_readiness()) ||
+    if (event == CaptureResult::rejected || !ready(live_readiness) ||
         !audio_allowed())
       return abort();
 
@@ -86,12 +87,12 @@ class VoiceTurnCoordinator final {
     }
     if (event == CaptureResult::ready) {
       if (!speech_started_ || session_.state() != State::record ||
-          !audio_.capture_end() || (live_readiness && !live_readiness()))
+          !audio_.capture_end() || !ready(live_readiness))
         return abort();
       active_ = false; // No more microphone reads while cloud stages run.
       const bool okay = entry_.answer_captured(capture_, epoch_, now_ms,
                                                 unix_seconds, models, live_readiness);
-      if (!okay) return abort();
+      if (!okay) return recoverable(live_readiness, now_ms) ? VoiceTurnStep::failed : abort();
       return VoiceTurnStep::answered;
     }
     return speech_started_ ? VoiceTurnStep::recording :
@@ -99,16 +100,42 @@ class VoiceTurnCoordinator final {
   }
 
   VoiceTurnStep cancel() { return abort(); }
+  // Off by default. The continuous owner loop may drop one unanswered question
+  // and wait for a new wake word. Nothing is resent and no budget is refunded.
+  // A question at the length limit is answered as heard so far.
+  void recover_cloud_failures(bool enabled) {
+    recover_cloud_ = enabled;
+    capture_.answer_long_questions(enabled);
+  }
   bool faulted() const { return faulted_; }
   bool active() const { return active_; }
   bool has_question_audio() const { return !capture_.audio().empty(); }
+  bool awaiting_quiet() const {
+    return active_ && capture_.status() == CaptureResult::awaiting_quiet;
+  }
 
  private:
+  // A lost link shows up as a failed question at the first cloud stage.
+  bool ready(const std::function<bool()>& live_readiness) const {
+    return !live_readiness || live_readiness() || (recover_cloud_ && entry_.link_lost());
+  }
+  bool recoverable(const std::function<bool()>& live_readiness, uint64_t now_ms) {
+    if (!recover_cloud_ || !session_.cloud_failed() || ledger_.fatal() ||
+        audio_.state() != AudioState::idle || !audio_allowed() ||
+        !ready(live_readiness) || !session_.recover_cloud_failure(now_ms))
+      return false;
+    ledger_.cancel_permit();
+    speech_started_ = false;
+    epoch_ = 0;
+    return true;
+  }
+
   bool audio_allowed() const {
     return !stop_.load() && consent_.load() && !speaker_busy_.load();
   }
 
-  VoiceTurnStep abort() {
+  VoiceTurnStep abort(unsigned line = __builtin_LINE()) {
+    EndTrace::note(EndTrace::Part::turn, line);
     faulted_ = true; // Fail-closed: only new owner-authorized lifecycle may reset.
     active_ = false;
     speech_started_ = false;
@@ -133,6 +160,7 @@ class VoiceTurnCoordinator final {
   bool active_ = false;
   bool speech_started_ = false;
   bool faulted_ = false;
+  bool recover_cloud_ = false;
 };
 
 } // namespace stackchan::standalone

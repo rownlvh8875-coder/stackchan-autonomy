@@ -68,7 +68,7 @@ bool number_is(const cJSON* value, int expected) {
  return cJSON_IsNumber(value) && value->valuedouble == expected;
 }
 
-enum class OutputFormat { absent, pcm24k, invalid };
+enum class OutputFormat { absent, pcm24k, pcmu, invalid };
 
 OutputFormat output_format(const cJSON* object) {
  for (const auto* key : {"audio", "output", "format"}) {
@@ -79,6 +79,7 @@ OutputFormat output_format(const cJSON* object) {
  }
  if (has_string(object, "type", "audio/pcm") && number_is(get(object, "rate"), 24000))
   return OutputFormat::pcm24k;
+ if (has_string(object, "type", "audio/pcmu")) return OutputFormat::pcmu;
  return OutputFormat::invalid;
 }
 
@@ -145,6 +146,29 @@ bool append_base64(std::string_view encoded, std::vector<uint8_t>& pcm) {
  return true;
 }
 
+constexpr size_t kCompactRatio = 6; // One 8 kHz byte becomes three 16-bit samples.
+
+int32_t pcmu_sample(uint8_t code) {
+ const unsigned bits = static_cast<uint8_t>(~code);
+ const int32_t size = static_cast<int32_t>((((bits & 15U) << 3U) + 132U) << ((bits >> 4U) & 7U)) - 132;
+ return bits & 0x80U ? -size : size;
+}
+
+std::vector<uint8_t> expand_pcmu(std::span<const uint8_t> compact) {
+ std::vector<uint8_t> out;
+ out.reserve(compact.size() * kCompactRatio);
+ for (size_t i = 0; i < compact.size(); ++i) {
+  const int32_t here = pcmu_sample(compact[i]);
+  const int32_t next = pcmu_sample(compact[std::min(i + 1, compact.size() - 1)]);
+  for (int32_t third = 0; third < 3; ++third) {
+   const auto value = static_cast<uint16_t>(here + (next - here) * third / 3);
+   out.push_back(static_cast<uint8_t>(value & 0xffU));
+   out.push_back(static_cast<uint8_t>(value >> 8U));
+  }
+ }
+ return out;
+}
+
 bool auxiliary_event(std::string_view type) {
  return type == "response.output_item.added" || type == "response.output_item.done" ||
         type == "conversation.item.added" || type == "conversation.item.done" ||
@@ -202,6 +226,81 @@ bool K151VoiceDecoder::response_text(std::span<const uint8_t> raw,std::string& t
  text=std::move(assembled);
  return true;
 }
+bool K151VoiceDecoder::agent_reply(std::span<const uint8_t> raw, AgentReply& reply) {
+ reply = {};
+ if (!bounded_structure(raw)) return false;
+ const Json root = parse(raw);
+ if (!root || !has_string(root.get(), "status", "completed") ||
+     !optional_null(root.get(), "error") || !optional_null(root.get(), "incomplete_details"))
+  return false;
+ const cJSON* output = get(root.get(), "output");
+ if (!cJSON_IsArray(output)) return false;
+ std::string text;
+ unsigned messages = 0;
+ for (const cJSON* item = output->child; item; item = item->next) {
+  const auto type = string_value(get(item, "type"));
+  if (type == "reasoning" || type == "web_search_call") continue;
+  // No other tool is offered, so any other item is refused.
+  if (type != "message" || !has_string(item, "role", "assistant")) return false;
+  if (has_string(item, "phase", "commentary")) continue;
+  const cJSON* content = get(item, "content");
+  if (++messages != 1 || !cJSON_IsArray(content) || !content->child) return false;
+  for (const cJSON* part = content->child; part; part = part->next) {
+   if (has_string(part, "type", "refusal")) {
+    reply.speech = "그 요청은 도와드리기 어려워요.";
+    return true;
+   }
+   const auto chunk = string_value(get(part, "text"));
+   if (!has_string(part, "type", "output_text") || chunk.empty() || chunk.size() > 8192 - text.size())
+    return false;
+   text += chunk;
+  }
+ }
+ if (messages != 1) return false;
+ if (const auto start = text.find_first_not_of(" \t\r\n");
+     start == std::string::npos || text[start] != '{') {
+  reply.speech = std::move(text); // Plain text is still a usable answer.
+  return start != std::string::npos;
+ }
+ const std::span<const uint8_t> inner(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+ if (!bounded_structure(inner)) return false;
+ const Json turn = parse(inner);
+ const cJSON* memory = get(turn.get(), "memory");
+ const cJSON* end = get(turn.get(), "end_conversation");
+ const cJSON* note = get(memory, "text");
+ const cJSON* number = get(memory, "number");
+ const cJSON* timer = get(turn.get(), "timer");
+ const cJSON* seconds = get(timer, "seconds");
+ const cJSON* volume = get(turn.get(), "volume");
+ const auto timer_action = string_value(get(timer, "action"));
+ const auto face = robot_face(string_value(get(turn.get(), "face")));
+ const auto action = string_value(get(memory, "action"));
+ if (!turn || !cJSON_IsString(get(turn.get(), "speech")) || !cJSON_IsBool(end) ||
+     !cJSON_IsString(note) || !cJSON_IsNumber(number) || !cJSON_IsNumber(seconds) ||
+     !cJSON_IsNumber(volume) || !face)
+  return false;
+ if (action == "remember") reply.action = AgentMemoryAction::remember;
+ else if (action == "forget") reply.action = AgentMemoryAction::forget;
+ else if (action == "forget_all") reply.action = AgentMemoryAction::forget_all;
+ else if (action != "none") return false;
+ if (timer_action == "set") reply.timer = AgentTimerAction::set;
+ else if (timer_action == "cancel") reply.timer = AgentTimerAction::cancel;
+ else if (timer_action != "none") return false;
+ if (seconds->valuedouble >= 1 && seconds->valuedouble <= double(agent::kMaxTimerSeconds))
+  reply.timer_seconds = static_cast<uint32_t>(seconds->valuedouble);
+ // 0 keeps the loudness. Anything else that is not a step is refused aloud.
+ if (volume->valuedouble != 0)
+  reply.volume = volume->valuedouble >= 1 && volume->valuedouble <= speaker::kMaxLevel ?
+      static_cast<uint8_t>(volume->valuedouble) : uint8_t{255};
+ reply.face = *face;
+ reply.speech = std::string(string_value(get(turn.get(), "speech")));
+ reply.note = std::string(string_value(note));
+ if (number->valuedouble >= 1 && number->valuedouble <= double(agent::kMaxNotes) &&
+     number->valuedouble == static_cast<unsigned>(number->valuedouble))
+  reply.note_number = static_cast<unsigned>(number->valuedouble);
+ reply.end_conversation = cJSON_IsTrue(end);
+ return true;
+}
 bool K151VoiceDecoder::speech_pcm(std::span<const uint8_t> raw,
                                    std::vector<int16_t>& samples){
  samples.clear();
@@ -216,13 +315,15 @@ K151RealtimeSpeechExchange::~K151RealtimeSpeechExchange() {
 }
 
 std::optional<std::string> K151RealtimeSpeechExchange::response_request(
-    std::string_view voice, std::string_view answer) {
+    std::string_view voice, std::string_view answer, bool compact) {
  if (!httpwire::identifier(voice) || !valid_bounded_utf8(answer, 300)) return std::nullopt;
  return R"({"type":"response.create","response":{"conversation":"none",)"
         R"("metadata":{"stackchan":"speech"},"output_modalities":["audio"],)"
         R"("max_output_tokens":750,"tools":[],"tool_choice":"none",)"
         R"("instructions":"Read the text in the input aloud as written. Do not answer it or add words.",)"
-        R"("audio":{"output":{"format":{"type":"audio/pcm","rate":24000},"voice":)" +
+        R"("audio":{"output":{"format":)" +
+        std::string(compact ? R"({"type":"audio/pcmu"})" : R"({"type":"audio/pcm","rate":24000})") +
+        R"(,"voice":)" +
         httpwire::json_quote(voice) +
         R"(}},"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":)" +
         httpwire::json_quote(answer) + "}]}]}}";
@@ -282,10 +383,10 @@ bool K151RealtimeSpeechExchange::accept(std::span<const uint8_t> message) {
   const auto format = output_format(response);
   // When the response omits its format, both the request and the session
   // must specify 24 kHz PCM.
-  const bool pcm24k = format == OutputFormat::pcm24k ||
-                     (format == OutputFormat::absent && session_pcm24k_);
+  const bool expected = compact_ ? format == OutputFormat::pcmu :
+      format == OutputFormat::pcm24k || (format == OutputFormat::absent && session_pcm24k_);
   if (!httpwire::identifier(id) || !has_string(response, "status", "in_progress") ||
-      !has_string(get(response, "metadata"), "stackchan", "speech") || !pcm24k)
+      !has_string(get(response, "metadata"), "stackchan", "speech") || !expected)
    return fail();
   response_id_ = id;
   state_ = State::audio;
@@ -310,17 +411,23 @@ bool K151RealtimeSpeechExchange::accept(std::span<const uint8_t> message) {
      !number_is(get(root.get(), "content_index"), 0) ||
      (!item_id_.empty() && item_id != item_id_)) return fail();
  if (type == "response.output_audio.done") {
-  if (pcm_.empty() || (pcm_.size() & 1U)) return fail();
+  if (pcm_.empty() || (!compact_ && (pcm_.size() & 1U))) return fail();
   state_ = State::audio_done;
   return true;
  }
- if (!append_base64(string_value(get(root.get(), "delta")), pcm_)) return fail();
+ if (!append_base64(string_value(get(root.get(), "delta")), pcm_) ||
+     (compact_ && pcm_.size() > httpwire::kMaxSpeechBytes / kCompactRatio)) return fail();
  if (item_id_.empty()) item_id_ = item_id;
  return true;
 }
 
 std::vector<uint8_t> K151RealtimeSpeechExchange::take_pcm() {
- return state_ == State::complete ? std::exchange(pcm_, {}) : std::vector<uint8_t>{};
+ if (state_ != State::complete) return {};
+ if (!compact_) return std::exchange(pcm_, {});
+ auto expanded = expand_pcmu(pcm_);
+ wipe_audio_bytes(pcm_);
+ pcm_.clear();
+ return expanded;
 }
 
 bool K151RealtimeSpeechExchange::fail() {

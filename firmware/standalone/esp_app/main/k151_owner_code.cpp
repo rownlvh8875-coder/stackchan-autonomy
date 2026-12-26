@@ -1,19 +1,36 @@
 // SPDX-License-Identifier: MIT
 #include "k151_owner_code.hpp"
 #include "k151_owner_credential_cipher.hpp"
+#include "pbkdf2_sha256.hpp"
 
 #include <bootloader_random.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <sdkconfig.h>
+#include <sha/sha_core.h>
 #include <utility>
 
 namespace stackchan::standalone {
 namespace {
-constexpr auto kAlgorithm = PSA_ALG_PBKDF2_HMAC(PSA_ALG_SHA_256);
 constexpr uint64_t kIterations = 600'000; // owner_cfg_v2; changing this needs a new version.
 constexpr char kPurpose[] = "StackChan K151 owner_cfg_v2 AES-256-GCM";
 static_assert(kOwnerCodeAlphabet.size() == 32);
+
+// ESP32-S3 SHA accelerator. Each PSA MAC allocates, locks and re-hashes the pads,
+// which does not finish 600,000 iterations within the setup time limit.
+struct ShaEngine {
+  void begin() { esp_sha_acquire_hardware(); esp_sha_set_mode(SHA2_256); }
+  void end() { esp_sha_release_hardware(); }
+  void start(const Sha256Block& block, Sha256State& state) {
+    esp_sha_block(SHA2_256, block.bytes.data(), true);
+    esp_sha_read_digest_state(SHA2_256, state.bytes.data()); // Waits for the engine.
+  }
+  void resume(Sha256State& state, const Sha256Block& block) {
+    esp_sha_write_digest_state(SHA2_256, state.bytes.data());
+    esp_sha_block(SHA2_256, block.bytes.data(), false);
+    esp_sha_read_digest_state(SHA2_256, state.bytes.data());
+  }
+};
 }
 
 bool K151OwnerCode::available() {
@@ -60,40 +77,30 @@ void K151OwnerCode::task(void* self) {
 }
 
 void K151OwnerCode::derive() {
-  psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-  psa_set_key_type(&attr, PSA_KEY_TYPE_PASSWORD);
-  psa_set_key_algorithm(&attr, kAlgorithm);
-  psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_DERIVE);
-  psa_key_id_t password = 0, derived = 0;
-  const bool imported = state() == State::deriving && !stop_.load() &&
-      psa_crypto_init() == PSA_SUCCESS &&
-      psa_import_key(&attr, reinterpret_cast<const uint8_t*>(code_.data()), code_.size(),
-                     &password) == PSA_SUCCESS;
+  // Same PBKDF2-HMAC-SHA256 input as before: the purpose, then the stored salt.
+  std::array<uint8_t, sizeof(kPurpose) - 1 + K151OwnerCodeNvs::Salt{}.size()> salt{};
+  std::copy_n(kPurpose, sizeof(kPurpose) - 1, salt.begin());
+  std::ranges::copy(storage_.salt(), salt.begin() + sizeof(kPurpose) - 1);
+  std::array<uint8_t, 32> bytes{};
+  ShaEngine sha;
+  const auto running = [this] { return state() == State::deriving && !stop_.load(); };
+  const bool computed = running() && psa_crypto_init() == PSA_SUCCESS && pbkdf2_sha256_self_test(sha) &&
+      pbkdf2_hmac_sha256(sha, {reinterpret_cast<const uint8_t*>(code_.data()), code_.size()}, salt,
+                         kIterations, running, std::span(bytes));
   wipe_secret(reinterpret_cast<unsigned char*>(code_.data()), code_.size());
-  psa_reset_key_attributes(&attr);
-  auto operation = psa_key_derivation_operation_init();
-  const auto& salt = storage_.salt();
+  psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
   psa_set_key_type(&attr, PSA_KEY_TYPE_AES);
   psa_set_key_bits(&attr, 256);
   psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
   psa_set_key_algorithm(&attr, PSA_ALG_GCM);
-  const bool derived_ok = imported &&
-      psa_key_derivation_setup(&operation, kAlgorithm) == PSA_SUCCESS &&
-      psa_key_derivation_input_integer(&operation, PSA_KEY_DERIVATION_INPUT_COST, kIterations) == PSA_SUCCESS &&
-      psa_key_derivation_input_bytes(&operation, PSA_KEY_DERIVATION_INPUT_SALT,
-          reinterpret_cast<const uint8_t*>(kPurpose), sizeof(kPurpose) - 1) == PSA_SUCCESS &&
-      psa_key_derivation_input_bytes(&operation, PSA_KEY_DERIVATION_INPUT_SALT,
-                                    salt.data(), salt.size()) == PSA_SUCCESS &&
-      psa_key_derivation_input_key(&operation, PSA_KEY_DERIVATION_INPUT_PASSWORD, password) == PSA_SUCCESS &&
-      state() == State::deriving && !stop_.load() &&
-      psa_key_derivation_output_key(&attr, &operation, &derived) == PSA_SUCCESS;
-  const bool finished = psa_key_derivation_abort(&operation) == PSA_SUCCESS;
-  const bool scrubbed = password == 0 || psa_destroy_key(password) == PSA_SUCCESS;
+  psa_key_id_t derived = 0;
+  const bool imported = computed &&
+      psa_import_key(&attr, bytes.data(), bytes.size(), &derived) == PSA_SUCCESS;
+  wipe_secret(bytes.data(), bytes.size());
   psa_reset_key_attributes(&attr);
   key_ = derived;
-  auto running = State::deriving;
-  if (derived_ok && finished && scrubbed && !stop_.load() &&
-      state_.compare_exchange_strong(running, State::ready)) return;
+  auto expected = State::deriving;
+  if (imported && !stop_.load() && state_.compare_exchange_strong(expected, State::ready)) return;
   if (derived) (void)psa_destroy_key(derived);
   state_.store(State::failed);
 }

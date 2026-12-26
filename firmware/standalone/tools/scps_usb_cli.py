@@ -67,16 +67,17 @@ def run_pairing(
     load_wifi: Callable[[], tuple[bytes, str] | None] | None = None,
     load_api_key: Callable[[], str | None] | None = None,
     speech_model: str | None = None,
+    continuous: bool = False,
 ) -> bool:
     """One single attempt, no auto-retry, no recording of submitted secrets."""
     try:
         on_phase("device_hello")
-        hello = expect(port, Op.DEVICE_HELLO, 20)
+        hello = expect(port, Op.DEVICE_HELLO, 60 if continuous else 20)
         on_phase("pc_hello")
         pc = PcSession(hello.payload)
         write_one(port, Frame(Op.PC_HELLO, pc.pc_hello))
         on_phase("display_ready")
-        expect(port, Op.DISPLAY_READY, 20)
+        expect(port, Op.DISPLAY_READY, 20, repeated_hello=hello if continuous else None)
 
         with _local_inputs():
             on_phase("pairing_code")
@@ -174,6 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--failure-receipt", type=Path, help="Save only the fixed failure stage and reason locally"
     )
+    parser.add_argument(
+        "--continuous", action="store_true", help="Use the reviewed 60-second setup window"
+    )
     args = parser.parse_args(argv)
     if not args.interactive:
         parser.error("--interactive is required; no automatic serial connection")
@@ -196,14 +200,16 @@ def main(argv: list[str] | None = None) -> int:
         port.dtr = port.rts = False
         with port:
             print(
-                "로봇에 SETUP PRESENCE가 보이면 머리 윗면에 손가락을 가볍게 "
-                "3초 대고 완전히 떼세요.",
+                "로봇에 SETUP PRESENCE가 보이면 머리 윗면의 손을 먼저 떼세요. "
+                "Ready for touch 또는 Touch top 안내가 나오면 손가락을 가볍게 3초 댔다가 완전히 떼세요. "
+                "Hold accepted를 표시하는 화면에서는 그 문구가 나올 때까지 유지하세요.",
                 flush=True,
             )
             run_pairing(
                 port,
                 on_phase=set_phase,
                 speech_model=args.speech_model,
+                continuous=args.continuous,
                 load_wifi=load_connected_wifi if args.reuse_connected_wifi else None,
                 load_api_key=(
                     partial(load_openai_key, args.reuse_openai_env)
@@ -224,7 +230,9 @@ def main(argv: list[str] | None = None) -> int:
                     json.dump({"stage": phase, "reason": reason}, receipt)
             except OSError:
                 print("Setup failure receipt could not be saved.")
-        print(f"Pairing failed at {phase} ({reason}). Restart the local device before retry.")
+        print(f"Pairing failed at {phase} ({reason}).")
+        if phase == "device_hello":
+            print("If visible, note the status line under SETUP PRESENCE or USB SETUP.")
         return 1
     return 0
 

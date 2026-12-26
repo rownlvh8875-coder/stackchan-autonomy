@@ -41,3 +41,23 @@ def test_only_usable_personal_profile_supplies_wifi(authentication, protected, k
         "</sharedKey></security></MSM></WLANProfile>"
     )
     assert parse_wlan_key(b"test", profile) == expected
+
+
+def test_nearby_network_choice_uses_only_24ghz():
+    import ctypes
+
+    import scps_saved_setup
+
+    assert ctypes.sizeof(scps_saved_setup._Bss) == 360  # WLAN_BSS_ENTRY on x64
+    assert scps_saved_setup._Bss.frequency_khz.offset == 92
+    found = [
+        (b"home", 5_745_000, -30),
+        (b"home", 2_437_000, -70),
+        (b"near", 2_412_000, -40),
+        (b"near", 2_462_000, -60),
+        (b"five", 5_180_000, -20),
+        (b"", 2_412_000, -10),
+    ]
+    assert scps_saved_setup.rank_24ghz(found, b"home") == [b"home", b"near"]
+    assert scps_saved_setup.rank_24ghz(found, b"five") == [b"near", b"home"]
+    assert scps_saved_setup.rank_24ghz([], None) == []

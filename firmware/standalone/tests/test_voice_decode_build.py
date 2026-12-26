@@ -37,6 +37,7 @@ def test_standalone_voice_decoder_host(tmp_path):
             str(root / "esp_app" / "main" / "k151_realtime_speech.cpp"),
             str(root / "tests" / "voice_decode_test.cpp"),
             str(root / "tests" / "k151_realtime_speech_test.cpp"),
+            str(root / "tests" / "connection_note_stub.cpp"),
             "-lcjson",
             "-o",
             str(exe),

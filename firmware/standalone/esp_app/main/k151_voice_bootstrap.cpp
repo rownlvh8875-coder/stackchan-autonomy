@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "k151_voice_bootstrap.hpp"
+#include "end_trace.hpp"
 #include "k151_install_hold.hpp"
 #include "k151_display_stop.hpp"
 #include "k151_setup_lvgl.hpp"
@@ -9,6 +10,7 @@
 #endif
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <cstdio>
 #include <utility>
 
 namespace stackchan::standalone {
@@ -28,6 +30,7 @@ K151VoiceBootstrap::K151VoiceBootstrap(
                          reboot_trial) {
   reviewed_first_budget_ = handoff.allow_first_budget;
   save_after_setup_ = handoff.save_after_setup;
+  installed_settings_ = handoff.installed_settings;
   first_trial_budget_ = std::move(first_trial_budget);
 }
 
@@ -43,7 +46,12 @@ K151VoiceBootstrap::K151VoiceBootstrap(K151LocalOwnerSetup& setup, K151LcdPanel&
       ledger_(storage_, one_paid_turn_, reboot_trial_),
       voice_(ledger_, network_, setup.owner_, paid_consent, budget_writes, setup.stop_,
              evidence_, board_bus_,
-             [this](K151VoiceStatus status) { return !view_ || view_->present_voice_status(status); }) {}
+             [this](K151VoiceStatus status) {
+               head_.show(status, voice_.face());
+               return !view_ || view_->present_voice_status(status, voice_.budget_wait_seconds(),
+                                                             voice_.face());
+             }),
+      head_(setup.stop_) {}
 
 K151VoiceBootstrap::~K151VoiceBootstrap() {
   if (display_stop_owned_) stop();
@@ -114,7 +122,7 @@ bool K151VoiceBootstrap::start(VoiceModelConfig models, std::span<const uint8_t>
              first_trial_budget_(previous);
     };
   }
-  const auto getting_ready = after_reboot ? K151VoiceStatus::checking_budget
+  const auto getting_ready = reboot_trial_ ? K151VoiceStatus::checking_budget
                                           : K151VoiceStatus::connecting;
   if ((view_ && !view_->present_voice_status(getting_ready)) ||
       !confirmed_setup() || !authorized() || !storage_.init_without_erase() || !authorized() ||
@@ -122,23 +130,36 @@ bool K151VoiceBootstrap::start(VoiceModelConfig models, std::span<const uint8_t>
       !ledger_.restore_budget_for_setup(allow_first_budget, baseline) || !authorized() ||
       (after_reboot && !view_->present_voice_status(K151VoiceStatus::budget_verified)) ||
       !K151CodecPort::is_registered_board_bus(board_bus_) || !confirmed_setup()) {
-    stop();
-    return false;
+    return report_owner_store_failure(K151OwnerStorageStatus::budget_unavailable);
   }
   // Publish the saved setup only after the paid review and durable budget.
   // A reboot after the save always expects an existing budget.
-  if (save_after_setup_ && (!setup_.save_first(*save_after_setup_, authorized()) || !authorized() ||
-                            !K151CodecPort::is_registered_board_bus(board_bus_))) {
-    stop();
+  if (save_after_setup_) {
+    if (!setup_.save_first(*save_after_setup_, authorized()) || !authorized() ||
+        !K151CodecPort::is_registered_board_bus(board_bus_))
+      return report_owner_store_failure(K151OwnerStorageStatus::save_unverified);
+    if (!reboot_trial_ && !one_paid_turn_ && view_ &&
+        !view_->present_owner_storage_status(K151OwnerStorageStatus::verified)) {
+      stop();
+      return false;
+    }
+  }
+  if ((reboot_trial_ && !view_->present_voice_status(K151VoiceStatus::connecting)) ||
+      !setup_.start_wifi_once(network_)) {
+    stop_after_failure();
     return false;
   }
-  if (!setup_.start_wifi_once(network_)) {
-    stop();
-    return false;
-  }
-  if (authorized() && voice_.start(std::move(models), pack)) return true;
-  (void)network_.shutdown(); // Voice has not adopted the Wi-Fi port.
-  stop();
+  const auto options = installed_settings_.value_or(DeviceSettings{});
+  const bool agent_ready = one_paid_turn_ || reboot_trial_ ||
+      (ledger_.set_turns_per_minute(options.turns_per_minute) &&
+       voice_.enable_agent(storage_, options.follow_up));
+  // The robot talks without its motors if they do not start.
+  if (agent_ready && authorized() && !one_paid_turn_ && !reboot_trial_ && !head_.start(board_bus_))
+    ESP_LOGW("k151_bootstrap", "head motors not started");
+  if (agent_ready && authorized() && voice_.start(std::move(models), pack)) return true;
+  // Voice has not adopted the Wi-Fi port. Keep a status frame only after cleanup.
+  if (network_.shutdown()) stop_after_failure();
+  else stop();
   return false;
 }
 
@@ -169,12 +190,34 @@ NativeVoiceStep K151VoiceBootstrap::poll() {
       return completed && board_release_verified() ? result : NativeVoiceStep::stopped;
     }
     if (result != NativeVoiceStep::stopped) return result;
-    // Only an internal trial failure can keep the last rendered frame. A
-    // physical STOP or revoked consent takes the immediate shutdown path.
-    show_failed_trial_ = one_paid_turn_ && view_ && authorized();
+    stop_after_failure();
+    return NativeVoiceStep::stopped;
   }
   stop();
   return NativeVoiceStep::stopped;
+}
+
+bool K151VoiceBootstrap::report_owner_store_failure(K151OwnerStorageStatus status) {
+  show_failed_setup_ = save_after_setup_ && !reboot_trial_ && !one_paid_turn_ && view_ &&
+      authorized() && K151CodecPort::is_registered_board_bus(board_bus_) &&
+      voice_.board_release_verified() && view_->present_owner_storage_status(status);
+  if (show_failed_setup_) stop();
+  else stop_after_failure();
+  return false;
+}
+
+void K151VoiceBootstrap::stop_after_failure() {
+  // Preserve this privacy-only frame only after voice releases audio/network.
+  // Physical STOP and revoked consent still take the immediate shutdown path.
+  const auto code = EndTrace::read();
+  std::array<char, 64> text{};
+  std::snprintf(text.data(), text.size(), "Code %u-%u-%u-%u-%u-%u-%u", unsigned(code[0]),
+                unsigned(code[1]), unsigned(code[2]), unsigned(code[3]), unsigned(code[4]),
+                unsigned(code[5]), unsigned(code[6]));
+  show_failed_trial_ = (one_paid_turn_ || reboot_trial_ || installed_settings_) && view_ &&
+      authorized() && voice_.board_release_verified() &&
+      view_->present_voice_failure(installed_settings_ ? text.data() : nullptr);
+  stop();
 }
 
 void K151VoiceBootstrap::stop() {
@@ -182,6 +225,7 @@ void K151VoiceBootstrap::stop() {
   ledger_.stop();
   setup_.stop();
   voice_.stop();
+  if (!head_.stop()) ESP_LOGE("k151_bootstrap", "head motor cleanup incomplete");
   if (display_stop_owned_) {
     if (K151DisplayStop::disarm()) display_stop_owned_ = false;
     else ESP_LOGE("k151_bootstrap", "display STOP cleanup incomplete");

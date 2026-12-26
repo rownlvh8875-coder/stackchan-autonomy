@@ -6,17 +6,13 @@
 #include <limits>
 #include <string>
 using namespace stackchan::standalone::httpwire;
-static uint32_t le32(const std::array<uint8_t,44>& b,size_t p){
- return uint32_t(b[p])|(uint32_t(b[p+1])<<8)|(uint32_t(b[p+2])<<16)|(uint32_t(b[p+3])<<24);
-}
 int main(){
  auto x=transcription_body("gpt-4o-transcribe",2400);
- assert(x&&x->length==x->prefix.size()+44+4800+x->suffix.size());
- assert(le32(x->wav,24)==24000&&le32(x->wav,40)==4800&&le32(x->wav,4)==4836);
+ assert(x&&x->length==x->prefix.size()+2400+x->suffix.size());
  assert(x->prefix.find("audio/wav")!=std::string::npos);
  assert(!transcription_body("bad\r\nHeader",2400));
  assert(!transcription_body("valid",0));
- assert(!transcription_body("valid",kMaxRecordFrames+1));
+ assert(!transcription_body("valid",kMaxAudioUploadBytes+1));
  auto r=responses_body("gpt-test","안녕 \"친구\"");
  assert(r&&r->find("\"store\":false")!=std::string::npos);
  assert(r->find("\\\"친구\\\"")!=std::string::npos);

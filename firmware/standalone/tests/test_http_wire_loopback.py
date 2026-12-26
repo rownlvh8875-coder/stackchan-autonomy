@@ -22,10 +22,10 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/audio/transcriptions":
             assert media.startswith("multipart/form-data; boundary=K151SpeechBoundary20261119")
             assert body.startswith(b"--K151SpeechBoundary20261119\r\n")
-            wav = body[body.index(b"RIFF") :][:4844]
+            wav = body[body.index(b"RIFF") :]
             assert wav[8:12] == b"WAVE"
-            assert int.from_bytes(wav[24:28], "little") == 24000
-            assert int.from_bytes(wav[40:44], "little") == 4800
+            assert int.from_bytes(wav[24:28], "little") == 16000
+            assert int.from_bytes(wav[56:60], "little") == 4 * 256
             assert body.endswith(b"--K151SpeechBoundary20261119--\r\n")
             answer = json.dumps({"text": "안녕하세요"}).encode()
             reply_media = "application/json"

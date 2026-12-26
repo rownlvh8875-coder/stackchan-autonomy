@@ -17,13 +17,16 @@ bool K151ConversationOwner::on_owner_task() const {
 }
 
 bool K151ConversationOwner::start(K151AudioBoardEvidence evidence, bool physical_lcd_verified,
-                                  SavedOwnerCredentials* saved, OwnerUnlockPort* unlock) {
+                                  SavedOwnerCredentials* saved, OwnerUnlockPort* unlock,
+                                  SetupStartupObserver observe_startup, bool continuous_setup,
+                                  DeviceProvisionPort* provision) {
   if (task_ || !evidence.verified() || !physical_lcd_verified) return false;
   task_ = xTaskGetCurrentTaskHandle();
   if (!task_) return false;
   core_ = xPortGetCoreID();
   evidence_ = evidence;
-  if (!setup_.start(evidence.exact_board_verified, physical_lcd_verified, saved, unlock)) {
+  if (!setup_.start(evidence.exact_board_verified, physical_lcd_verified, saved, unlock,
+                    std::move(observe_startup), continuous_setup, provision)) {
     finish(Phase::fault);
     return false;
   }
@@ -65,7 +68,9 @@ K151ConversationOwner::Progress K151ConversationOwner::poll() {
   }
   if (progress_.phase == Phase::showing_trial_result) {
     const auto now_us = esp_timer_get_time();
-    const auto dwell_us = progress_.voice == NativeVoiceStep::reboot_ready ? 30'000'000 : 3'000'000;
+    const auto dwell_us = showing_setup_failure_ ||
+        progress_.voice == NativeVoiceStep::reboot_ready ? 30'000'000
+        : (trial_scope_ && progress_.voice == NativeVoiceStep::stopped ? 10'000'000 : 3'000'000);
     if (now_us < trial_result_at_us_ || now_us - trial_result_at_us_ >= dwell_us)
       return finish_trial_result(progress_.voice);
     return progress_;
@@ -77,15 +82,7 @@ K151ConversationOwner::Progress K151ConversationOwner::poll() {
       return progress_ = {Phase::model_check, result};
     }
     if (result == NativeVoiceStep::trial_standby || result == NativeVoiceStep::reboot_ready ||
-        voice_->keep_failed_trial_frame()) {
-      // Bootstrap has already closed audio, model, network and the STOP monitor.
-      // Keep the last frame visible briefly. The owner task polls the dwell.
-      voice_.reset();
-      (void)setup_.poll(); // Clear the remaining local approvals on the STOP latch.
-      trial_result_at_us_ = esp_timer_get_time();
-      if (trial_result_at_us_ < 0) return finish_trial_result(result);
-      return progress_ = {Phase::showing_trial_result, result};
-    }
+        voice_->keep_failed_trial_frame()) return show_trial_result(result);
     if (result == NativeVoiceStep::stopped) return finish(Phase::stopped);
     return progress_ = {Phase::voice, result};
   }
@@ -104,7 +101,11 @@ K151ConversationOwner::Progress K151ConversationOwner::poll() {
       const auto handoff = setup_.handoff();
       if (!handoff) return finish(Phase::fault);
       voice_.emplace(*handoff, evidence_, trial_scope_, std::move(first_trial_budget_));
-      if (!voice_->start(std::move(models_), std::exchange(pack_, {}))) return finish(Phase::fault);
+      if (!voice_->start(std::move(models_), std::exchange(pack_, {}))) {
+        if (voice_->keep_failed_setup_frame()) return show_trial_result(NativeVoiceStep::stopped, true);
+        if (voice_->keep_failed_trial_frame()) return show_trial_result(NativeVoiceStep::stopped);
+        return finish(Phase::fault);
+      }
       return progress_ = {Phase::voice, NativeVoiceStep::waiting_network};
     }
   }
@@ -113,6 +114,17 @@ K151ConversationOwner::Progress K151ConversationOwner::poll() {
 
 K151ConversationOwner::Progress K151ConversationOwner::finish(Phase phase, NativeVoiceStep result) {
   return progress_ = shutdown() ? Progress{phase, result} : Progress{Phase::fault};
+}
+
+K151ConversationOwner::Progress K151ConversationOwner::show_trial_result(
+    NativeVoiceStep result, bool setup_failure) {
+  showing_setup_failure_ = setup_failure;
+  // Bootstrap has closed audio, network, model and the STOP monitor.
+  voice_.reset();
+  (void)setup_.poll();
+  trial_result_at_us_ = esp_timer_get_time();
+  if (trial_result_at_us_ < 0) return finish_trial_result(result);
+  return progress_ = {Phase::showing_trial_result, result};
 }
 
 K151ConversationOwner::Progress K151ConversationOwner::finish_trial_result(NativeVoiceStep result) {

@@ -8,7 +8,7 @@
 
 struct esp_http_client;
 using esp_http_client_handle_t = esp_http_client*;
-enum esp_http_client_event_id_t { HTTP_EVENT_ON_HEADER };
+enum esp_http_client_event_id_t { HTTP_EVENT_ERROR, HTTP_EVENT_ON_CONNECTED, HTTP_EVENT_ON_HEADER };
 enum esp_http_client_method_t { HTTP_METHOD_POST };
 enum esp_http_client_transport_t { HTTP_TRANSPORT_OVER_SSL };
 
@@ -17,6 +17,7 @@ struct esp_http_client_event_t {
   void* user_data;
   const char* header_key;
   const char* header_value;
+  void* data = nullptr;
 };
 
 struct esp_http_client_config_t {
@@ -38,6 +39,7 @@ struct esp_http_client_config_t {
 extern "C" {
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t*);
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t, const char*, const char*);
+esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t, int);
 esp_err_t esp_http_client_open(esp_http_client_handle_t, int);
 int esp_http_client_write(esp_http_client_handle_t, const char*, int);
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t);

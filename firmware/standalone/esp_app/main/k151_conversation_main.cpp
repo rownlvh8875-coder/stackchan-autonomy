@@ -5,30 +5,45 @@
 #include "k151_owner_credential_cipher.hpp"
 #include "k151_owner_hmac.hpp"
 #include "k151_owner_code.hpp"
+#include "k151_device_provision.hpp"
 #include "k151_display_stop.hpp"
+#include "end_trace.hpp"
+#include "turn_trace.hpp"
+#include "k151_connection_note.hpp"
 #include "nvs_port.hpp"
 #include "k151_scps_usb.hpp"
 #include "audio_wipe.hpp"
+#include "head_terminal_report.hpp"
+#include "board_evidence.hpp"
+#include "k151_board_bus.hpp"
+#include "robot_name.hpp"
+#include "touch_again.hpp"
 
 #include <driver/usb_serial_jtag.h>
 #include <bootloader_random.h>
+#include <esp_app_desc.h>
 #include <esp_chip_info.h>
 #include <esp_flash.h>
 #include <esp_flash_encrypt.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_mac.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_psram.h>
 #include <esp_secure_boot.h>
+#include <esp_attr.h>
+#include <esp_system.h>
+#include <esp_timer.h>
 #include <psa/crypto.h>
+#include <atomic>
 #include <utility>
 
-#ifdef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
 #include <cstdio>
-#else
-extern const std::uint8_t model_start[] asm("_binary_srmodels_bin_start");
-extern const std::uint8_t model_end[] asm("_binary_srmodels_bin_end");
+#include <cstring>
+#ifndef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
+extern const std::uint8_t model_start[] asm("_binary_phrases_bin_start");
+extern const std::uint8_t model_end[] asm("_binary_phrases_bin_end");
 #endif
 
 namespace stackchan::standalone {
@@ -82,7 +97,7 @@ K151ConversationBootFacts observe_boot(const K151ConversationPolicy& policy) {
   return facts;
 }
 
-void report_terminal_usb(const void* data, size_t size) {
+void report_terminal_usb(const void* data, size_t size, unsigned repeats = 40) {
   // Only publish the same fixed verdict so the PC can open the port after boot.
   // This driver never reads, sends a handshake, or accesses credentials.
   usb_serial_jtag_driver_config_t config{};
@@ -90,30 +105,13 @@ void report_terminal_usb(const void* data, size_t size) {
   config.tx_buffer_size = 256;
   if (usb_serial_jtag_is_driver_installed() || usb_serial_jtag_driver_install(&config) != ESP_OK)
     return;
-  for (unsigned repeat = 0; repeat < 40; ++repeat) {
+  for (unsigned repeat = 0; repeat < repeats; ++repeat) {
     const int written = usb_serial_jtag_write_bytes(data, size, pdMS_TO_TICKS(25));
     if (written != 0 && written != static_cast<int>(size)) break;
     vTaskDelay(pdMS_TO_TICKS(250));
   }
   (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(25));
   (void)usb_serial_jtag_driver_uninstall();
-}
-
-#ifdef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
-enum class ProbeTx : unsigned { skipped, unconfirmed, drained };
-
-void report_setup_startup(K151ConversationBootStage boot, K151OwnerSession::StartupStage setup,
-                          bool released, ProbeTx tx) {
-  char line[96];
-  const int size = std::snprintf(line, sizeof(line), "\nK151_SETUP_STARTUP_PROBE_V2 %u %u %u %u\n",
-                                 unsigned(boot), unsigned(setup), unsigned(released), unsigned(tx));
-  if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);
-}
-#else
-void report_early_setup_failure(scpswire::SetupFailure failure) {
-  const std::array code{static_cast<uint8_t>(failure)};
-  const auto frame = scpswire::encode(scpswire::Op::local_setup_fault, code);
-  if (frame) report_terminal_usb(frame->data(), frame->size());
 }
 
 class SetupEntropy final {
@@ -132,7 +130,177 @@ class SetupEntropy final {
   bool enabled_;
 };
 
-bool run_conversation(const K151AdmittedConversation& approval) {
+#ifdef STACKCHAN_K151_CONVERSATION_SETUP_PROBE
+#ifndef STACKCHAN_K151_HEAD_INIT_DIAGNOSTIC
+enum class ProbeTx : unsigned { skipped, unconfirmed, drained };
+
+void report_setup_startup(K151ConversationBootStage boot, K151OwnerSession::StartupStage setup,
+                          bool released, ProbeTx tx) {
+  char line[96];
+  const int size = std::snprintf(line, sizeof(line), "\nK151_SETUP_STARTUP_PROBE_V2 %u %u %u %u\n",
+                                 unsigned(boot), unsigned(setup), unsigned(released), unsigned(tx));
+  if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);
+}
+#endif
+#else
+void report_early_setup_failure(scpswire::SetupFailure failure) {
+  const std::array code{static_cast<uint8_t>(failure)};
+  const auto frame = scpswire::encode(scpswire::Op::local_setup_fault, code);
+  if (frame) report_terminal_usb(frame->data(), frame->size());
+}
+
+// Fixed status numbers only, so the PC can confirm the robot is running
+// without anyone reading its screen. Never settings, speech or answers.
+class RunReport final {
+ public:
+  ~RunReport() { stop(); }
+  void start() {
+    usb_serial_jtag_driver_config_t config{};
+    config.rx_buffer_size = 128;
+    config.tx_buffer_size = 1024;
+    running_ = !usb_serial_jtag_is_driver_installed() &&
+               usb_serial_jtag_driver_install(&config) == ESP_OK;
+  }
+  void update(K151ConversationOwner::Phase phase, std::optional<K151VoiceStatus> status) {
+    const auto now = esp_timer_get_time();
+    const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
+    const bool changed = stage != stage_ || shown != shown_;
+    if (running_) report_name();
+    if (!running_ || (!changed && now - sent_us_ < 2'000'000)) return;
+    stage_ = stage;
+    shown_ = shown;
+    sent_us_ = now;
+    // Repeated with every line: the port may be away when a question ends.
+    if (status == K151VoiceStatus::listening || status == K151VoiceStatus::follow_up)
+      start_link_probe();
+    if (const auto turn = TurnTrace::turn(); turn != std::exchange(turn_, turn)) note_link_after_turn();
+    if (TurnTrace::turn() != 0) report_turn();
+    char line[48];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_RUN_V1 %u %u\n", stage, shown);
+    // Zero wait: without a reader the driver buffer fills and lines are lost.
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
+  void stop() {
+    if (std::exchange(running_, false)) (void)usb_serial_jtag_driver_uninstall();
+  }
+
+ private:
+  void report_name() {
+    const auto heard = NameScores::heard.load(), near = NameScores::near.load();
+    if (heard + near == name_seen_) return;
+    name_seen_ = heard + near;
+    char line[64];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_NAME_V1 %u %u %u %u\n", unsigned(heard),
+                                   unsigned(near), unsigned(NameScores::last.load()),
+                                   unsigned(K151CodecPort::lost_blocks()));
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
+  // The latest question: how far it got and where it first failed.
+  static void report_turn() {
+    char line[800] = "\nK151_TURN_V2";
+    size_t used = std::strlen(line);
+    for (const auto value : TurnTrace::read()) {
+      const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));
+      if (size <= 0 || size_t(size) + 2 > sizeof(line) - used) return;
+      used += size_t(size);
+    }
+    line[used++] = '\n';
+    (void)usb_serial_jtag_write_bytes(line, used, 0);
+  }
+
+  bool running_ = false;
+  unsigned stage_ = ~0U, shown_ = ~0U;
+  std::uint32_t turn_ = 0, name_seen_ = 0;
+  int64_t sent_us_ = 0;
+};
+
+// Survives a software restart, not a power cycle. Only slows repeated starts.
+constexpr std::uint32_t kRestartMagic = 0x53435253;
+RTC_NOINIT_ATTR std::uint32_t restart_magic;
+RTC_NOINIT_ATTR std::uint32_t restart_count;
+
+// A lost Wi-Fi link or time sync ends the session. With installed settings the
+// robot starts again by itself. A restart never sends a question. The physical
+// STOP keeps the robot off until the owner touches the screen again.
+// Ten seconds of the same line, so a PC that reopens the port still sees it.
+void report_end(bool released) {
+  const auto code = EndTrace::read();
+  char line[144];
+  const int size = std::snprintf(line, sizeof(line),
+      "\nK151_END_V1 %u %u %u %u %u %u %u %u %u %u %u\n", unsigned(released),
+      unsigned(K151DisplayStop::pressed()), unsigned(code[0]), unsigned(code[1]),
+      unsigned(code[2]), unsigned(code[3]), unsigned(code[4]), unsigned(code[5]),
+      unsigned(code[6]), unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+  // After a touch the owner may want the robot back at once.
+  if (size > 0 && size < int(sizeof(line)))
+    report_terminal_usb(line, size, K151DisplayStop::pressed() ? 4 : 40);
+}
+
+[[noreturn]] void restart_after_failure() {
+  if (restart_magic != kRestartMagic) restart_count = 0;
+  restart_magic = kRestartMagic;
+  const auto count = restart_count;
+  if (restart_count < 1000) ++restart_count;
+  // The end report has already taken about ten seconds.
+  const unsigned wait_seconds = count < 3 ? 1 : count < 10 ? 60 : 300;
+  ESP_LOGW(kTag, "K151 session ended; restarting in %u s", wait_seconds);
+  vTaskDelay(pdMS_TO_TICKS(wait_seconds * 1000));
+  esp_restart();
+}
+
+// A loop that hangs would leave a robot that looks awake and never answers.
+std::atomic<std::uint32_t> main_loop_rounds{0};
+LoopWatch loop_watch;
+esp_timer_handle_t loop_timer = nullptr;
+
+void watch_main_loop() {
+  esp_timer_create_args_t config{};
+  config.callback = [](void*) {
+    if (loop_watch.stuck(main_loop_rounds.load())) esp_restart();
+  };
+  config.dispatch_method = ESP_TIMER_TASK;
+  config.name = "loop_watch";
+  config.skip_unhandled_events = true;
+  if (esp_timer_create(&config, &loop_timer) == ESP_OK)
+    (void)esp_timer_start_periodic(loop_timer, LoopWatch::kCheckSeconds * 1'000'000ULL);
+}
+void unwatch_main_loop() {
+  if (loop_timer) (void)esp_timer_stop(loop_timer);
+}
+
+// The owner touched the screen to stop. Everything is released and the screen is
+// dark. A second touch starts the robot again; nothing else does.
+[[noreturn]] void wait_for_second_touch() {
+  i2c_master_bus_handle_t bus = nullptr;
+  i2c_master_dev_handle_t touch = nullptr;
+  i2c_device_config_t device{};
+  device.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  device.device_address = k151::kProbeAddresses[k151::index(k151::Device::touch_ft6336)];
+  device.scl_speed_hz = 100'000;
+  const bool sensor = k151::open_board_bus(bus) &&
+      i2c_master_bus_add_device(bus, &device, &touch) == ESP_OK;
+  TouchAgain again;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(TouchAgain::kSampleMs));
+    constexpr std::uint8_t reg = 0x02;
+    std::uint8_t contacts{};
+    const bool read = sensor &&
+        i2c_master_transmit_receive(touch, &reg, 1, &contacts, 1, 30) == ESP_OK;
+    if (again.sample(read ? contacts & 0x0f : -1)) esp_restart();
+  }
+}
+
+bool run_conversation(const K151AdmittedConversation& approval,
+                      std::span<const std::uint8_t, 32> board) {
+  SetupStartupObserver observe_startup;
+#ifdef STACKCHAN_K151_REBOOT_SETUP_EVIDENCE
+  if (approval.mode != K151ConversationBuildMode::reboot_trial || !approval.reboot_trial_id)
+    return true; // Diagnostic mode cannot start any other conversation scope.
+  ESP_LOGI(kTag, "%s", "K151_SETUP_STARTUP_NVS_V1");
+  K151SetupStartupNvs startup(K151DisplayStop::flag(), *approval.reboot_trial_id);
+  observe_startup = [&startup](SetupStartupEvidence evidence) { startup.record(evidence); };
+#endif
   const auto bytes = reinterpret_cast<std::uintptr_t>(model_end) -
                      reinterpret_cast<std::uintptr_t>(model_start);
   const std::span<const std::uint8_t> pack(model_start, bytes);
@@ -150,14 +318,37 @@ bool run_conversation(const K151AdmittedConversation& approval) {
   // The initial USB handshake can generate ephemeral keys before Wi-Fi.
   SetupEntropy entropy(saved || unlock);
   auto& owner = K151ConversationOwner::instance();
-  if (!owner.start(approval.audio, approval.physical_lcd_verified, saved, unlock)) {
-    (void)owner.shutdown();
-    return false;
+  const bool continuous_setup = approval.mode == K151ConversationBuildMode::continuous &&
+                                approval.reversible_owner_unlock;
+  static K151DeviceProvision provision(board);
+  if (!owner.start(approval.audio, approval.physical_lcd_verified, saved, unlock,
+                   std::move(observe_startup), continuous_setup,
+                   continuous_setup ? &provision : nullptr)) {
+    // A startup fault can be reported only after the setup hardware is released.
+    return owner.shutdown() && owner.early_setup_failure().has_value();
   }
 
   using Phase = K151ConversationOwner::Phase;
+  RunReport report;
+  if (owner.installed_setup()) {
+    report.start();
+    watch_main_loop();
+  }
+  std::int64_t operating_since_us = 0, network_seen_us = esp_timer_get_time();
+  constexpr std::int64_t kNetworkRestartUs = 15LL * 60 * 1'000'000;
   for (;;) {
     const auto progress = owner.poll();
+    main_loop_rounds.fetch_add(1);
+    report.update(progress.phase, owner.voice_status());
+    // Only a minute of real operation ends the slower restart steps.
+    if (progress.phase == Phase::voice && progress.voice != NativeVoiceStep::waiting_network) {
+      if (operating_since_us == 0) operating_since_us = esp_timer_get_time();
+      if (esp_timer_get_time() - operating_since_us > 60'000'000) restart_count = 0;
+    }
+    if (progress.phase != Phase::voice || progress.voice != NativeVoiceStep::waiting_network)
+      network_seen_us = esp_timer_get_time();
+    // Attempts are repeated all the time. A driver that stays stuck needs a restart.
+    else if (esp_timer_get_time() - network_seen_us > kNetworkRestartUs) break;
     if (progress.phase != Phase::setup) entropy.finish();
     if (progress.phase == Phase::cloud_off) {
       const auto mode = approval.mode == K151ConversationBuildMode::one_paid_turn
@@ -196,8 +387,36 @@ extern "C" void app_main() {
   const auto& policy = k151_local_conversation_policy();
   const auto facts = local_conversation_scope_complete(policy) ? observe_boot(policy)
                                                               : K151ConversationBootFacts{};
+#ifndef STACKCHAN_K151_HEAD_INIT_DIAGNOSTIC
   const auto boot = conversation_boot_stage(policy, facts);
+#endif
   const auto approval = admit_conversation_boot(policy, facts);
+#ifdef STACKCHAN_K151_HEAD_INIT_DIAGNOSTIC
+  // The probe has no owner input loop, USB pairing, Wi-Fi or voice handoff.
+  if (!approval || approval->mode != K151ConversationBuildMode::continuous ||
+      !approval->reversible_owner_unlock) return;
+  static K151OwnerCode credentials(K151DisplayStop::flag());
+  static K151OwnerSession setup;
+  armed = true;
+  SetupEntropy entropy(true);
+  (void)setup.start(approval->audio.exact_board_verified, approval->physical_lcd_verified,
+                    nullptr, &credentials, {}, true);
+  const bool cleanup = setup.shutdown();
+  entropy.finish();
+  armed = false;
+  const auto evidence = setup.head_init_evidence(cleanup);
+  K151HeadInitNvs::ImageIdentity image{};
+  std::ranges::copy(esp_app_get_description()->app_elf_sha256, image.begin());
+  K151HeadInitNvs recorder(K151DisplayStop::flag());
+  const bool recorded = recorder.record(evidence, image);
+  char line[96];
+  const int size = std::snprintf(line, sizeof(line), "\n%s %u %u %u %u %u %u %u\n",
+      "K151_HEAD_INIT_NVS_V2", unsigned(evidence.setup_stage), unsigned(evidence.outcome),
+      unsigned(evidence.config.phase), unsigned(evidence.config.issue), unsigned(evidence.config.reg),
+      unsigned(evidence.released), unsigned(recorded));
+  if (size > 0 && size < int(sizeof(line))) report_terminal_usb(line, size);
+  if (!cleanup) for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+#else
   auto setup_stage = K151OwnerSession::StartupStage::idle;
   bool released = true;
   if (approval) {
@@ -216,6 +435,7 @@ extern "C" void app_main() {
   }
   report_setup_startup(boot, setup_stage, released, tx);
   if (!released) for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+#endif
 #else
 #ifdef STACKCHAN_K151_PRIVATE_POLICY
   ESP_LOGI(kTag, "%s", k151_local_release_marker());
@@ -236,11 +456,26 @@ extern "C" void app_main() {
   if (const auto* marker = k151_local_policy_b_marker()) ESP_LOGI(kTag, "%s", marker);
 #endif
   armed = true;
-  const bool released = run_conversation(*approval);
+  const bool released = run_conversation(*approval, facts.factory_identity_sha256);
   armed = false;
+  if (K151ConversationOwner::instance().installed_setup()) {
+    unwatch_main_loop();
+    report_end(released);
+    // A software reset is also the only way out of an unverified cleanup.
+    if (!K151DisplayStop::pressed()) restart_after_failure();
+    if (released) wait_for_second_touch();
+  }
   if (released) {
-    const auto failure = K151ConversationOwner::instance().early_setup_failure();
-    if (failure) report_early_setup_failure(*failure);
+    const auto& owner = K151ConversationOwner::instance();
+    const auto failure = owner.early_setup_failure();
+    if (failure && !K151DisplayStop::flag().load()) {
+      if (approval->mode == K151ConversationBuildMode::continuous &&
+          approval->reversible_owner_unlock) {
+        const auto packet = terminal_head_fault(*failure, owner.head_init_evidence(released));
+        if (packet) return report_terminal_usb(packet->data(), packet->size());
+      }
+      report_early_setup_failure(*failure);
+    }
   }
   if (!released) {
     ESP_LOGE(kTag, "K151 operating cleanup requires reset");

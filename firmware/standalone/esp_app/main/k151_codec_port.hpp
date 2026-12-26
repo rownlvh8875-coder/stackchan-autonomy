@@ -11,6 +11,7 @@
 #include <driver/i2s_tdm.h>
 #include <esp_codec_dev.h>
 #include <esp_codec_dev_defaults.h>
+#include "speaker_level.hpp"
 #include "k151_bounded_i2s.hpp"
 #include "k151_codec_control.hpp"
 #include "k151_mic_only_evidence.hpp"
@@ -22,6 +23,8 @@ namespace stackchan::standalone {
 // Calls are synchronous; no hard realtime STOP latency is claimed.
 class K151CodecPort final {
  public:
+  // Microphone blocks of 10 ms that nobody fetched in time, since power-on.
+  static uint32_t lost_blocks();
   static const char* compiled_link_marker();
   K151CodecPort() = default;
   K151CodecPort(const K151CodecPort&) = delete;
@@ -44,7 +47,10 @@ class K151CodecPort final {
   bool capture_mono_24k(std::span<int16_t> mono);  // <= 10ms PCM; 20ms driver wait + 40ms postcheck.
   static bool playback_enabled_by_build();
   bool playback_available() const;
-  bool speaker_on_low_volume(const std::atomic_bool& consent);
+  // Applies from the next start of the speaker. Hardware trials keep the quiet default.
+  void set_level(uint8_t level) { if (speaker::valid(level)) volume_ = speaker::driver_volume(level); }
+  int volume() const { return volume_; }
+  bool speaker_on(const std::atomic_bool& consent);
   bool speaker_off(const std::atomic_bool* consent = nullptr);
   bool play_mono_24k(std::span<const int16_t> mono); // <= 10ms PCM; not wall-clock latency.
   bool wait_for_tx_tail(const std::atomic_bool& owner, const std::atomic_bool& consent,
@@ -95,7 +101,7 @@ class K151CodecPort final {
     // A cold port rejects on prepared() without latching a new I/O fault.
     return owner_ ? owner_->load() && !stop_->load() : !attempted_;
   }
-  bool fail();
+  bool fail(unsigned line = __builtin_LINE());
   K151SpeakerCleanupStage wait_for_standby_switch_off(const std::atomic_bool* consent,
                                                      bool stopping);
   void note_speaker_cleanup_failure(K151SpeakerCleanupStage stage) {
@@ -153,6 +159,7 @@ class K151CodecPort final {
   bool input_open_ = false;
   bool output_open_ = false;
   bool tx_tail_registered_ = false;
+  int volume_ = speaker::kBenchVolume;
   OutputData output_data_ = OutputData::empty;
   K151MicWakeStage prepare_stage_ = K151MicWakeStage::admission;
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
@@ -164,6 +171,7 @@ class K151CodecPort final {
 #endif
 #endif
   K151SpeakerStartupDiagnostic speaker_startup_{K151SpeakerStartupStage::audio_guard};
+  uint32_t amp_after_reset_ = 0, amp_after_init_ = 0; // SYSST, for the turn report.
   K151SpeakerCleanupStage speaker_cleanup_stage_ = K151SpeakerCleanupStage::none;
 #ifdef STACKCHAN_K151_SPEAKER_STOP_PROBE
   bool speaker_stop_reset_latch_verified_ = false;

@@ -67,7 +67,7 @@ AudioHooks bind_verified_audio_hooks(
             !board.amplifier_reset_confirmed() ||
             !codec.prepared())
           return false;
-        return codec.speaker_on_low_volume();
+        return codec.speaker_on();
       },
       [&board, &owner_approved, &physical_stop]() {
         // This MUST be bound to a real completed-output witness.

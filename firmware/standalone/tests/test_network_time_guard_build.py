@@ -53,6 +53,7 @@ def test_wifi_time_discards_queued_sync_on_route_change(tmp_path):
         "esp_event.h",
         "esp_netif.h",
         "esp_netif_sntp.h",
+        "esp_sntp.h",
         "esp_timer.h",
         "esp_wifi.h",
         "esp_wifi_default.h",

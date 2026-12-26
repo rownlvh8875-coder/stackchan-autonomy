@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "k151_head_motion.hpp"
 #include "k151_owner_setup.hpp"
 #include "k151_voice_runtime.hpp"
 #include "nvs_port.hpp"
@@ -10,6 +11,7 @@ namespace stackchan::standalone {
 
 class K151LcdPanel;
 class K151SetupLvgl;
+enum class K151OwnerStorageStatus : uint8_t;
 struct K151VoiceHandoff;
 enum class K151VoiceMode { continuous, one_paid_turn };
 
@@ -42,12 +44,16 @@ class K151VoiceBootstrap final {
              bool allow_first_budget);
   bool start(VoiceModelConfig models, std::span<const uint8_t> model_pack);
   NativeVoiceStep poll();
+  std::optional<K151VoiceStatus> voice_status() const { return voice_.last_status(); }
   void stop();
   bool board_release_verified() const {
     return !display_stop_owned_ && voice_.board_release_verified();
   }
   bool keep_failed_trial_frame() const {
     return show_failed_trial_ && board_release_verified();
+  }
+  bool keep_failed_setup_frame() const {
+    return show_failed_setup_ && board_release_verified();
   }
   static const char* compiled_link_marker();
 
@@ -58,6 +64,8 @@ class K151VoiceBootstrap final {
   bool save_checkpoint(std::span<const uint8_t> budget);
   std::vector<uint8_t> checkpoint_record(std::span<const uint8_t> budget) const;
   bool save_reboot_checkpoint_and_present();
+  void stop_after_failure();
+  bool report_owner_store_failure(K151OwnerStorageStatus status);
 
   K151LocalOwnerSetup& setup_;
   K151LcdPanel& panel_;
@@ -73,9 +81,12 @@ class K151VoiceBootstrap final {
   PersistentGuard ledger_;
   K151WifiTimePort network_;
   K151VoiceRuntime voice_;
+  K151HeadMotion head_; // Continuous conversation only.
   bool attempted_ = false;
   bool display_stop_owned_ = false;
   bool show_failed_trial_ = false;
+  bool show_failed_setup_ = false;
+  std::optional<DeviceSettings> installed_settings_;
   std::optional<bool> reviewed_first_budget_;
   SavedOwnerCredentials* save_after_setup_ = nullptr;
 };

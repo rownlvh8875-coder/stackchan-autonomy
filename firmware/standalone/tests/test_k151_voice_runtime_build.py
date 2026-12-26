@@ -38,6 +38,9 @@ def _build_runtime(folder, cjson=None):
         "esp_err_t nvs_get_blob(nvs_handle_t, const char*, void*, size_t*);\n"
         "esp_err_t nvs_set_blob(nvs_handle_t, const char*, const void*, size_t);\n"
         "esp_err_t nvs_commit(nvs_handle_t);\n"
+        "struct nvs_stats_t { size_t used_entries, free_entries, available_entries,"
+        " total_entries, namespace_count; };\n"
+        "esp_err_t nvs_get_stats(const char*, nvs_stats_t*);\n"
         "void nvs_close(nvs_handle_t);\n"
         "}\n"
     )
@@ -70,6 +73,7 @@ def _build_runtime(folder, cjson=None):
         realtime_sources = [
             str(APP / "k151_voice_decode.cpp"),
             str(APP / "k151_realtime_speech.cpp"),
+            str(BASE / "tests/connection_note_stub.cpp"),
             library,
         ]
     result = subprocess.run(
@@ -154,10 +158,21 @@ def _run_runtime(binary, scenario):
         "bootstrap_one_paid_trial",
         "bootstrap_conversation_complete",
         "bootstrap_conversation_continuous",
+        "bootstrap_conversation_agent_memory",
+        "bootstrap_conversation_agent_retry_stt",
+        "bootstrap_conversation_agent_retry_gpt",
+        "bootstrap_conversation_agent_retry_tts",
+        "bootstrap_conversation_agent_installed",
+        "bootstrap_conversation_agent_installed_again",
         "bootstrap_conversation_reboot_continuous",
         "bootstrap_conversation_reboot_stop_playback",
         "bootstrap_conversation_reboot_no_budget",
         "bootstrap_conversation_combined_before",
+        "bootstrap_conversation_combined_before_wifi_failure",
+        "bootstrap_conversation_combined_before_wake_failure",
+        "bootstrap_conversation_combined_before_no_question",
+        "bootstrap_conversation_combined_before_stt_failure",
+        "bootstrap_conversation_combined_before_playback_failure",
         "bootstrap_conversation_combined_before_stop_at_frame",
         "bootstrap_conversation_combined_before_stop_at_release",
         "bootstrap_conversation_combined_after",
@@ -167,6 +182,7 @@ def _run_runtime(binary, scenario):
         "bootstrap_conversation_combined_after_spent",
         "bootstrap_conversation_save_first",
         "bootstrap_conversation_save_failed",
+        "bootstrap_conversation_save_readback_mismatch",
         "bootstrap_conversation_realtime",
         "bootstrap_conversation_missing_model",
         "bootstrap_conversation_legacy_settings",
@@ -223,6 +239,14 @@ def _run_runtime(binary, scenario):
         "bootstrap_usb_detached",
         "bootstrap_scopes_separate",
         "owner_nvs",
+        "setup_startup_nvs",
+        "setup_startup_nvs_failed",
+        "head_init_nvs_verified",
+        "head_init_nvs_legacy_previous",
+        "head_init_nvs_commit_failed",
+        "head_init_nvs_readback_mismatch",
+        "head_init_nvs_corrupt_previous",
+        "head_init_nvs_stopped",
         "owner_code_nvs",
     ],
 )
@@ -234,6 +258,12 @@ def test_runtime_owner_lifecycle(runtime_binary, scenario):
     "scenario",
     [
         "bootstrap_conversation_continuous",
+        "bootstrap_conversation_agent_memory",
+        "bootstrap_conversation_agent_retry_stt",
+        "bootstrap_conversation_agent_retry_gpt",
+        "bootstrap_conversation_agent_retry_tts",
+        "bootstrap_conversation_agent_installed",
+        "bootstrap_conversation_agent_installed_again",
         "bootstrap_conversation_reboot_continuous",
         "bootstrap_conversation_reboot_stop_playback",
         "bootstrap_conversation_combined_before",

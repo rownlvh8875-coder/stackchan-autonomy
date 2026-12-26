@@ -4,6 +4,8 @@
 // xiaozhi-esp32@49b4380/main/boards/m5stack/core-s3/cores3_audio_codec.cc.
 // Nothing invokes hardware operations from app_main.
 #include "k151_codec_port.hpp"
+#include "end_trace.hpp"
+#include "turn_trace.hpp"
 #include "k151_board_bus.hpp"
 #include "k151_contract.hpp"
 #include "pcm_frame.hpp"
@@ -42,13 +44,18 @@ static_assert(k151::kProbeAddresses[k151::index(k151::Device::mic_es7210)] ==
 #endif
 static_assert(k151::kProbeAddresses[k151::index(k151::Device::amp_aw88298)] ==
               (AW88298_CODEC_DEFAULT_ADDR >> 1));
-constexpr int kLowVolume = 10;
 constexpr int kInputGain = 30;
 constexpr int kI2cPort = 1;
 constexpr int kBoardReadTimeoutMs = 30;
 constexpr int64_t kStandbySwitchLimitUs = 10'000;
 constexpr unsigned kStandbySwitchPollLimit = 8;
 constexpr uint32_t kStandbySwitchPollPauseUs = 1'000;
+#ifndef STACKCHAN_K151_SPEAKER_PROBE
+// Survives restarts, not a power loss: after the muted output test failed to clear
+// the indicator, it is not repeated.
+constexpr uint32_t kMutedProbeSpent = 0x4d505231;
+RTC_NOINIT_ATTR uint32_t muted_probe_spent;
+#endif
 constexpr uint8_t kAmpResetBit = 1 << 2; // AW9523 P0_2 -> AW88298 RSTN.
 constexpr uint8_t kP0Output = 0x02;
 
@@ -64,6 +71,15 @@ bool IRAM_ATTR observe_codec_tx_tail(i2s_chan_handle_t, i2s_event_data_t* event,
   portEXIT_CRITICAL_ISR(&tx_tail_lock);
   return false;
 }
+
+// The recognizer needs unbroken sound. This only counts what was lost.
+DRAM_ATTR std::atomic<uint32_t> lost_blocks{0};
+#ifndef STACKCHAN_K151_AEC_REFERENCE_PROBE
+bool IRAM_ATTR count_lost_block(i2s_chan_handle_t, i2s_event_data_t*, void*) {
+  lost_blocks.fetch_add(1, std::memory_order_relaxed);
+  return false;
+}
+#endif
 
 void abandon_tx_tail() {
   portENTER_CRITICAL(&tx_tail_lock);
@@ -94,6 +110,8 @@ const char* K151CodecPort::compiled_link_marker() {
   return "K151 ES7210/AW88298 24kHz guarded driver compiled; NOT STARTED";
 }
 
+uint32_t K151CodecPort::lost_blocks() { return stackchan::standalone::lost_blocks.load(); }
+
 K151CodecPort::~K151CodecPort() { (void)shutdown(); }
 
 bool K151CodecPort::prepare_microphone_only(const std::atomic_bool& owner,
@@ -107,7 +125,8 @@ bool K151CodecPort::prepare_microphone_only(const std::atomic_bool& owner,
   return prepare_hardware();
 }
 
-bool K151CodecPort::fail() {
+bool K151CodecPort::fail(unsigned line) {
+  EndTrace::note(EndTrace::Part::codec, line);
   if (microphone_only() && fault_) return false;
   fault_ = true;
   if (microphone_only()) (void)shutdown();
@@ -333,6 +352,11 @@ bool K151CodecPort::prepare_i2s() {
   aec_setup_stage_ = "i2s_rx_callback";
   return attach_k151_aec_dma(rx_);
 #else
+  if (!microphone_only()) {
+    i2s_event_callbacks_t callbacks{};
+    callbacks.on_recv_q_ovf = count_lost_block;
+    (void)i2s_channel_register_event_callback(rx_, &callbacks, nullptr);
+  }
   return true;
 #endif
 }
@@ -432,6 +456,7 @@ bool K151CodecPort::prepare_output_codec() {
   gpio_if_ = audio_codec_new_gpio();
   if (!out_ctrl_ || !gpio_if_ || !out_control_.attach(out_ctrl_) ||
       !out_control_.aw88298_standby_verified(before_codec_init) || !input_allowed()) return false;
+  amp_after_reset_ = out_control_.aw88298_word(0x01);
 
   aw88298_codec_cfg_t out_cfg = {};
   out_cfg.ctrl_if = out_control_.interface();
@@ -449,6 +474,7 @@ bool K151CodecPort::prepare_output_codec() {
   aec_setup_stage_ = "amplifier_standby_after_init";
 #endif
   if (!out_control_.aw88298_standby_verified(after_codec_init) || !input_allowed()) return false;
+  amp_after_init_ = out_control_.aw88298_word(0x01);
 
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
   aec_setup_stage_ = "amplifier_device";
@@ -710,7 +736,7 @@ bool K151CodecPort::playback_available() const {
   return playback_enabled_by_build() && !microphone_only() && tx_tail_registered_ && prepared();
 }
 
-bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
+bool K151CodecPort::speaker_on(const std::atomic_bool& consent) {
   using Stage = K151SpeakerStartupStage;
   speaker_startup_ = {Stage::admission};
   if (!playback_available() || input_open_ || output_open_) return false;
@@ -745,7 +771,7 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
     return consent.load() && prepared() && data_port_.ready(ESP_CODEC_DEV_TYPE_OUT);
   };
   speaker_startup_.stage = Stage::volume;
-  if (!allowed() || esp_codec_dev_set_out_vol(out_dev_, kLowVolume) != 0) return fail();
+  if (!allowed() || esp_codec_dev_set_out_vol(out_dev_, volume_) != 0) return fail();
 #ifdef STACKCHAN_K151_SPEAKER_PROBE
   const auto read_voltage = [&]() -> k151::VoltageReading {
     if (!amp_observer_) return {k151::PowerSample::not_seen};
@@ -757,12 +783,80 @@ bool K151CodecPort::speaker_on_low_volume(const std::atomic_bool& consent) {
     if (!status) return std::nullopt;
     return (*status & aw88298_protection::undervoltage) != 0;
   };
-  speaker_startup_ = out_control_.start_aw88298_low_volume(
+  speaker_startup_ = out_control_.start_aw88298(
       allowed, esp_timer_get_time, [] { vTaskDelay(1); }, read_voltage, read_followup);
 #else
-  speaker_startup_ =
-      out_control_.start_aw88298_low_volume(allowed, esp_timer_get_time, [] { vTaskDelay(1); });
+  // The robot reads low supply and boost over-current here with a full battery,
+  // before AMPPD is released, and the datasheet (Table 2) starts the boost
+  // converter only then. Wait up to 20 ms for both to clear, as long as the Linux
+  // driver of the related AW88395 polls its status. The output is enabled only
+  // after a clear reading, and any flag until just after unmuting stops it at once.
+  // Any other protection flag ends the answer at once. After these two alone the
+  // amplifier goes back to verified standby, rests and is reset to its muted
+  // defaults for another try, as in the bench trial that played a tone right after
+  // a reset. A lasting fault shows again and ends the answer.
+  constexpr int kStartAttempts = 3;
+  constexpr uint16_t kSettling =
+      aw88298_protection::undervoltage | aw88298_protection::boost_overcurrent;
+  constexpr int kSupplyRestMs = 60;
+  TurnTrace::set(TurnTrace::Part::amp_standby, out_control_.aw88298_word(0x01));
+  TurnTrace::set(TurnTrace::Part::amp_boost, out_control_.aw88298_word(0x61));
+  TurnTrace::set(TurnTrace::Part::amp_after_reset, amp_after_reset_);
+  TurnTrace::set(TurnTrace::Part::amp_after_init, amp_after_init_);
+  for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
+    TurnTrace::set(TurnTrace::Part::amp_tries, static_cast<uint32_t>(attempt));
+    speaker_startup_ = out_control_.start_aw88298(
+        allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000, kSettling);
+    if (speaker_startup_.stage == Stage::wait_clock) {
+      // Still muted and powered down here. These registers can only be read.
+      TurnTrace::set(TurnTrace::Part::amp_vdd, out_control_.aw88298_word(0x12));
+      TurnTrace::set(TurnTrace::Part::amp_temp, out_control_.aw88298_word(0x13));
+      TurnTrace::set(TurnTrace::Part::amp_pvdd, out_control_.aw88298_word(0x14));
+    }
+    if (attempt == 1)
+      TurnTrace::set(TurnTrace::Part::amp_first_flags, speaker_startup_.protection_flags);
+    if (speaker_startup_.stage != Stage::wait_clock ||
+        speaker_startup_.clock_wait_exit != K151ClockWaitExit::protection_active ||
+        (speaker_startup_.protection_flags & ~kSettling) || attempt == kStartAttempts)
+      break;
+    if (!out_control_.request_aw88298_standby()) break;
+    for (int rest = 0; rest < kSupplyRestMs && allowed(); ++rest) vTaskDelay(pdMS_TO_TICKS(1));
+    const auto settle = [] {
+      for (int ms = 0; ms < 5; ++ms) vTaskDelay(pdMS_TO_TICKS(1));
+    };
+    if (!out_control_.reset_aw88298_in_standby(allowed, settle)) break;
+  }
+  if (speaker_startup_.stage == Stage::wait_clock &&
+      speaker_startup_.clock_wait_exit == K151ClockWaitExit::protection_active &&
+      speaker_startup_.protection_flags == aw88298_protection::boost_overcurrent &&
+      muted_probe_spent != kMutedProbeSpent) {
+    // Spent until it succeeds, also if the robot restarts midway. Nothing may delay
+    // the power-down.
+    muted_probe_spent = kMutedProbeSpent;
+    const auto priority = uxTaskPriorityGet(nullptr);
+    vTaskPrioritySet(nullptr, configMAX_PRIORITIES - 1);
+    const auto probe = out_control_.probe_muted_output(allowed, esp_timer_get_time);
+    vTaskPrioritySet(nullptr, priority);
+    TurnTrace::set(TurnTrace::Part::amp_probe, static_cast<uint32_t>(probe.result));
+    TurnTrace::set(TurnTrace::Part::amp_probe_us, static_cast<uint32_t>(std::max<int32_t>(probe.on_us, 0)));
+    TurnTrace::set(TurnTrace::Part::amp_probe_on, probe.on_status);
+    TurnTrace::set(TurnTrace::Part::amp_probe_off, probe.off_status);
+    // Sound still needs the full start with every protection check clear.
+    using Result = K151CodecControl::MutedProbe::Result;
+    if (probe.result == Result::cleared && !(probe.off_status & aw88298_protection::mask) &&
+        out_control_.request_aw88298_standby()) {
+      muted_probe_spent = 0;
+      for (int rest = 0; rest < kSupplyRestMs && allowed(); ++rest) vTaskDelay(pdMS_TO_TICKS(1));
+      speaker_startup_ = out_control_.start_aw88298(
+          allowed, esp_timer_get_time, [] { vTaskDelay(1); }, nullptr, nullptr, 20'000, kSettling);
+    }
+  }
 #endif
+  TurnTrace::set(TurnTrace::Part::amp_stage, static_cast<uint32_t>(speaker_startup_.stage));
+  TurnTrace::set(TurnTrace::Part::amp_exit, static_cast<uint32_t>(speaker_startup_.clock_wait_exit));
+  TurnTrace::set(TurnTrace::Part::amp_flags, speaker_startup_.protection_flags);
+  TurnTrace::set(TurnTrace::Part::amp_settle_us,
+                 static_cast<uint32_t>(std::max<int32_t>(speaker_startup_.clock_ready_after_uvls_us, 0)));
   return speaker_startup_.stage == Stage::none ? true : fail();
 }
 

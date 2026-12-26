@@ -1,5 +1,8 @@
 # K151 기본 호출어 → 독립 GPT 대화 진행 상태
 
+> 2026-12-25: 대화판의 호출어는 한국어 "자비스"로 바뀌었다. [방식과 측정값](GPT_AGENT.ko.md#호출어-자비스).
+> 아래는 내장 모델 `Hi StackChan`을 쓰던 때의 기록이다.
+
 2026-11-21 코드 후속: 기존 [PCM I/O 경로](K151_AUDIO_IO.ko.md)를 짧은 driver wait·
 exact count·늦은 PCM 거부·volatile wipe로 보강했다. 기기에 적용하지 않았으며,
 실제 호출어·독립 GPT·전원/mute/STOP/drain 검증은 여전히 남아 있다.

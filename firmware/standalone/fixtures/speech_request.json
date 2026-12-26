@@ -1,0 +1,37 @@
+{
+  "type": "response.create",
+  "response": {
+    "conversation": "none",
+    "metadata": {
+      "stackchan": "speech"
+    },
+    "output_modalities": [
+      "audio"
+    ],
+    "max_output_tokens": 750,
+    "tools": [],
+    "tool_choice": "none",
+    "instructions": "Read the text in the input aloud as written. Do not answer it or add words.",
+    "audio": {
+      "output": {
+        "format": {
+          "type": "audio/pcm",
+          "rate": 24000
+        },
+        "voice": "marin"
+      }
+    },
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "질문"
+          }
+        ]
+      }
+    ]
+  }
+}

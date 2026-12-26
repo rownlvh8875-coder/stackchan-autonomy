@@ -63,6 +63,7 @@ def test_k151_https_waits_on_the_same_request_until_stop_or_deadline(tmp_path):
             ],
             str(main / "k151_https_voice.cpp"),
             str(tests / "k151_https_voice_test.cpp"),
+            str(tests / "connection_note_stub.cpp"),
             "-o",
             str(exe),
         ],

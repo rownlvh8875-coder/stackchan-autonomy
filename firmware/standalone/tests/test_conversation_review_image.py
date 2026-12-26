@@ -13,9 +13,16 @@ import check_conversation_image as checker  # noqa: E402
 from check_conversation_image import inspect_image, main, verify_sdkconfig  # noqa: E402
 from test_board_probe_image import TABLE  # noqa: E402
 from test_resource_bench_image import ELF_SHA, image  # noqa: E402
-from test_resource_bench_image import pack as resource_pack  # noqa: E402
 
-pinned_pack = resource_pack
+
+@pytest.fixture
+def pinned_pack(monkeypatch):
+    payload = b"test-pinned-model"
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(checker, "PHRASE_PREFIX", payload)
+    monkeypatch.setattr(checker, "PHRASE_PIN", {"pack": {"bytes": len(payload), "sha256": digest}})
+    return payload
+
 
 PROJECT = b"k151_conversation_review"
 MODEL = "gpt-realtime-2.1-mini"
@@ -24,7 +31,7 @@ ONE_TURN = b"K151_CONVERSATION_LOCAL_RELEASE_ONE_PAID_TURN\0"
 DEVICE_OBSERVED = b"K151_CONVERSATION_LOCAL_RELEASE_ONE_PAID_TURN_DEVICE_OBSERVED\0"
 CONTINUOUS = b"K151_CONVERSATION_LOCAL_RELEASE_CONTINUOUS\0"
 REBOOT_TRIAL = b"K151_CONVERSATION_LOCAL_RELEASE_REBOOT_TRIAL\0"
-STATUS = b"Say Hi StackChan\0Standby verified. Trial ended.\0"
+STATUS = "“자비스” 하고 불러 주세요\0시험이 끝났어요\0".encode()
 ROUTE = b"/v1/realtime?model=gpt-realtime-2.1-mini\0"
 OWNER_ROUTE = b"/v1/realtime?model=\0"
 POLICY_B = b"functional_evidence_accepted_by_owner\0"
@@ -136,6 +143,7 @@ def test_review_requires_psram_serial_separation_and_one_ms_scheduler():
             "CONFIG_ESP_CONSOLE_UART_DEFAULT=y",
             "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
             "CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y",
+            "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y",
         )
     )
     verify_sdkconfig(config)
@@ -143,7 +151,7 @@ def test_review_requires_psram_serial_separation_and_one_ms_scheduler():
         verify_sdkconfig(config.replace("CONFIG_SPIRAM_USE_MALLOC=y", ""))
 
 
-REBOOT_STATUS = b"Reboot ready. Power off and on.\0Previous budget verified\0"
+REBOOT_STATUS = "전원을 껐다가 다시 켜 주세요\0이전 기록을 확인했어요\0".encode()
 
 
 def test_reboot_review_binds_separate_cap_and_nvs_scope(pinned_pack):
@@ -205,8 +213,8 @@ def test_policy_b_reboot_review_requires_owner_model_and_final_status(pinned_pac
     assert report["install_authorized"] is False
     with pytest.raises(ValueError, match="owner-selected"):
         inspect_policy_b(STATUS + REBOOT_STATUS, ROUTE)
-    with pytest.raises(ValueError, match="Standby verified"):
-        inspect_policy_b(b"Say Hi StackChan\0" + REBOOT_STATUS, OWNER_ROUTE)
+    with pytest.raises(ValueError, match="시험이 끝났어요"):
+        inspect_policy_b(STATUS.split(b"\0")[0] + b"\0" + REBOOT_STATUS, OWNER_ROUTE)
 
 
 @pytest.mark.parametrize("speech_model", [None, "unsupported-model"])

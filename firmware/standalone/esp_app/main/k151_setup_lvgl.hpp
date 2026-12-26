@@ -3,8 +3,10 @@
 #pragma once
 
 #include "setup_screen_model.hpp"
+#include "k151_face_screen.hpp"
 #include "k151_voice_status.hpp"
 #include "owner_unlock.hpp"
+#include "robot_face.hpp"
 #include <atomic>
 #include <optional>
 #include <string_view>
@@ -14,11 +16,12 @@ namespace stackchan::standalone {
 
 class K151LcdPanel;
 class K151OwnerSession;
+enum class K151OwnerStorageStatus : uint8_t { verified, budget_unavailable, save_unverified };
 
 class K151SetupLvgl final {
  public:
   static const char* compiled_link_marker();
-  K151SetupLvgl(const std::atomic_bool& physical_stop) : stop_(physical_stop) {}
+  K151SetupLvgl(const std::atomic_bool& physical_stop) : stop_(physical_stop), screen_(physical_stop) {}
   K151SetupLvgl(const K151SetupLvgl&) = delete;
   K151SetupLvgl& operator=(const K151SetupLvgl&) = delete;
 
@@ -36,21 +39,32 @@ class K151SetupLvgl final {
   bool detach(bool lvgl_lock_held);
   bool attached() const;
   // Pinned LVGL owner only, following voice approval and STOP input handoff.
-  bool present_voice_status(K151VoiceStatus status);
+  bool present_voice_status(K151VoiceStatus status, uint32_t wait_seconds = 0,
+                            RobotFace face = RobotFace::neutral);
+  // A restart code is shown only when the robot will start again by itself.
+  bool present_voice_failure(const char* restart_code = nullptr);
+  bool present_owner_storage_status(K151OwnerStorageStatus status);
 
  private:
   friend class K151ScpsUsbPort;
   friend class K151OwnerSession;
   enum class ReviewResult : uint8_t { waiting, approved, fault };
   enum class ReviewPhase : uint8_t { idle, wait_clear, wait_press, holding, wait_release, closed };
-  enum class SavedSetupScreen : uint8_t { presence, restored };
-  bool present_saved_setup(SavedSetupScreen screen);
+  bool begin_head_setup(bool save_after_pairing);
+  bool present_head_setup_phase(TouchConsentPhase phase);
+  bool present_saved_setup();
+  bool present_installed_setup();
   bool present_model_check();
-  enum class UnlockScreen : uint8_t { enter, enroll, deriving };
+  enum class UnlockScreen : uint8_t { enter, enroll, deriving, enroll_deriving };
+  enum class UnlockFailure : uint8_t {
+    input_timeout, key_preparation, canceled, voice_approval_timeout, key_timeout,
+    installed_settings
+  };
   enum class UnlockChoice : uint8_t { waiting, confirm, cancel, fault };
   bool present_unlock(UnlockScreen screen, const OwnerCode* generated = nullptr);
   UnlockChoice poll_unlock();
   bool finish_unlock(bool restored);
+  bool present_unlock_failure(UnlockFailure failure);
   void clear_unlock();
   bool add_unlock_label(lv_obj_t* screen, const char* label, int x, int y);
   bool begin_pairing_review(uint64_t now_ms, bool lvgl_lock_held);
@@ -59,6 +73,7 @@ class K151SetupLvgl final {
                           bool one_paid_turn = false,
                           std::optional<RebootTrialBoot> reboot_trial = std::nullopt);
   ReviewResult poll_voice_review(uint64_t now_ms, bool lvgl_lock_held);
+  bool approve_unlocked_voice();
   void wait_for_fresh_contact(uint64_t now_ms);
   ReviewResult poll_contact(uint64_t now_ms, bool lvgl_lock_held);
   bool show_final_touch_prompt();
@@ -69,14 +84,17 @@ class K151SetupLvgl final {
   lv_obj_t* title_ = nullptr;
   lv_obj_t* first_ = nullptr;
   lv_obj_t* second_ = nullptr;
+  K151FaceScreen screen_; // Covers the setup labels during a conversation.
   uint64_t last_review_ms_ = 0;
   uint64_t hold_since_ms_ = 0;
   ReviewPhase review_ = ReviewPhase::idle;
   bool sas_visible_ = false;
   bool voice_review_started_ = false;
+  bool owner_storage_pending_ = false;
   bool save_after_pairing_ = false;
   bool voice_approved_ = false;
   std::optional<K151VoiceStatus> voice_status_;
+  uint32_t displayed_wait_seconds_ = 0;
   std::optional<UnlockScreen> unlock_screen_;
   OwnerCodeInput unlock_input_;
   std::array<lv_obj_t*, 37> unlock_labels_{};

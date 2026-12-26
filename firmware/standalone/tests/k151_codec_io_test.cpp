@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Execute actual port against pinned codec headers + no-hardware C ABI doubles.
+#include "turn_trace.hpp"
 #include "bench_gate.hpp"
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_codec_port.hpp"
@@ -185,6 +186,11 @@ bool fail_rx_disable=false;
 bool inject_speaker_tx_pair = false;
 bool switch_off_seen_with_codec_clock = false;
 std::array<std::array<uint8_t, 2>, 16> amp_registers{};
+unsigned amp_resets = 0, muted_on_reads = 0;
+bool probe_cleared = false;
+unsigned task_priority = 5;
+bool speaker_starting = false;  // The SDK call is over; the port alone uses the control.
+std::array<uint8_t, 2> amp_format{0x12, 0x34}, amp_boost{0x06, 0x73};
 unsigned aec_amp_volume_calls = 0;
 std::array<uint8_t, 256> aec_adc_registers{};
 bool aec_adc_enabled = false;
@@ -193,6 +199,29 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
   assert(h==&controls[0] || h==&controls[1]);const bool out=h==&controls[0];
   assert(reg_len==1 && data && n==(out?2:1));
   auto* bytes=static_cast<uint8_t*>(data);
+  if (out && write && reg == 0x00) {
+    // Chip defaults: muted and powered down, with the boost converter allowed.
+    assert(conversation_audio() && bytes[0] == 0x55 && bytes[1] == 0xaa);
+    assert((amp_registers[0x04][1] & 0x43) == 0x03 && (amp_registers[0x05][1] & 0x10));
+    ++amp_resets;
+    amp_registers[0x04] = {0x40, 0x03};
+    amp_registers[0x05] = {0x00, 0x18};
+    amp_registers[0x0c] = {0x00, 0x64};
+    amp_format = {0x14, 0xe8};
+    amp_boost = {0x66, 0x73};
+    return ESP_CODEC_DEV_OK;
+  }
+  if (out && !write && reg >= 0x12 && reg <= 0x14) {
+    assert(conversation_audio() && (amp_registers[0x05][1] & 0x10));
+    bytes[0] = bytes[1] = 0;
+    return ESP_CODEC_DEV_OK;
+  }
+  if (out && (reg == 0x61 || (reg == 0x06 && conversation_audio() && speaker_starting))) {
+    auto& stored = reg == 0x61 ? amp_boost : amp_format;
+    if (write) stored = {bytes[0], bytes[1]};
+    else std::copy(stored.begin(), stored.end(), bytes);
+    return ESP_CODEC_DEV_OK;
+  }
   if (out && reg == 0x06 && aec_amp_format_probe()) {
     auto& format = amp_registers[reg];
     if (!write) {
@@ -292,6 +321,29 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
         if (speaker_clock_us==1000) speaker_clock_us=1570;
         if (speaker_clock_us<2709 || mode=="conversation_audio_persistent_uvls") bytes[0] |= 0x40;
       }
+      // Low supply and boost over-current together, as seen on the robot.
+      if ((mode=="conversation_audio_boost_settles" && power==0x42 && speaker_clock_us<9'000) ||
+          (mode=="conversation_audio_supply_recovers" && power==0x42 && speaker_clock_us<30'000)) {
+        assert(amp_registers[0x05][1] & 0x10);
+        bytes[0] |= 0x48;
+      }
+      if (mode=="conversation_audio_overcurrent_stays" && power==0x42) bytes[0] |= 0x48;
+      if (mode.starts_with("conversation_audio_probe_")) {
+        // Over-current is already shown before the output stage has power.
+        if (power==0x40 && !speaker_unmuted) {
+          assert(amp_registers[0x05][1] & 0x10);
+          speaker_clock_us += 400;
+          ++muted_on_reads;
+          if (mode=="conversation_audio_probe_clears" && muted_on_reads == 4) probe_cleared = true;
+          if (mode=="conversation_audio_probe_other_fault") bytes[1] |= 0x08;
+        }
+        if ((power==0x42 || power==0x40) && !probe_cleared) bytes[0] |= 0x08;
+      }
+      if (mode=="conversation_audio_overcurrent_until_reset" && power==0x42 && !amp_resets) bytes[0] |= 0x08;
+      // Once the output is enabled, the same over-current stops it at once.
+      if (mode=="conversation_audio_overcurrent_enabled" && power==0x40) bytes[0] |= 0x08;
+      // Any other fault still stops at the first reading.
+      if (mode=="conversation_audio_overtemperature" && power==0x42) bytes[1] |= 0x02;
       if (second_reply && power == 0x42 && tx.enabled) {
         if (mode == "conversation_audio_second_uvls") {
           assert(speaker_unmutes == 1 && (amp_registers[0x05][1] & 0x10));
@@ -320,18 +372,19 @@ int ctrl_io(const audio_codec_ctrl_if_t* h,int reg,int reg_len,void* data,int n,
         assert((amp_registers[0x05][1] & 0x10) != 0);
         assert((power == 0x43 && (stored[1] & 0x43) == 0x03) ||
                (power == 0x42 && ((stored[1] & 0x43) == 0x43 ||
-                                  (speaker_unmuted && (stored[1] & 0x43) == 0x40))) ||
+                                  ((speaker_unmuted || mode.starts_with("conversation_audio_probe_")) &&
+                                   (stored[1] & 0x43) == 0x40))) ||
                (power == 0x40 && (stored[1] & 0x43) == 0x42));
         if (mode=="speaker_probe_standby_amplifier_request" && speaker_unmuted && power==0x42)
           return ESP_CODEC_DEV_OK; // Control says success, hardware readback disagrees.
       }
       if (reg == 0x05 && !(bytes[1] & 0x10)) {
         assert(exercise_playback() && tx.enabled && !rx.enabled && !local_stop);
-        assert((amp_registers[0x04][1] & 0x43) == 0x40 && amp_registers[0x0c][0] == 0x60);
+        assert((amp_registers[0x04][1] & 0x43) == 0x40 && amp_registers[0x0c][0] == 0x30);
         speaker_unmuted = true;
         ++speaker_unmutes;
       }
-      if (reg == 0x0c) assert(bytes[0] == 0x60);
+      if (reg == 0x0c) assert(bytes[0] == 0x30); // The driver's first setting; volume is a double.
       stored = {bytes[0], bytes[1]};
       if (reg == 0x05 && (bytes[1] & 0x10) && speaker_unmuted &&
           mode=="speaker_probe_stop_setting_standby")
@@ -358,7 +411,7 @@ int ctrl_read(const audio_codec_ctrl_if_t* h,int reg,int len,void* data,int n){r
 int ctrl_write(const audio_codec_ctrl_if_t* h,int reg,int len,void* data,int n){return ctrl_io(h,reg,len,data,n,true);}
 int ctrl_info(const audio_codec_ctrl_if_t* h,audio_codec_ctrl_info_t* info){assert(ctrl_open(h));info->type=AUDIO_CODEC_CTRL_I2C;return 0;}
 void codec_operation(int i,const char* step) {
-  phase=step;std::array<uint8_t,3> value{0,0,0x5a};auto* c=codec_controls[i];
+  phase=step;speaker_starting=false;std::array<uint8_t,3> value{0,0,0x5a};auto* c=codec_controls[i];
   const bool out=i==0;const int reg=out?0x06:0x43,size=out?2:1;
   // ES7210 update_reg_bit discards read error; SDK gain/close discard codec rc.
   (void)c->read_reg(c,reg,1,value.data(),size);
@@ -366,6 +419,7 @@ void codec_operation(int i,const char* step) {
   if(mode=="mic_only_trial_stop_on_close" && phase=="close")local_stop=true;
   if(out){value[0]^=0xa5;value[1]^=0x5a;}
   (void)c->write_reg(c,reg,1,value.data(),size);assert(value[2]==0x5a);
+  speaker_starting=true;
 }
 bool sdk_open(const audio_codec_data_if_t* h) { assert(h==&base);return base_open; }
 int sdk_enable(const audio_codec_data_if_t* h,esp_codec_dev_type_t type,bool enable) {
@@ -407,7 +461,8 @@ extern "C" int64_t esp_timer_get_time() {
   if(mode=="clock_negative")return -1;
   if(timer_calls==1)return 1000;
   if(mode=="clock_backwards")return 999;
-  return mode=="deadline" || mode=="write_deadline" ? 41001 : mode=="boundary" ? 41000 : 2000;
+  if(mode=="deadline" || mode=="boundary")return mode=="deadline"?401001:401000;
+  return mode=="write_deadline" ? 41001 : 2000;
 }
 extern "C" void* heap_caps_malloc(size_t size,uint32_t caps) {
   assert(question_trial() && size==question_pcm.size()*sizeof(int16_t));
@@ -625,6 +680,12 @@ extern "C" esp_err_t i2s_channel_register_event_callback(i2s_chan_handle_t h,
     assert(callbacks->on_recv && !callbacks->on_sent && !data);
     return mode=="aec_prepare_rx_callback" ? ESP_FAIL : ESP_OK;
   }
+  if (h == &rx) {
+    assert(!mic_only() && callbacks->on_recv_q_ovf && !callbacks->on_recv && !callbacks->on_sent);
+    const auto before = K151CodecPort::lost_blocks();
+    assert(!callbacks->on_recv_q_ovf(h, nullptr, data) && K151CodecPort::lost_blocks() == before + 1);
+    return ESP_OK;
+  }
   assert(!mic_only() && h == &tx && h->alive && !h->enabled);
   assert(callbacks && callbacks->on_sent && data);
   if (exercise_playback()) {
@@ -640,6 +701,8 @@ extern "C" void esp_rom_delay_us(uint32_t us) {
   assert((amp_registers[0x04][1] & 0x43)==0x42 && (amp_registers[0x05][1] & 0x10));
   speaker_clock_us+=us;
 }
+unsigned uxTaskPriorityGet(void*) { return task_priority; }
+void vTaskPrioritySet(void*, unsigned priority) { task_priority = priority; }
 void vTaskDelay(unsigned ticks) {
   assert(!mic_only());
   if (screen_stop_probe() && channels_created==0) {
@@ -828,6 +891,15 @@ extern "C" esp_err_t i2s_channel_read(i2s_chan_handle_t h,void* p,size_t n,size_
     if(mode=="mic_only_trial_clock_backwards")trial_time_us=-1;
     if(mode=="mic_only_trial_window_overrun" && calls==500)++trial_time_us;
   }
+  // Nothing for some waits, or the block in two parts.
+  if(mode=="read_silent" || (mode=="read_waits" && calls<10)) {*bytes=0;return ESP_ERR_TIMEOUT;}
+  if(mode=="read_parts") {
+    static size_t given=0;
+    *bytes=calls==1?n/4:n;
+    auto* part=static_cast<int16_t*>(p);
+    for(size_t i=0;i<*bytes/4;++i,++given) {part[2*i]=static_cast<int16_t>(given-100);part[2*i+1]=900;}
+    return calls==1?ESP_ERR_TIMEOUT:ESP_OK;
+  }
   auto* pcm=static_cast<int16_t*>(p);
   const bool input_counts = mode == "mic_only_trial_input_counts";
   for(size_t i=0;i<std::min(*bytes,n)/4;++i) {
@@ -845,7 +917,7 @@ extern "C" esp_err_t i2s_channel_read(i2s_chan_handle_t h,void* p,size_t n,size_
     esp_codec_dev_sample_info_t fs{16,2,3,24000,0};
     assert(devices[1].data->set_fmt(devices[1].data,ESP_CODEC_DEV_TYPE_IN,&fs)!=0);
   }
-  return mode=="driver_fail"?ESP_ERR_TIMEOUT:ESP_OK;
+  return mode=="driver_fail"?ESP_FAIL:ESP_OK;
 }
 extern "C" esp_err_t i2s_channel_write(i2s_chan_handle_t h,const void* data,size_t n,size_t* bytes,uint32_t ms){
   assert(!mic_only());
@@ -1064,7 +1136,7 @@ int main(int argc,char** argv) {
     K151CodecPort codec;
     assert(codec.prepare(local_owner, local_stop, {true, true}));
     assert(codec.start_aec_reference());
-    assert(!codec.speaker_on_low_volume(local_owner));
+    assert(!codec.speaker_on(local_owner));
     assert(aec_amp_volume_calls == (mode == "aec_prepare_amp_format_valid" ? 1u : 0u));
     const uint16_t expected = mode == "aec_prepare_amp_format_stale_rate" ? 0x3c08 :
         mode == "aec_prepare_amp_format_stale_width" ? 0x3c45 :
@@ -1575,7 +1647,11 @@ int main(int argc,char** argv) {
     }
 
     const bool two_turns = mode.starts_with("conversation_audio_second_");
-    const bool should_play = mode == "conversation_audio_transient_uvls" || two_turns;
+    const bool recovers = mode == "conversation_audio_supply_recovers" ||
+                          mode == "conversation_audio_probe_clears" ||
+                          mode == "conversation_audio_boost_settles" ||
+                          mode == "conversation_audio_overcurrent_until_reset";
+    const bool should_play = mode == "conversation_audio_transient_uvls" || two_turns || recovers;
     assert(audio.playback_begin() == should_play);
     const auto startup = port.speaker_startup();
     if (!should_play) {
@@ -1584,8 +1660,31 @@ int main(int argc,char** argv) {
       if (mode == "conversation_audio_persistent_uvls") {
         assert(startup.stage == Stage::wait_clock &&
                startup.clock_wait_exit == K151ClockWaitExit::protection_active);
-        assert(startup.settling_uvls_us == 570 && startup.clock_ready_after_uvls_us == -1);
+        assert(startup.settling_uvls_us >= 0 && startup.clock_ready_after_uvls_us == -1);
+        assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 3);
         assert(!port.shutdown()); // The original protection fault remains latched.
+      } else if (mode == "conversation_audio_probe_stays" ||
+                 mode == "conversation_audio_probe_other_fault") {
+        const auto trace = TurnTrace::read();
+        const bool stays = mode == "conversation_audio_probe_stays";
+        assert(startup.stage == Stage::wait_clock && startup.protection_flags == 0x0800);
+        assert(trace[size_t(TurnTrace::Part::amp_probe)] == (stays ? 2 : 3));
+        assert(trace[size_t(TurnTrace::Part::amp_probe_us)] < 10'000);
+        assert(muted_on_reads == (stays ? 20 : 1) && task_priority == 5);
+        assert(!port.shutdown());
+      } else if (mode == "conversation_audio_overcurrent_stays") {
+        // Two indicators together never reach the muted output test.
+        assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_probe)] == 0);
+        assert(startup.stage == Stage::wait_clock && startup.protection_flags == 0x4800);
+        assert(!port.shutdown());
+      } else if (mode == "conversation_audio_overcurrent_enabled") {
+        assert(startup.stage == Stage::wait_switching && startup.protection_flags == 0x0800);
+        assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 1);
+        assert(!port.shutdown());
+      } else if (mode == "conversation_audio_overtemperature") {
+        assert(startup.stage == Stage::wait_clock && startup.protection_flags == 0x0002);
+        assert(!amp_resets && TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] == 1);
+        assert(!port.shutdown());
       } else {
         assert(startup.stage == Stage::admission);
         assert(port.shutdown());
@@ -1595,7 +1694,20 @@ int main(int argc,char** argv) {
     }
 
     assert(startup.stage == Stage::none && !rx.enabled && tx.enabled);
-    if (!two_turns)
+    if (recovers)
+      assert(TurnTrace::read()[size_t(TurnTrace::Part::amp_tries)] ==
+             (mode == "conversation_audio_boost_settles" ? 1 :
+              mode == "conversation_audio_probe_clears" ? 3 : 2));
+    if (mode == "conversation_audio_probe_clears") {
+      const auto trace = TurnTrace::read();
+      assert(trace[size_t(TurnTrace::Part::amp_probe)] == 1 && task_priority == 5);
+      assert(trace[size_t(TurnTrace::Part::amp_probe_us)] <= 2'000);
+    }
+    // A reset must leave the driver's settings as they were.
+    if (amp_resets)
+      assert((amp_format == std::array<uint8_t, 2>{0x12, 0x34} &&
+              amp_boost == std::array<uint8_t, 2>{0x06, 0x73} && amp_registers[0x0c][0] == 0x30));
+    if (!two_turns && !recovers)
       assert(startup.settling_uvls_us == 570 && startup.clock_ready_after_uvls_us >= 2000);
     assert(sink.play_pcm24k(reply, static_cast<uint64_t>(speaker_clock_us / 1000)).complete);
     assert(playback_writes == 25 && speaker_peak == 2048 && speaker_eof == 7);
@@ -1679,7 +1791,7 @@ int main(int argc,char** argv) {
     assert(port.prepare_microphone_only(local_owner,local_stop,verified));
     assert(port.prepared() && !rx.enabled && controls_created==1 && created==1);
     assert(!port.prepare(local_owner,local_stop,{true,true}) &&
-           !port.speaker_on_low_volume(local_owner));
+           !port.speaker_on(local_owner));
     if(mode=="mic_only_stop_open") {
       assert(!port.microphone_on() && port.faulted() && !rx.enabled && gains==0);
       assert(!port.shutdown());return 0;
@@ -1799,7 +1911,7 @@ int main(int argc,char** argv) {
   }
   if (mode.starts_with("duplex_board_")) {
     assert(!port.prepare(local_owner, local_stop, {true, true}));
-    assert(port.faulted() && !port.prepared() && !port.speaker_on_low_volume(local_owner));
+    assert(port.faulted() && !port.prepared() && !port.speaker_on(local_owner));
     assert(!port.shutdown() && !bus.alive);
     if (mode=="duplex_board_wrong_pmic" || mode=="duplex_board_wrong_mode") {
       assert(reset_writes==0 && channels_created==0 && output_latch==0xa7);
@@ -1983,7 +2095,10 @@ int main(int argc,char** argv) {
   }
   const bool ok=port.capture_mono_24k(pcm);
   assert(legacy_calls==0);
-  if(mode=="ok" || mode=="boundary" || mode=="disable_fail") {
+  if(mode=="read_silent")assert(calls==10);
+  if(mode=="read_waits")assert(calls==10);
+  if(mode=="read_parts")assert(calls==2);
+  if(mode=="ok" || mode=="boundary" || mode=="read_waits" || mode=="read_parts" || mode=="disable_fail") {
     assert(ok);for(size_t i=0;i<pcm.size();++i)assert(pcm[i]==static_cast<int16_t>(i-100));
     if(mode=="disable_fail"){assert(!port.microphone_off());assert(port.faulted());return 0;}
     assert(port.microphone_off());assert(port.shutdown());

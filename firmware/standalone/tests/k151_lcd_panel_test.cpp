@@ -12,7 +12,9 @@
 #include <driver/gpio.h>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -23,7 +25,7 @@ struct i2c_master_bus_t {};
 struct i2c_master_dev_t { uint16_t address; bool open = false; };
 struct esp_lcd_panel_io_t {};
 struct lv_obj_t {};
-struct lv_event_t { lv_area_t* area; };
+struct lv_event_t { lv_area_t* area; void* user = nullptr; };
 struct lv_display_t {
   void* context;
   uint8_t* buffer;
@@ -38,8 +40,20 @@ i2c_master_bus_t bus, other_bus;
 i2c_master_dev_t touch{0x38}, pmic{0x34}, expander{0x58};
 esp_lcd_panel_io_t lcd_io;
 lv_display_t display{};
-lv_obj_t screen, root;
+lv_obj_t screen, root, canvas;
 std::array<lv_obj_t, 3> labels;
+// The face screen: what the last refresh drew.
+bool canvas_live = false;
+void (*canvas_draw)(lv_event_t*) = nullptr;
+void* canvas_owner = nullptr;
+std::vector<std::string> words;
+unsigned shapes = 0;
+int64_t clock_us = 5'000'000;
+// The drawing task, stepped by hand where a case asks for one.
+bool face_task_available = false;
+bool (*face_step)(void*) = nullptr;
+void* face_context = nullptr;
+bool shows(std::string_view text) { return std::ranges::find(words, text) != words.end(); }
 std::array<lv_obj_t, 37> unlock_labels;
 std::array<std::string_view, unlock_labels.size()> unlock_captions;
 unsigned unlock_label_count = 0;
@@ -59,6 +73,7 @@ unsigned label_count = 0, attach_calls = 0, register_writes = 0, frames = 0;
 unsigned transmitted_rows = 0, acknowledged_stripes = 0;
 std::optional<lv_area_t> partial_area;
 bool rendering_voice_band = false;
+unsigned rendered_bands = 0;
 uint16_t stripe_start = 0, stripe_end = 0;
 void* allocated = nullptr;
 std::vector<int> commands;
@@ -93,6 +108,18 @@ class K151DisplayStop {
     return panel.handoff_stop_input(bus, flag);
   }
 };
+bool K151FaceTask::start(Step step, void* context, uint32_t, const char*) {
+  if (!face_task_available || handle_) return false;
+  face_step = step;
+  face_context = context;
+  handle_ = &screen;
+  return true;
+}
+bool K151FaceTask::stop() {
+  handle_ = nullptr;
+  face_step = nullptr;
+  return true;
+}
 class K151ScpsUsbPort {
  public:
   using Review = K151SetupLvgl::ReviewResult;
@@ -132,13 +159,19 @@ class K151OwnerSession {
     };
     assert(setup.present_unlock(Screen::enroll, &generated));
     assert(unlock_captions[1] == std::string_view(code.data(), code.size()));
+    assert(unlock_captions[2] == "Tap Saved, then lift");
     assert(key(280, 228) == Unlock::waiting); // Held before screen was ready.
     assert(key(280, 228) == Unlock::confirm);
-    assert(setup.present_unlock(Screen::deriving));
-    assert(unlock_captions[1] == "Cancel");
+    assert(setup.present_unlock(Screen::enroll_deriving));
+    assert(unlock_captions[0] == "Saved tap accepted");
+    assert(unlock_captions[1] == "Preparing secure storage");
+    assert(unlock_captions[2] == "Cancel");
     assert(std::ranges::all_of(setup.unlock_input_.code(), [](char c) { return c == '\0'; }));
     assert(sample(0, 0, 0) == Unlock::waiting);
     assert(key(160, 218) == Unlock::cancel);
+    assert(setup.present_unlock_failure(K151SetupLvgl::UnlockFailure::key_preparation));
+    assert(captions[0] == "SETUP NOT SAVED" && captions[1] == "Could not prepare lock key");
+    assert(unlock_label_count == 0);
 
     assert(setup.present_unlock(Screen::enter));
     assert(sample(0, 0, 0) == Unlock::waiting);
@@ -380,15 +413,15 @@ extern "C" esp_err_t esp_lcd_panel_io_tx_param(
       assert(size == 4);
       stripe_start = data[0] * 256 + data[1];
       stripe_end = data[2] * 256 + data[3];
-      assert(stripe_start == transmitted_rows && stripe_end == stripe_start + 9);
+      assert(stripe_start == transmitted_rows && stripe_end >= stripe_start && stripe_end <= stripe_start + 9);
       break;
     case 0x2c:
-      assert(size == 6400 && data == allocated);
+      assert(size == size_t(stripe_end - stripe_start + 1) * 640 && data == allocated);
       assert(data[0] == 0x12 && data[1] == 0x34);
       if (scenario == "initial_spi_error" || (scenario == "sas_spi_error" && frames == 3))
         return ESP_FAIL;
       transmitted_rows = stripe_end + 1;
-      if (scenario == "review_voice_status_stop" && rendering_voice_band && stripe_start == 90)
+      if (scenario == "review_voice_status_stop" && rendering_voice_band)
         stop = true;
       break;
     case 0x29:
@@ -449,7 +482,7 @@ extern "C" lv_obj_t* lv_display_get_screen_active(lv_display_t* disp) {
 }
 extern "C" void lv_obj_invalidate(lv_obj_t* obj) { assert(obj == &screen); }
 extern "C" lv_result_t lv_obj_invalidate_area(const lv_obj_t* obj, const lv_area_t* area) {
-  assert(obj == &screen && area->y1 == 90 && area->y2 == 149 && !partial_area);
+  assert(obj == &screen && area->y1 >= 0 && area->y2 < 240 && area->y1 <= area->y2 && !partial_area);
   partial_area = *area;
   return LV_RESULT_OK;
 }
@@ -457,6 +490,13 @@ extern "C" void lv_refr_now(lv_display_t* disp) {
   ++frames;
   const auto band = std::exchange(partial_area, std::nullopt);
   rendering_voice_band = band.has_value();
+  rendered_bands += rendering_voice_band;
+  if (canvas_live) {
+    words.clear();
+    shapes = 0;
+    lv_event_t draw{nullptr, canvas_owner};
+    canvas_draw(&draw);
+  }
   const int start = band ? band->y1 : 0;
   transmitted_rows = start;
   const int limit = band ? band->y2 + 1 + (scenario == "review_voice_status_spill" ? 10 : 0) :
@@ -466,7 +506,7 @@ extern "C" void lv_refr_now(lv_display_t* disp) {
                      || (scenario == "review_voice_banner_failure" && frames == 7)
                  ? 230 : 240;
   for (int y = start; y < limit; y += 10) {
-    lv_area_t area{11, y, 318, y + 9};
+    lv_area_t area{11, y, 318, std::min(y + 9, limit - 1)};
     lv_event_t event{&area};
     disp->round(&event);
     assert(area.x1 == 0 && area.x2 == 319);
@@ -477,7 +517,7 @@ extern "C" void lv_refr_now(lv_display_t* disp) {
   rendering_voice_band = false;
 }
 extern "C" void lv_draw_sw_rgb565_swap(void* buffer, uint32_t size) {
-  assert(buffer == allocated && size == 3200);
+  assert(buffer == allocated && size && size <= 3200 && size % 320 == 0);
   auto* bytes = static_cast<uint8_t*>(buffer);
   std::swap(bytes[0], bytes[1]);
 }
@@ -490,8 +530,11 @@ extern "C" void lv_display_delete(lv_display_t* disp) {
   lv_open = false;
 }
 extern "C" lv_obj_t* lv_obj_create(lv_obj_t* parent) {
-  assert(parent == &screen && lv_open && !label_count);
-  return &root;
+  assert(parent == &screen && lv_open);
+  if (!label_count) return &root;
+  assert(!canvas_live);
+  canvas_live = true;
+  return &canvas;
 }
 extern "C" lv_obj_t* lv_label_create(lv_obj_t* parent) {
   if (parent == &screen && scenario == "unlock_screen") {
@@ -502,25 +545,69 @@ extern "C" lv_obj_t* lv_label_create(lv_obj_t* parent) {
   return &labels[label_count++];
 }
 extern "C" void lv_obj_delete(lv_obj_t* object) {
-  if (scenario == "unlock_screen" && object != &root) {
+  if (scenario == "unlock_screen" && object != &root && object != &canvas) {
     const auto index = object - unlock_labels.data();
     assert(index >= 0 && index < static_cast<ptrdiff_t>(unlock_labels.size()) && unlock_label_count);
     unlock_captions[index] = {};
     --unlock_label_count;
     return;
   }
+  if (object == &canvas) {
+    assert(canvas_live && lv_open);
+    canvas_live = false;
+    words.clear();
+    return;
+  }
   assert(object == &root && lv_open);
   label_count = 0;
 }
-extern "C" void lv_obj_set_size(lv_obj_t* obj, int32_t, int32_t) { assert(obj == &root); }
+extern "C" void lv_obj_set_size(lv_obj_t* obj, int32_t width, int32_t height) {
+  assert(obj == &root || (obj == &canvas && width == 320 && height == 240));
+}
+extern "C" lv_color_t lv_color_hex(uint32_t value) { return {value}; }
+extern "C" void lv_obj_set_style_bg_color(lv_obj_t*, lv_color_t, unsigned) {}
+extern "C" void lv_obj_set_style_bg_opa(lv_obj_t* obj, lv_opa_t opa, unsigned) {
+  assert(obj == &canvas && opa == LV_OPA_COVER);
+}
+extern "C" void lv_obj_set_style_text_color(lv_obj_t*, lv_color_t, unsigned) {}
+extern "C" void lv_obj_set_style_border_width(lv_obj_t*, int32_t, unsigned) {}
+extern "C" void lv_obj_remove_style_all(lv_obj_t* obj) { assert(obj == &canvas); }
 extern "C" void lv_obj_center(lv_obj_t* obj) { assert(obj == &root); }
 extern "C" void lv_obj_align(lv_obj_t*, lv_align_t, int32_t, int32_t) {}
-extern "C" void lv_obj_set_style_text_font(lv_obj_t* obj, const lv_font_t* font, unsigned) {
-  assert(obj == &labels[1] && font);
+extern "C" void lv_obj_add_event_cb(lv_obj_t* obj, void (*draw)(lv_event_t*), lv_event_code_t code, void* user) {
+  assert(obj == &canvas && code == LV_EVENT_DRAW_MAIN_END && user);
+  canvas_draw = draw;
+  canvas_owner = user;
 }
-namespace stackchan::standalone {
-extern const lv_font_t k151_model_check_font{};
+extern "C" void* lv_event_get_user_data(lv_event_t* event) { return event->user; }
+extern "C" lv_layer_t* lv_event_get_layer(lv_event_t*) { return nullptr; }
+extern "C" void lv_draw_rect_dsc_init(lv_draw_rect_dsc_t* d) { *d = {}; }
+extern "C" void lv_draw_arc_dsc_init(lv_draw_arc_dsc_t* d) { *d = {}; }
+extern "C" void lv_draw_line_dsc_init(lv_draw_line_dsc_t* d) { *d = {}; }
+extern "C" void lv_draw_label_dsc_init(lv_draw_label_dsc_t* d) { *d = {}; }
+extern "C" void lv_draw_rect(lv_layer_t*, const lv_draw_rect_dsc_t*, const lv_area_t* area) {
+  assert(area->x2 >= area->x1 && area->y2 >= area->y1);
+  ++shapes;
 }
+extern "C" void lv_draw_arc(lv_layer_t*, const lv_draw_arc_dsc_t* d) {
+  assert(d->radius && d->width && d->rounded);
+  ++shapes;
+}
+extern "C" void lv_draw_line(lv_layer_t*, const lv_draw_line_dsc_t* d) {
+  assert(d->width);
+  ++shapes;
+}
+extern "C" {
+extern const lv_font_t k151_ui_font_19;
+extern const lv_font_t k151_ui_font_13;
+const lv_font_t k151_ui_font_19{};
+const lv_font_t k151_ui_font_13{};
+}
+extern "C" void lv_draw_label(lv_layer_t*, const lv_draw_label_dsc_t* d, const lv_area_t*) {
+  assert(d->font && d->text && *d->text);
+  words.emplace_back(d->text);
+}
+extern "C" int64_t esp_timer_get_time() { return clock_us; }
 extern "C" void lv_label_set_text(lv_obj_t* label, const char* value) {
   if (scenario == "unlock_screen" && label == &unlock_labels[1]) {
     assert(std::ranges::all_of(std::string_view(value), [](char c) { return c == '*'; }));
@@ -544,12 +631,16 @@ extern "C" void lv_label_set_text_static(lv_obj_t* label, const char* value) {
   if (scenario == "unlock_screen") {
     for (size_t i = 0; i < unlock_labels.size(); ++i)
       if (label == &unlock_labels[i]) { unlock_captions[i] = value; return; }
+    const auto index = label - labels.data();
+    assert(index >= 0 && index < 3);
+    captions[index] = value;
     return;
   }
-  assert(label == &labels[1] && (scenario.starts_with("review_voice_status") ||
-                                 scenario.starts_with("review_voice_trial_") ||
-                                 scenario == "model_check_screen"));
-  captions[1] = value;
+  assert(scenario.starts_with("review_voice_status") ||
+         scenario.starts_with("review_voice_trial_") || scenario == "model_check_screen");
+  const auto index = label - labels.data();
+  assert(index == 1 || (scenario == "review_voice_status" && (index == 0 || index == 2)));
+  captions[index] = value;
 }
 
 int main(int argc, char** argv) {
@@ -602,12 +693,13 @@ int main(int argc, char** argv) {
   assert(!setup.attach(panel, true, false, true));
   assert(!setup.attach(panel, true, true, false));
   assert(setup.attach(panel, true, true, true) && frames == 2 && setup.attached());
+  assert(canvas_live && shows("깨어나는 중") && shapes);
   if (scenario == "model_check_screen") {
     assert(K151OwnerSession::show_model_check(setup) && frames == 3);
-    assert(captions[0] == "VOICE ON HOLD" && captions[1] == "모델 확인 필요");
+    assert(shows("AI 모델 확인이 필요해요") && shows("PC에서 모델 이름과 사용 권한을 확인해 주세요"));
     stop = true;
     assert(!K151OwnerSession::show_model_check(setup) && frames == 3);
-    assert(setup.detach(true) && panel.shutdown());
+    assert(setup.detach(true) && !canvas_live && panel.shutdown());
     check_released();
     return 0;
   }
@@ -676,7 +768,7 @@ int main(int argc, char** argv) {
           assert(captions[0] == "TRIAL: ONE PAID TURN");
         else if (trial == RebootTrialBoot::after_reboot) {
           assert(captions[0] == "TRIAL: TWO PAID TURNS");
-          assert(captions[2] == "Saw Reboot ready?\nHold 1 sec and release");
+          assert(captions[2] == "Saw the restart request?\nHold 1 sec and release");
         } else
           assert(captions[0] == (one_turn ? "PAID VOICE (ONE TURN)" : "PAID OPENAI VOICE"));
         assert(!K151OwnerSession::begin_voice(setup, 2400, true));
@@ -698,12 +790,12 @@ int main(int argc, char** argv) {
           if (trial == RebootTrialBoot::before_reboot) {
             assert(setup.present_voice_status(K151VoiceStatus::connecting));
             assert(setup.present_voice_status(K151VoiceStatus::reboot_ready));
-            assert(captions[1] == "Reboot ready. Power off and on.");
+            assert(shows("전원을 껐다가 다시 켜 주세요"));
           } else {
             assert(setup.present_voice_status(K151VoiceStatus::checking_budget));
-            assert(captions[1] == "Checking saved budget");
+            assert(shows("이전 기록 확인 중"));
             assert(setup.present_voice_status(K151VoiceStatus::budget_verified));
-            assert(captions[1] == "Previous budget verified");
+            assert(shows("이전 기록을 확인했어요"));
           }
         }
         if (scenario.starts_with("review_voice_status")) {
@@ -715,26 +807,65 @@ int main(int argc, char** argv) {
           assert(!setup.present(TouchConsentPhase::consumed, OwnerSetupPhase::ready,
                                 true, false, true));
           assert(setup.present_voice_status(Status::connecting) && transmitted_rows == 240);
-          const auto stripes = acknowledged_stripes;
           const bool normal = scenario == "review_voice_status";
-          assert(setup.present_voice_status(Status::listening) == normal);
-          assert(ft_contact_reads == reads && irq_ack_reads == 2);
-          assert(captions[0] == "STACKCHAN VOICE" && captions[1] == "Say Hi StackChan");
-          if (normal) {
-            assert(transmitted_rows == 150 && acknowledged_stripes == stripes + 6);
-            assert(setup.present_voice_status(Status::listening) && acknowledged_stripes == stripes + 6);
-            assert(setup.present_voice_status(Status::question) && acknowledged_stripes == stripes + 12);
-            assert(captions[1] == "Say your question" && ft_contact_reads == reads);
-            assert(setup.present_voice_status(Status::transcribing));
-            assert(captions[1] == "Transcribing question");
-            assert(setup.present_voice_status(Status::generating));
-            assert(captions[1] == "Generating answer");
-            assert(setup.present_voice_status(Status::synthesizing));
-            assert(captions[1] == "Synthesizing speech");
-            assert(acknowledged_stripes == stripes + 30 && ft_contact_reads == reads);
-          } else {
-            assert(transmitted_rows == (stop ? 100 : 150));
+          assert(canvas_live && shows("와이파이 연결 중") && shows("누르면 멈추고, 다시 누르면 켜져요"));
+          if (!normal) {
+            // A stop or a wrong row count while the state changes ends the screen.
+            assert(!setup.present_voice_status(Status::listening) && rendered_bands);
             assert(!setup.present_voice_status(Status::question));
+          } else {
+            assert(setup.present_owner_storage_status(K151OwnerStorageStatus::verified));
+            assert(shows("설정을 로봇에 저장했어요") && !shows("누르면 멈추고, 다시 누르면 켜져요"));
+            const std::array<std::pair<Status, std::string_view>, 16> states{{
+                {Status::synchronizing_time, "시계 맞추는 중"}, {Status::starting_audio, "들을 준비 하는 중"},
+                {Status::listening, "“자비스” 하고 불러 주세요"}, {Status::awaiting_quiet, "네, 잠깐만요"},
+                {Status::question, "말씀하세요"}, {Status::recording, "듣고 있어요"},
+                {Status::transcribing, "알아듣는 중"}, {Status::generating, "생각하는 중"},
+                {Status::synthesizing, "말할 준비 하는 중"}, {Status::playing, ""}, {Status::returning, ""},
+                {Status::follow_up, "이어서 말씀하셔도 돼요"}, {Status::alarm, "시간이 됐어요!"},
+                {Status::no_question, "못 들었어요. 다시 불러 주세요"},
+                {Status::turn_failed, "답을 못 했어요. 다시 불러 주세요"},
+                {Status::trial_finished, "시험이 끝났어요"}}};
+            for (const auto& [state, text] : states) {
+              const auto full = transmitted_rows;
+              const auto before = rendered_bands;
+              assert(setup.present_voice_status(state) && transmitted_rows == full && rendered_bands > before);
+              assert(text.empty() ? words.size() <= 2 : shows(text)); // Only the hint and the time remain.
+              const auto after = rendered_bands;
+              assert(setup.present_voice_status(state) && rendered_bands == after); // Nothing new to draw.
+            }
+            assert(setup.present_voice_status(Status::budget_wait, 60) && shows("잠깐 쉬는 중 60초"));
+            assert(setup.present_voice_status(Status::budget_wait, 59) && shows("잠깐 쉬는 중 59초"));
+            assert(!setup.present_voice_status(Status::budget_wait) &&
+                   !setup.present_voice_status(Status::listening, 5));
+            // With the task the owner only hands over the state and never draws.
+            assert(!face_step);
+            face_task_available = true;
+            assert(setup.present_voice_status(Status::listening) && face_step);
+            const auto drawn = acknowledged_stripes;
+            assert(setup.present_voice_status(Status::playing, 0, RobotFace::happy));
+            assert(acknowledged_stripes == drawn && shows("“자비스” 하고 불러 주세요"));
+            assert(face_step(face_context) && acknowledged_stripes > drawn && !shows("“자비스” 하고 불러 주세요"));
+            unsigned moved = 0;
+            for (int i = 0; i < 40; ++i) {
+              clock_us += 50'000;
+              const auto count = rendered_bands;
+              assert(face_step(face_context));
+              moved += rendered_bands != count;
+            }
+            assert(moved > 5 && shapes >= 7);
+            // A failure takes the display back and leaves a still picture.
+            assert(setup.present_voice_failure("Code 1-2-3") && !face_step && transmitted_rows == 240);
+            assert(shows("문제가 생겨 곧 다시 시작해요") && shows("Code 1-2-3"));
+            assert(setup.present_voice_failure() && shows("음성 시험이 멈췄어요"));
+            // A step that fails is reported at the next state.
+            assert(setup.present_voice_status(Status::returning) && face_step);
+            assert(setup.present_voice_status(Status::listening));
+            stop = true;
+            assert(!face_step(face_context) && !setup.present_voice_status(Status::question));
+            stop = false;
+            assert(!setup.present_voice_status(Status::question));
+            assert(ft_contact_reads == reads);
           }
         }
       } else {

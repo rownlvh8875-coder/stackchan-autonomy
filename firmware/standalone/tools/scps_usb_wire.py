@@ -45,6 +45,14 @@ _SETUP_FAILURES = {
     5: "device_head_input",
     6: "device_usb_start",
     7: "device_pairing_display",
+    8: "device_hello_create",
+    9: "device_usb_driver",
+    10: "device_hello_write",
+    11: "device_owner_storage",
+    12: "device_head_init_bus",
+    13: "device_head_init_config",
+    14: "device_head_init_clock",
+    15: "device_head_presence_display",
 }
 
 
@@ -64,7 +72,9 @@ class ScpsWireError(ValueError):
 
 
 class ScpsResponseTimeout(ScpsWireError):
-    diagnostic = "response_timeout"
+    def __init__(self, message: str, *, diagnostic: str = "response_timeout"):
+        self.diagnostic = diagnostic
+        super().__init__(message)
 
 
 class ScpsInvalidFrame(ScpsWireError):
@@ -126,11 +136,13 @@ def decode(wire: bytes) -> Frame:
     return Frame(op, payload)
 
 
-def _read_exact(port: SerialLike, length: int, expires_at: float) -> bytes:
+def _read_exact(
+    port: SerialLike, length: int, expires_at: float, *, timeout_reason: str = "response_timeout"
+) -> bytes:
     chunks = bytearray()
     while len(chunks) < length:
         if time.monotonic() >= expires_at:
-            raise ScpsResponseTimeout("USB read deadline expired")
+            raise ScpsResponseTimeout("USB read deadline expired", diagnostic=timeout_reason)
         part = port.read(min(96, length - len(chunks)))
         if not isinstance(part, bytes) or len(part) > length - len(chunks):
             raise ScpsInvalidFrame("invalid serial read")
@@ -148,13 +160,16 @@ def _read_setup_header(port: SerialLike, cutoff: float) -> bytes:
         except ScpsResponseTimeout as exc:
             if seen:
                 raise ScpsInvalidFrame(
-                    "startup data without an initial frame", diagnostic="startup_without_frame"
+                    "startup data without an initial frame",
+                    diagnostic="startup_partial_magic" if matched else "startup_without_frame",
                 ) from exc
             raise
         if octet == MAGIC[matched]:
             matched += 1
             if matched == len(MAGIC):
-                return MAGIC + _read_exact(port, HEADER_BYTES - len(MAGIC), cutoff)
+                return MAGIC + _read_exact(
+                    port, HEADER_BYTES - len(MAGIC), cutoff, timeout_reason="startup_header_timeout"
+                )
         else:
             matched = int(octet == MAGIC[0])
     raise ScpsInvalidFrame(
@@ -167,7 +182,10 @@ def read_one(
 ) -> Frame:
     if not 0 < deadline_seconds <= 135.0:
         raise ScpsWireError("invalid read deadline")
-    cutoff = time.monotonic() + deadline_seconds
+    return _read_before(port, time.monotonic() + deadline_seconds, first_setup_frame)
+
+
+def _read_before(port: SerialLike, cutoff: float, first_setup_frame: bool) -> Frame:
     header = (
         _read_setup_header(port, cutoff)
         if first_setup_frame
@@ -179,7 +197,12 @@ def read_one(
     payload_size = int.from_bytes(header[6:], "little")
     if not _length_allowed(op, payload_size):
         raise ScpsInvalidFrame("invalid declared length", diagnostic="invalid_length")
-    trailer = _read_exact(port, payload_size + CRC_BYTES, cutoff)
+    trailer = _read_exact(
+        port,
+        payload_size + CRC_BYTES,
+        cutoff,
+        timeout_reason="startup_body_timeout" if first_setup_frame else "response_timeout",
+    )
     try:
         return decode(header + trailer)
     except ScpsWireError as exc:
@@ -194,8 +217,22 @@ def write_one(port: SerialLike, frame: Frame) -> None:
         raise ScpsWireError("USB output incomplete; do not retry")
 
 
-def expect(port: SerialLike, expected: Op, seconds: float) -> Frame:
-    frame = read_one(port, seconds, first_setup_frame=expected is Op.DEVICE_HELLO)
+def expect(
+    port: SerialLike, expected: Op, seconds: float, *, repeated_hello: Frame | None = None
+) -> Frame:
+    if repeated_hello is None:
+        frame = read_one(port, seconds, first_setup_frame=expected is Op.DEVICE_HELLO)
+    else:
+        if (
+            expected is not Op.DISPLAY_READY
+            or repeated_hello.op is not Op.DEVICE_HELLO
+            or not 0 < seconds <= 135
+        ):
+            raise ScpsWireError("invalid hello retransmission window")
+        cutoff = time.monotonic() + seconds
+        frame = _read_before(port, cutoff, False)
+        while frame == repeated_hello:
+            frame = _read_before(port, cutoff, False)
     if frame.op is Op.DENIED:
         raise ScpsDeviceDenied("unexpected pairing state")
     if frame.op is Op.LOCAL_SETUP_FAULT:

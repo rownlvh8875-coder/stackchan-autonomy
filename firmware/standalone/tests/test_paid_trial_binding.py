@@ -552,6 +552,7 @@ def test_combined_boot_failure_and_recovery_only_do_not_repeat_paid_trial(reboot
     assert retry.factory_boot_requested
     assert recovered == [
         TrialStep.REBIND_FOR_RESTORE,
+        TrialStep.OBSERVE_TRIAL_BEFORE_RESTORE,
         TrialStep.WRITE_ORIGINAL_OTA1,
         TrialStep.VERIFY_ORIGINAL_OTA1,
         TrialStep.WRITE_PRETRIAL_NVS,

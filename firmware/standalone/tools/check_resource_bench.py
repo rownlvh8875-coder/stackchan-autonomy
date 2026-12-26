@@ -15,17 +15,23 @@ SLOT_OFFSET = 0x510000
 SLOT_BYTES = 5_177_344
 
 
-def inspect_model_image(app: bytes, elf_sha256: str, project: bytes) -> dict:
+def inspect_model_image(
+    app: bytes,
+    elf_sha256: str,
+    project: bytes,
+    model: tuple[bytes, int, str] | None = None,
+) -> dict:
+    prefix, size, digest = model or (PACK_PREFIX, PACK_BYTES, PACK_SHA256)
     envelope, regions = inspect_envelope(app, elf_sha256, project)
-    start = app.find(PACK_PREFIX)
-    if start < 0 or app.find(PACK_PREFIX, start + 1) >= 0:
+    start = app.find(prefix)
+    if start < 0 or app.find(prefix, start + 1) >= 0:
         raise ValueError("missing or ambiguous embedded model")
-    pack = app[start : start + PACK_BYTES]
-    if len(pack) != PACK_BYTES or hashlib.sha256(pack).hexdigest() != PACK_SHA256:
+    pack = app[start : start + size]
+    if len(pack) != size or hashlib.sha256(pack).hexdigest() != digest:
         raise ValueError("embedded model integrity rejected")
     if not any(
         lo <= start
-        and start + PACK_BYTES <= hi
+        and start + size <= hi
         and 0x3C000000 <= address
         and address + hi - lo <= 0x3E000000
         for lo, hi, address in regions
@@ -33,8 +39,8 @@ def inspect_model_image(app: bytes, elf_sha256: str, project: bytes) -> dict:
         raise ValueError("embedded model is not in a DROM segment")
     return {
         **envelope,
-        "model_bytes": PACK_BYTES,
-        "model_sha256": PACK_SHA256,
+        "model_bytes": size,
+        "model_sha256": digest,
         "model_in_readonly_app_segment": True,
     }
 

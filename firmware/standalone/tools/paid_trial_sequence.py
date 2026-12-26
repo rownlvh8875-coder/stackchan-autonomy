@@ -40,6 +40,7 @@ class TrialStep(StrEnum):
     BOOT_AND_RUN_ONE_TURN = "boot_and_run_one_turn"
     BOOT_AND_RUN_REBOOT_TRIAL = "boot_and_run_reboot_trial"
     REBIND_FOR_RESTORE = "rebind_for_restore"
+    OBSERVE_TRIAL_BEFORE_RESTORE = "observe_trial_before_restore"
     WRITE_ORIGINAL_OTA1 = "write_original_ota1"
     VERIFY_ORIGINAL_OTA1 = "verify_original_ota1"
     WRITE_PRETRIAL_NVS = "write_pretrial_nvs"
@@ -98,7 +99,11 @@ def _first_failed(
 
 
 def _restore(
-    perform: Callable[[TrialStep], bool], *, trial_boot_possible: bool, factory_boot_possible: bool
+    perform: Callable[[TrialStep], bool],
+    *,
+    trial_boot_possible: bool,
+    factory_boot_possible: bool,
+    reboot_trial: bool,
 ) -> TrialStep | None:
     # A factory boot may already have legitimately changed NVS. In that state
     # allow verification only, even if an original-range comparison now fails.
@@ -107,10 +112,15 @@ def _restore(
         (TrialStep.WRITE_PRETRIAL_NVS,) if trial_boot_possible and not factory_boot_possible else ()
     )
     record_factory_boot = () if factory_boot_possible else (TrialStep.RECORD_FACTORY_BOOT_INTENT,)
+    failed = _first_failed(perform, (TrialStep.REBIND_FOR_RESTORE,))
+    if failed is not None:
+        return failed
+    if reboot_trial and trial_boot_possible and not factory_boot_possible:
+        # A missing or corrupt receipt must not stop the approved restore.
+        _first_failed(perform, (TrialStep.OBSERVE_TRIAL_BEFORE_RESTORE,))
     return _first_failed(
         perform,
         (
-            TrialStep.REBIND_FOR_RESTORE,
             *restore_ota,
             TrialStep.VERIFY_ORIGINAL_OTA1,
             *restore_nvs,
@@ -124,7 +134,11 @@ def _restore(
 
 
 def recover_paid_trial(
-    perform: Callable[[TrialStep], bool], *, trial_boot_possible: bool, factory_boot_possible: bool
+    perform: Callable[[TrialStep], bool],
+    *,
+    trial_boot_possible: bool,
+    factory_boot_possible: bool,
+    reboot_trial: bool = False,
 ) -> TrialResult:
     """Resume only recovery after the caller validates the durable phase record."""
     return TrialResult(
@@ -133,6 +147,7 @@ def recover_paid_trial(
             perform,
             trial_boot_possible=trial_boot_possible,
             factory_boot_possible=factory_boot_possible,
+            reboot_trial=reboot_trial,
         ),
     )
 
@@ -170,7 +185,10 @@ def run_paid_trial(
             failure = _first_failed(perform, (boot_step,))
     finally:
         recovery_failure = _restore(
-            perform, trial_boot_possible=trial_boot_possible, factory_boot_possible=False
+            perform,
+            trial_boot_possible=trial_boot_possible,
+            factory_boot_possible=False,
+            reboot_trial=reboot_trial,
         )
     return TrialResult(
         install_attempted=True, trial_failure=failure, recovery_failure=recovery_failure

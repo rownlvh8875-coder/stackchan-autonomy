@@ -128,6 +128,9 @@ class NetworkTimeGuard final {
   static constexpr uint64_t kMinPlausibleEpoch = 1700000000ULL;
   static constexpr uint64_t kMaxPlausibleEpoch = 4102444800ULL;
   static constexpr uint64_t kMaxRetryMs = 60000;
+  // From the start of an attempt to an address. The driver has no such limit:
+  // a robot that was let in but never got an address waited 13 minutes.
+  static constexpr uint64_t kMaxAttemptMs = 30000;
 
   bool arm(bool explicit_local_owner, bool have_ram_credentials,
            uint64_t monotonic_ms) {
@@ -163,8 +166,15 @@ class NetworkTimeGuard final {
       fault(); return std::nullopt;
     }
     ++attempt_;
+    attempt_ms_ = now_ms;
     phase_ = ConnectivityPhase::associating;
     return attempt_;
+  }
+  // The attempt should be dropped and reported as disconnected.
+  bool attempt_expired(uint64_t now_ms) const {
+    return (phase_ == ConnectivityPhase::associating ||
+            phase_ == ConnectivityPhase::associated) &&
+           now_ms >= attempt_ms_ && now_ms - attempt_ms_ > kMaxAttemptMs;
   }
   bool associated(uint64_t id, uint64_t now_ms) {
     if (!tick(now_ms) || phase_ != ConnectivityPhase::associating ||
@@ -234,6 +244,7 @@ class NetworkTimeGuard final {
   uint64_t last_ms_ = 0;
   uint64_t due_ms_ = 0;
   uint64_t attempt_ = 0;
+  uint64_t attempt_ms_ = 0;
   uint64_t sync_epoch_ = 0;
   uint64_t sync_ms_ = 0;
   unsigned failures_ = 0;

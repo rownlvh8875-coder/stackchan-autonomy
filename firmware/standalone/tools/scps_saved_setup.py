@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -33,6 +34,31 @@ class _ConnectionPrefix(ctypes.Structure):
         ("profile_name", ctypes.c_wchar * 256),
         ("ssid_size", ctypes.c_uint32),
         ("ssid", ctypes.c_ubyte * 32),
+    ]
+
+
+class _Bss(ctypes.Structure):
+    """WLAN_BSS_ENTRY. Only the name, strength and center frequency are read."""
+
+    _fields_ = [
+        ("ssid_size", ctypes.c_uint32),
+        ("ssid", ctypes.c_ubyte * 32),
+        ("phy_id", ctypes.c_uint32),
+        ("bssid", ctypes.c_ubyte * 6),
+        ("bss_type", ctypes.c_uint32),
+        ("phy_type", ctypes.c_uint32),
+        ("rssi", ctypes.c_int32),
+        ("quality", ctypes.c_uint32),
+        ("in_domain", ctypes.c_ubyte),
+        ("beacon", ctypes.c_uint16),
+        ("timestamp", ctypes.c_uint64),
+        ("host_timestamp", ctypes.c_uint64),
+        ("capability", ctypes.c_uint16),
+        ("frequency_khz", ctypes.c_uint32),
+        ("rate_count", ctypes.c_uint32),
+        ("rates", ctypes.c_uint16 * 126),
+        ("ie_offset", ctypes.c_uint32),
+        ("ie_size", ctypes.c_uint32),
     ]
 
 
@@ -144,3 +170,89 @@ def load_connected_wifi() -> tuple[bytes, str] | None:
     except OSError:
         return None
     return parse_wlan_key(*profile) if profile is not None else None
+
+
+def rank_24ghz(found: list[tuple[bytes, int, int]], connected: bytes | None) -> list[bytes]:
+    """Names seen on 2.4 GHz: the connected one first, then the strongest."""
+    best: dict[bytes, int] = {}
+    for ssid, khz, rssi in found:
+        if ssid and 2_400_000 <= khz < 2_500_000:
+            best[ssid] = max(rssi, best.get(ssid, -200))
+    return sorted(best, key=lambda ssid: (ssid != connected, -best[ssid]))
+
+
+def _nearby(wlan, handle, guid) -> list[tuple[bytes, int, int]] | None:
+    data = ctypes.c_void_p()
+    # Any BSS type, secured networks only.
+    code = wlan.WlanGetNetworkBssList(
+        handle, ctypes.byref(guid), None, 3, 1, None, ctypes.byref(data)
+    )
+    if code != 0 or not data.value:
+        return None  # Windows may withhold the list without location permission.
+    try:
+        count = ctypes.c_uint32.from_address(data.value + 4).value
+        entries = (_Bss * count).from_address(data.value + 8)
+        return [(bytes(e.ssid[: min(e.ssid_size, 32)]), e.frequency_khz, e.rssi) for e in entries]
+    finally:
+        wlan.WlanFreeMemory(data)
+
+
+def _profile_xml(wlan, handle, guid, name: str) -> str | None:
+    xml, flags = ctypes.c_void_p(), ctypes.c_uint32(_WLAN_PROFILE_GET_PLAINTEXT_KEY)
+    code = wlan.WlanGetProfile(
+        handle,
+        ctypes.byref(guid),
+        ctypes.c_wchar_p(name),
+        None,
+        ctypes.byref(xml),
+        ctypes.byref(flags),
+        None,
+    )
+    if code != 0 or not xml.value:
+        return None
+    try:
+        return ctypes.wstring_at(xml.value)
+    finally:
+        wlan.WlanFreeMemory(xml)
+
+
+def load_24ghz_wifi(scan_seconds: float = 4.0) -> list[tuple[bytes, str]] | None:
+    """Saved networks that are now visible on 2.4 GHz, best first.
+
+    None means Windows did not provide the nearby list, so the band is unknown.
+    """
+    if sys.platform != "win32":
+        return None
+    connected = _connected_profile(reveal_key=False)
+    wlan = ctypes.WinDLL("wlanapi.dll", winmode=0x800)
+    version, handle, items = ctypes.c_uint32(), ctypes.c_void_p(), ctypes.c_void_p()
+    if wlan.WlanOpenHandle(2, None, ctypes.byref(version), ctypes.byref(handle)) != 0:
+        return None
+    try:
+        if wlan.WlanEnumInterfaces(handle, None, ctypes.byref(items)) != 0 or not items.value:
+            return None
+        try:
+            count = ctypes.c_uint32.from_address(items.value).value
+            listed = (_Interface * count).from_address(items.value + 8)
+            guids = [_Guid.from_buffer_copy(item.guid) for item in listed]
+        finally:
+            wlan.WlanFreeMemory(items)
+        for guid in guids:
+            wlan.WlanScan(handle, ctypes.byref(guid), None, None, None)
+        time.sleep(scan_seconds)
+        lists = [(guid, _nearby(wlan, handle, guid)) for guid in guids]
+        if all(found is None for _, found in lists):
+            return None
+        usable = []
+        for guid, found in lists:
+            for ssid in rank_24ghz(found or [], connected[0] if connected else None):
+                try:
+                    xml = _profile_xml(wlan, handle, guid, ssid.decode())
+                except UnicodeDecodeError:
+                    continue
+                wifi = parse_wlan_key(ssid, xml) if xml else None
+                if wifi and wifi not in usable:
+                    usable.append(wifi)
+        return usable
+    finally:
+        wlan.WlanCloseHandle(handle, None)

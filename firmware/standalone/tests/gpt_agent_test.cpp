@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: MIT
+// Offline agent state, notes storage and turn recovery. No network or device.
+#include "alarm_chime.hpp"
+#include "gpt_agent.hpp"
+#include "standalone_core.hpp"
+
+#undef NDEBUG
+#include <cassert>
+#include <iostream>
+
+using namespace stackchan::standalone;
+
+struct Kv final : AtomicKv {
+  std::vector<uint8_t> data;
+  bool fail_commit = false, lose_write = false, fail_read = false;
+  int commits = 0;
+  std::vector<uint8_t> volume;
+  ReadValue read(std::string_view key, size_t max) override {
+    if (key == "agent_volume") {
+      assert(max == 2);
+      return volume.empty() ? ReadValue{ReadCode::missing, {}} : ReadValue{ReadCode::found, volume};
+    }
+    assert(key == "agent_notes" && max == agent::kMaxNotesBytes);
+    if (fail_read) return {ReadCode::failure, {}};
+    return data.empty() ? ReadValue{ReadCode::missing, {}} : ReadValue{ReadCode::found, data};
+  }
+  bool commit(std::string_view key, std::span<const uint8_t> bytes) override {
+    if (key == "agent_volume") {
+      if (!fail_commit) volume.assign(bytes.begin(), bytes.end());
+      return !fail_commit;
+    }
+    assert(key == "agent_notes" && bytes.size() <= agent::kMaxNotesBytes);
+    ++commits;
+    if (fail_commit) return false;
+    if (!lose_write) data.assign(bytes.begin(), bytes.end());
+    return true;
+  }
+};
+
+constexpr uint64_t kNow = 1798087080; // 2026-12-24 13:38 KST
+
+static std::string ask(GptAgent& a, std::string_view q, uint64_t ms = 1000) {
+  auto body = a.request_body("gpt-test", q, ms, kNow);
+  assert(body);
+  return *body;
+}
+static AgentReply say(std::string text) {
+  AgentReply r;
+  r.speech = std::move(text);
+  return r;
+}
+static bool has(const std::string& s, std::string_view part) { return s.find(part) != s.npos; }
+
+static void speech_cleanup() {
+  using agent::speakable;
+  assert(speakable("**맑음**입니다.\n기온은 `3도`예요. 😀", 120) == "맑음입니다. 기온은 3도예요.");
+  assert(speakable("비가 와요 ([기상청](https://a.kr/x)).", 120) == "비가 와요.");
+  assert(speakable("[기상청](https://a.kr) 발표", 120) == "기상청 발표");
+  assert(speakable("보기 https://a.kr/b 끝", 120) == "보기 끝");
+  assert(speakable("눈\xee\x88\x80" "cite\xee\x88\x82turn0\xee\x88\x81 와요", 120) == "눈 와요");
+  assert(speakable("첫 문장입니다. 둘째 문장은 조금 깁니다.", 12) == "첫 문장입니다.");
+  assert(speakable("아주 긴 한 문장이 계속 이어진다", 10) == "아주 긴 한");
+  assert(speakable("bad \xed\xa0\x80", 120).empty() && speakable("\xf0\x9f", 120).empty());
+  assert(speakable("  \n ", 120).empty());
+  std::string longest;
+  for (int i = 0; i < 400; ++i) longest += "가";
+  assert(valid_bounded_utf8(speakable(longest, agent::kMaxSpokenChars), agent::kMaxSpokenChars));
+  assert(agent::korea_time(kNow) == "2026-12-24 목요일 13:38");
+  assert(agent::korea_time(1709218800) == "2024-03-01 금요일 00:00");
+}
+
+static void context() {
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  auto body = ask(a, "대전 \"날씨\" 알려줘");
+  for (const auto part : {R"("store":false)", R"("type":"web_search")", R"("strict":true)",
+                          R"("max_tool_calls":2)", R"("effort":"low")", R"(대전 \"날씨\" 알려줘)",
+                          "2026-12-24 목요일 13:38", "저장된 메모: 없음"}) assert(has(body, part));
+  assert(!has(body, R"("role":"assistant")"));
+  assert(a.accept(say("맑고 3도예요."), 2000) == "맑고 3도예요." && a.turns() == 1);
+  assert(!a.accept(say("중복"), 2000)); // One reply per request.
+  body = ask(a, "그럼 부산은?", 3000);
+  assert(has(body, "대전") && has(body, R"("role":"assistant","content":"맑고 3도예요.")"));
+
+  // A failed request leaves no half turn behind.
+  body = ask(a, "다시", 4000);
+  assert(!has(body, "그럼 부산은?") && a.turns() == 1);
+  assert(!a.accept(say(""), 4000) && a.turns() == 1);
+  for (int i = 0; i < 9; ++i) {
+    (void)ask(a, "질문" + std::to_string(i), 5000);
+    assert(a.accept(say("답."), 5000));
+  }
+  assert(a.turns() == agent::kMaxTurns);
+  body = ask(a, "마지막", 5000);
+  assert(!has(body, "질문2") && has(body, "질문3") && has(body, "질문8"));
+  // Idle and clock rollback both start over.
+  body = ask(a, "새 질문", 5000 + agent::kIdleMs);
+  assert(!has(body, "질문8") && a.turns() == 0);
+  assert(a.accept(say("네."), 700000) && a.turns() == 1);
+  (void)ask(a, "이전 시각", 10);
+  assert(a.turns() == 0);
+  auto bye = say("다음에 또 만나요.");
+  bye.end_conversation = true;
+  assert(a.accept(bye, 20) && a.turns() == 0);
+  assert(!a.request_body("bad\nmodel", "질문", 1, kNow) && !a.request_body("m", "", 1, kNow));
+
+  (void)ask(a, "못 들은 답", 25);
+  assert(a.accept(say("안 들림."), 25) && a.turns() == 1);
+  a.drop_unheard_turn();
+  a.drop_unheard_turn();
+  assert(a.turns() == 0 && !has(ask(a, "다시", 26), "안 들림"));
+
+  // The largest admitted conversation still fits the transport bound.
+  std::string big;
+  for (int i = 0; i < 500; ++i) big += "\xf0\x9f\x98\x80";
+  for (int i = 0; i < 8; ++i) { (void)ask(a, big, 30); assert(a.accept(say(std::string(200, 'a')), 30)); }
+  assert(ask(a, big, 30).size() <= httpwire::kMaxPreparedJsonBytes);
+}
+
+static void notes() {
+  Kv kv;
+  {
+    GptAgent a;
+    a.attach(kv);
+    auto r = say("기억할게요.");
+    r.action = AgentMemoryAction::remember;
+    r.note = "집은 노원구";
+    // Search results cannot write notes without the owner's own words.
+    (void)ask(a, "오늘 뉴스 알려줘");
+    assert(a.accept(r, 1) != "기억할게요." && kv.commits == 0 && a.notes().empty());
+    (void)ask(a, "집은 노원구라고 기억해 줘");
+    assert(a.accept(r, 1) == "기억할게요." && a.notes().size() == 1);
+    (void)ask(a, "집은 노원구라고 기억해 줘");
+    assert(a.accept(r, 1) && a.notes().size() == 1 && kv.commits == 1); // No duplicate wear.
+    r.note = "커피를 좋아함";
+    (void)ask(a, "커피 좋아하는 것도 저장해");
+    assert(a.accept(r, 1) && a.notes().size() == 2);
+  }
+  GptAgent a; // After a reboot
+  a.attach(kv);
+  assert(has(ask(a, "내 집 어디야?"), "1. 집은 노원구") && a.turns() == 0);
+  auto forget = say("지웠어요.");
+  forget.action = AgentMemoryAction::forget;
+  forget.note_number = 7;
+  (void)ask(a, "그거 지워 줘");
+  assert(a.accept(forget, 1) != "지웠어요." && a.notes().size() == 2);
+  forget.note_number = 1;
+  (void)ask(a, "집 메모 지워 줘");
+  assert(a.accept(forget, 1) == "지웠어요." && a.notes().size() == 1 && a.turns() == 0);
+  assert(a.notes()[0] == "커피를 좋아함");
+
+  auto more = say("기억했어요.");
+  more.action = AgentMemoryAction::remember;
+  for (auto* fault : {&kv.fail_commit, &kv.lose_write}) {
+    *fault = true;
+    more.note = "저장 실패";
+    (void)ask(a, "기억해");
+    assert(a.accept(more, 1) == "메모를 저장하지 못했어요." && a.notes().size() == 1);
+    *fault = false;
+  }
+  for (int i = 0; i < 40; ++i) {
+    more.note = "번호 " + std::to_string(i) + " 가나다라마바사아자차카타파하가나다라마바사아자차카타";
+    (void)ask(a, "기억해");
+    assert(a.accept(more, 1));
+  }
+  assert(a.notes().size() <= agent::kMaxNotes && kv.data.size() <= agent::kMaxNotesBytes);
+  assert(has(ask(a, "뭐 기억해?"), "저장된 메모:"));
+
+  // Damage is not silently replaced, but the owner may clear everything.
+  kv.data[7] ^= 1;
+  GptAgent damaged;
+  damaged.attach(kv);
+  assert(!damaged.notes_available() && has(ask(damaged, "안녕"), "읽을 수 없음"));
+  const auto before = kv.data;
+  (void)ask(damaged, "기억해");
+  assert(damaged.accept(more, 1) != "기억했어요." && kv.data == before);
+  auto clear = say("모두 지웠어요.");
+  clear.action = AgentMemoryAction::forget_all;
+  (void)ask(damaged, "메모 전부 삭제해");
+  assert(damaged.accept(clear, 1) == "모두 지웠어요." && damaged.notes_available() &&
+         damaged.notes().empty() && kv.data.size() == 9);
+  damaged.end_session();
+  assert(!damaged.attached());
+
+  assert(agent::decode_notes(agent::encode_notes({"가", "나"}))->size() == 2);
+  auto wire = agent::encode_notes({"가"});
+  wire.resize(wire.size() - 1);
+  assert(!agent::decode_notes(wire));
+}
+
+static void loudness() {
+  Kv kv;
+  const auto level = [&kv] { GptAgent robot; robot.attach(kv); return robot.volume(); };
+  GptAgent a;
+  a.attach(kv);
+  assert(a.volume() == speaker::kDefaultLevel);
+  auto r = say("소리를 키웠어요.");
+  r.volume = 9;
+  assert(has(ask(a, "소리 좀 키워 줘"), "지금은 7단계다"));
+  assert(a.accept(r, 1000) == "소리를 키웠어요." && a.volume() == 9 && level() == 9);
+  assert(has(ask(a, "소리 줄여 줘"), "지금은 9단계다"));
+  // A timer and the loudness may come in one sentence.
+  r.volume = 4;
+  r.timer = AgentTimerAction::set;
+  r.timer_seconds = 60;
+  assert(a.accept(r, 1000) && a.volume() == 4 && level() == 4 && a.timer_due(61'000));
+  r.timer = AgentTimerAction::none;
+  // Only the owner's own words may change it, and only to a real step.
+  (void)ask(a, "오늘 날씨 어때");
+  r.volume = 10;
+  assert(has(*a.accept(r, 1000), "소리 키워 줘") && a.volume() == 4);
+  (void)ask(a, "소리 백으로 해 줘");
+  r.volume = 255;
+  assert(has(*a.accept(r, 1000), "10단계까지") && a.volume() == 4 && level() == 4);
+  // Used at once, but never reported as kept when the write failed.
+  kv.fail_commit = true;
+  (void)ask(a, "더 크게 말해 줘");
+  r.volume = 6;
+  assert(has(*a.accept(r, 1000), "저장하지 못해서") && a.volume() == 6 && level() == 4);
+  for (const std::vector<uint8_t>& broken : {std::vector<uint8_t>{7}, {0, 255}, {11, 244}, {5, 5}}) {
+    kv.volume = broken;
+    assert(level() == speaker::kDefaultLevel);
+  }
+}
+
+static void extras() {
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  assert(!a.conversation_open() && !a.timer_due(~0ULL));
+  auto body = ask(a, "안녕");
+  assert(has(body, R"("timer")") && has(body, R"("surprised")") && !has(body, "부르는 말 없이"));
+  auto r = say("3분 뒤에 알려 드릴게요.");
+  r.face = RobotFace::happy;
+  r.timer = AgentTimerAction::set;
+  r.timer_seconds = 180;
+  assert(a.accept(r, 10'000) && a.face() == RobotFace::happy && a.conversation_open());
+  a.question_opened(true);
+  body = ask(a, "얼마나 남았어?", 70'000);
+  assert(has(body, "진행 중인 타이머: 120초 남음") && has(body, "부르는 말 없이"));
+  // Speech that was not for the robot gets no answer and closes the window.
+  auto ignored = say("");
+  ignored.end_conversation = true;
+  assert(!a.accept(ignored, 70'000) && !a.conversation_open());
+  assert(!a.timer_due(189'999) && a.timer_due(190'000) && !a.timer_due(190'001));
+
+  a.question_opened(false);
+  assert(!has(ask(a, "타이머 취소", 200'000), "부르는 말 없이"));
+  r.timer = AgentTimerAction::cancel;
+  assert(a.accept(r, 200'000) == "지금 맞춰진 타이머가 없어요.");
+  r.timer = AgentTimerAction::set;
+  for (const uint32_t bad : {0U, 4U, 43'201U}) {
+    r.timer_seconds = bad;
+    (void)ask(a, "타이머", 200'000);
+    assert(a.accept(r, 200'000) == "타이머는 5초에서 12시간 사이로 맞출 수 있어요.");
+    assert(!a.timer_due(~0ULL));
+  }
+  r.timer_seconds = 60;
+  (void)ask(a, "1분", 200'000);
+  assert(a.accept(r, 200'000));
+  r.timer_seconds = 5;
+  (void)ask(a, "아니 5초", 201'000);
+  assert(a.accept(r, 201'000) && a.timer_due(206'000) && !a.timer_due(270'000)); // Replaced.
+  (void)ask(a, "5초", 300'000);
+  assert(a.accept(r, 300'000) && a.conversation_open());
+  a.drop_unheard_turn();
+  assert(!a.conversation_open());
+  a.end_session();
+  assert(!a.timer_due(~0ULL));
+
+  const auto chime = alarm_chime();
+  assert(chime.size() == 57'600 && chime.front() == 0 && chime.back() == 0);
+  assert(std::ranges::all_of(chime, [](int v) { return v <= kAlarmPeak && v >= -kAlarmPeak; }));
+  assert(std::ranges::any_of(chime, [](int v) { return v > kAlarmPeak / 2; }));
+
+  // The owner's rate choice changes only the one-minute window.
+  auto ledger = BudgetLedger::fresh();
+  const auto save = [](auto) { return true; };
+  for (int i = 0; i < 6; ++i) assert(ledger.reserve(kNow + i, true, save, 6));
+  assert(!ledger.reserve(kNow + 6, true, save, 6) && ledger.wait_seconds(kNow + 6, 6) == 54U);
+  for (int i = 6; i < 30; ++i) assert(ledger.reserve(kNow + 10 * i, true, save, 6));
+  assert(!ledger.reserve(kNow + 1000, true, save, 6)); // Hourly limit
+}
+
+static void recovery() {
+  const auto thinking = [] {
+    Session s;
+    s.boot(0, true, true);
+    s.cloud_enable(true);
+    const auto epoch = *s.wake(10);
+    assert(s.speech_started(20, epoch) && s.recorded(30, epoch, true, true, true));
+    assert(s.transcribed(40, epoch, true) && s.state() == State::think);
+    return s;
+  };
+  auto s = thinking();
+  const auto epoch = s.epoch();
+  assert(!s.thought(50, epoch, false) && s.state() == State::error && s.cloud_failed());
+  assert(s.recover_cloud_failure(60) && s.state() == State::cooldown && !s.cloud_failed());
+  assert(!s.thought(70, epoch, true)); // A late reply is inert.
+  s.tick(2559);
+  assert(s.state() == State::cooldown && !s.wake(2559));
+  assert(s.wake(2560) && !s.recover_cloud_failure(2561));
+
+  s = thinking();
+  s.tick(30040);
+  assert(s.cloud_failed()); // Stage deadline
+  s = thinking();
+  s.tick(39);
+  assert(s.state() == State::error && !s.recover_cloud_failure(100)); // Clock rollback
+  s = thinking();
+  (void)s.thought(50, s.epoch(), false);
+  s.stop();
+  assert(!s.recover_cloud_failure(60) && s.state() == State::stopped);
+  s = thinking();
+  assert(s.thought(50, s.epoch(), true) && s.synthesized(60, s.epoch(), true));
+  assert(!s.played(70, s.epoch(), false) && !s.recover_cloud_failure(80)); // Speaker fault
+}
+
+int main() {
+  speech_cleanup();
+  context();
+  notes();
+  extras();
+  loudness();
+  recovery();
+  std::cout << "GPT agent offline PASS\n";
+}

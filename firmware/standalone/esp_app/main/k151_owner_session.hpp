@@ -7,6 +7,7 @@
 #include "k151_scps_usb.hpp"
 #include "k151_setup_lvgl.hpp"
 #include "k151_voice_handoff.hpp"
+#include "setup_startup_evidence.hpp"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -20,7 +21,7 @@ class K151OwnerSession final {
  public:
   enum class Step {
     idle, head_touch, pairing, unlock_input, unlock_deriving, ready, voice_review, voice_ready,
-    model_check, stopped, fault
+    model_check, unlock_failed, stopped, fault
   };
   enum class StartupStage : unsigned {
     idle = 0, preconditions = 1, owner_task = 2, board_bus = 3, lvgl = 4,
@@ -37,8 +38,15 @@ class K151OwnerSession final {
   // Optional continuous-setup store must come from a verified local provider
   // and outlive the session. With no provider, use the existing RAM-only path.
   bool start(bool exact_board_verified, bool physical_lcd_verified,
-             SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr);
+             SavedOwnerCredentials* saved = nullptr, OwnerUnlockPort* unlock = nullptr,
+             SetupStartupObserver observe_startup = {}, bool continuous_setup = false,
+             DeviceProvisionPort* provision = nullptr);
+  // Valid only when this boot used settings installed over USB.
+  std::optional<DeviceSettings> installed_settings() const {
+    return provisioned_ ? std::optional(settings_) : std::nullopt;
+  }
   StartupStage startup_stage() const { return startup_stage_; }
+  HeadInitEvidence head_init_evidence(bool released) const;
   std::optional<scpswire::SetupFailure> early_setup_failure() const { return early_setup_failure_; }
   // Called by the pinned owner task with the approved deployment scope, only
   // after the encrypted USB session closed. The local display is the sole
@@ -59,6 +67,8 @@ class K151OwnerSession final {
  private:
   bool on_owner_task() const;
   Step poll_unlock(uint64_t now);
+  Step fail_unlock(K151SetupLvgl::UnlockFailure failure, uint64_t now);
+  void record_startup();
   Step abort_setup(std::optional<scpswire::SetupFailure> diagnosis = std::nullopt);
 
   const std::atomic_bool& stop_;
@@ -84,12 +94,19 @@ class K151OwnerSession final {
   bool lcd_verified_ = false;
   bool handoff_taken_ = false;
   bool restored_setup_ = false;
+  bool continuous_setup_ = false;
+  bool direct_unlock_ = false;
   bool unlock_enrolling_ = false;
+  bool provisioned_ = false;
+  DeviceSettings settings_{};
   bool allow_first_budget_ = false;
   bool one_paid_turn_ = false;
   bool bus_release_unverified_ = false;
   Step step_ = Step::idle;
   StartupStage startup_stage_ = StartupStage::idle;
+  TouchConsentPhase head_setup_phase_ = TouchConsentPhase::hold;
+  SetupStartupObserver observe_startup_;
+  SetupStartupEvidence startup_evidence_;
   std::optional<scpswire::SetupFailure> early_setup_failure_;
 };
 

@@ -1,0 +1,11 @@
+# Written next to these scripts when they run from .local/agent.
+owner_policy.py
+private/
+review*/
+backup/
+b/
+ops/
+src/
+*.log
+*.json
+*.txt

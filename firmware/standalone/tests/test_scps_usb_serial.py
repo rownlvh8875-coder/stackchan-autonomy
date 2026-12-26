@@ -168,6 +168,40 @@ def test_bytes_before_display_ready_remain_a_protocol_error():
         wire.expect(port, Op.DISPLAY_READY, 20)
 
 
+@pytest.mark.parametrize("same", [True, False])
+def test_continuous_setup_accepts_only_identical_hello_resends(same):
+    port = FakePort()
+    original_write = port.write
+
+    def write(data):
+        if decode(data).op is Op.PC_HELLO:
+            hello = port.device.device_hello if same else bytes(86)
+            port.rx.extend(encode(Frame(Op.DEVICE_HELLO, hello)))
+            port.rx.extend(encode(Frame(Op.DEVICE_HELLO, hello)))
+        return original_write(data)
+
+    port.write = write
+
+    def action():
+        return run_pairing(
+            port,
+            text_input=lambda _: port.sas,
+            say=lambda _: None,
+            load_wifi=lambda: (b"synthetic-wifi", "synthetic-password"),
+            load_api_key=lambda: "synthetic-openai-key",
+            speech_model=MODEL,
+            continuous=True,
+        )
+
+    if same:
+        assert action()
+        assert [frame.op for frame in port.writes] == [Op.PC_HELLO, Op.SEALED]
+    else:
+        with pytest.raises(ScpsWireError):
+            action()
+        assert [frame.op for frame in port.writes] == [Op.PC_HELLO, Op.STOP]
+
+
 def test_first_frame_header_shares_the_startup_prefix_deadline(monkeypatch):
     port = FakePort()
     port.rx[:0] = b"x" * 15
@@ -177,6 +211,42 @@ def test_first_frame_header_shares_the_startup_prefix_deadline(monkeypatch):
     with pytest.raises(wire.ScpsResponseTimeout):
         wire.expect(port, Op.DEVICE_HELLO, 20)
     assert not port.writes
+
+
+@pytest.mark.parametrize("hello_at", [None, 19.75, 20.25], ids=["absent", "in-time", "late"])
+def test_first_hello_arrival_against_the_existing_twenty_second_window(monkeypatch, hello_at):
+    port = FakePort()
+    queued = bytes(port.rx)
+    port.rx[:] = b"synthetic startup data\r\n"
+    now = 0.0
+    arrived = False
+    original_read = port.read
+
+    def read(size):
+        nonlocal now, arrived
+        if hello_at is not None and now >= hello_at and not arrived:
+            port.rx.extend(queued)
+            arrived = True
+        result = original_read(size)
+        if not result:
+            now += 0.25
+        return result
+
+    monkeypatch.setattr(port, "read", read)
+    monkeypatch.setattr(wire, "time", SimpleNamespace(monotonic=lambda: now))
+    if hello_at == 19.75:
+        assert wire.expect(port, Op.DEVICE_HELLO, 20).op is Op.DEVICE_HELLO
+        assert arrived and now == hello_at and not port.writes
+        return
+
+    def unexpected_input(_):
+        pytest.fail("consulted local credentials without receiving the first frame")
+
+    with pytest.raises(wire.ScpsInvalidFrame) as rejected:
+        run_pairing(port, text_input=unexpected_input, hidden_input=unexpected_input)
+    assert rejected.value.diagnostic == "startup_without_frame"
+    assert now == 20 and not arrived
+    assert [frame.op for frame in port.writes] == [Op.STOP]
 
 
 @pytest.mark.parametrize("matches", [True, False])
@@ -401,12 +471,23 @@ def test_cli_cues_head_touch_only_after_opening_without_reset(monkeypatch, open_
         ("timeout", "device_hello", "response_timeout", [Op.STOP]),
         ("io_error", "device_hello", "serial_io", [Op.STOP]),
         ("prefix_limit", "device_hello", "startup_prefix_limit", [Op.STOP]),
-        ("partial_prefix", "device_hello", "startup_without_frame", [Op.STOP]),
+        ("prefix_only", "device_hello", "startup_without_frame", [Op.STOP]),
+        ("partial_magic", "device_hello", "startup_partial_magic", [Op.STOP]),
+        ("partial_header", "device_hello", "startup_header_timeout", [Op.STOP]),
+        ("partial_body", "device_hello", "startup_body_timeout", [Op.STOP]),
         ("bad_version", "device_hello", "invalid_header", [Op.STOP]),
         ("bad_length", "device_hello", "invalid_length", [Op.STOP]),
         ("bad_crc", "device_hello", "invalid_body", [Op.STOP]),
         ("sensor_read", "device_hello", "device_sensor_read", [Op.STOP]),
         ("usb_start", "device_hello", "device_usb_start", [Op.STOP]),
+        ("hello_create", "device_hello", "device_hello_create", [Op.STOP]),
+        ("usb_driver", "device_hello", "device_usb_driver", [Op.STOP]),
+        ("hello_write", "device_hello", "device_hello_write", [Op.STOP]),
+        ("owner_storage", "device_hello", "device_owner_storage", [Op.STOP]),
+        ("head_init_bus", "device_hello", "device_head_init_bus", [Op.STOP]),
+        ("head_init_config", "device_hello", "device_head_init_config", [Op.STOP]),
+        ("head_init_clock", "device_hello", "device_head_init_clock", [Op.STOP]),
+        ("head_presence_display", "device_hello", "device_head_presence_display", [Op.STOP]),
         ("bad_fault_code", "device_hello", "invalid_body", [Op.STOP]),
         (None, "display_ready", "device_denied", [Op.PC_HELLO, Op.STOP]),
     ],
@@ -434,17 +515,35 @@ def test_cli_distinguishes_early_pairing_failures_without_exposing_details(
     port = Serial()
     if hello_failure == "prefix_limit":
         port.rx[:0] = b"x" * 2049
-    elif hello_failure == "partial_prefix":
+    elif hello_failure == "prefix_only":
+        port.rx[:] = b"synthetic-rx-only\x01"
+    elif hello_failure == "partial_magic":
         port.rx[:] = b"synthetic-rx-only\x01SCP"
+    elif hello_failure == "partial_header":
+        port.rx[:] = b"synthetic-rx-only\x01SCPW\x01"
+    elif hello_failure == "partial_body":
+        del port.rx[-1:]
     elif hello_failure == "bad_version":
         port.rx[4] ^= 1
     elif hello_failure == "bad_length":
         port.rx[6] += 1
     elif hello_failure == "bad_crc":
         port.rx[-1] ^= 1
-    elif hello_failure in ("sensor_read", "usb_start", "bad_fault_code"):
-        reason_byte = {"sensor_read": 4, "usb_start": 6, "bad_fault_code": 255}[hello_failure]
-        packet = b"SCPW\x01\x09\x01\x00" + bytes([reason_byte])
+    fault_code = {
+        "sensor_read": 4,
+        "usb_start": 6,
+        "hello_create": 8,
+        "usb_driver": 9,
+        "hello_write": 10,
+        "owner_storage": 11,
+        "head_init_bus": 12,
+        "head_init_config": 13,
+        "head_init_clock": 14,
+        "head_presence_display": 15,
+        "bad_fault_code": 255,
+    }.get(hello_failure)
+    if fault_code is not None:
+        packet = b"SCPW\x01\x09\x01\x00" + bytes([fault_code])
         port.rx = bytearray(packet + zlib.crc32(packet).to_bytes(4, "little"))
     monkeypatch.setitem(
         sys.modules, "serial", SimpleNamespace(Serial=lambda **_: port, SerialException=OSError)
@@ -456,11 +555,44 @@ def test_cli_distinguishes_early_pairing_failures_without_exposing_details(
     assert cli.main(["--port", "COM3", "--interactive", "--failure-receipt", str(receipt)]) == 1
     output = capsys.readouterr().out
     assert f"Pairing failed at {stage} ({reason})." in output
+    assert ("status line under SETUP PRESENCE or USB SETUP" in output) is (stage == "device_hello")
     assert "internal test detail" not in output
     assert "synthetic-rx-only" not in output
     assert "PC pairing code" not in output
     assert json.loads(receipt.read_text(encoding="utf-8")) == {"stage": stage, "reason": reason}
     assert [frame.op for frame in port.writes] == sent
+
+
+def test_first_hello_uses_one_deadline_through_body(monkeypatch):
+    # The header arrives at 19 s. A new body deadline would accept the late CRC.
+    hello = encode(Frame(Op.DEVICE_HELLO, bytes(86)))
+
+    class Port:
+        now = 0.0
+
+        def read(self, size):
+            if self.now < 19:
+                self.now = min(19, self.now + 0.2)
+                return b""
+            if self.now >= 20.1:
+                offset = 8
+            else:
+                offset = self.header_offset
+                if offset == 8:
+                    self.now += 0.2
+                    return b""
+            result = hello[offset : offset + size]
+            self.header_offset += len(result)
+            return result
+
+        header_offset = 0
+
+    port = Port()
+    monkeypatch.setattr(wire, "time", SimpleNamespace(monotonic=lambda: port.now))
+    with pytest.raises(ScpsWireError) as caught:
+        wire.expect(port, Op.DEVICE_HELLO, 20)
+    assert caught.value.diagnostic == "startup_body_timeout"
+    assert 20 <= port.now < 20.21
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "persistent_store.hpp"
+#include "setup_startup_evidence.hpp"
+#include "head_init_evidence.hpp"
 #include <array>
 #include <atomic>
 
@@ -12,6 +14,8 @@ namespace stackchan::standalone {
 class IsolatedNvs : public AtomicKv {
  public:
   static constexpr std::string_view kTrialCheckpointKey = "trial_ckpt";
+  static constexpr std::string_view kAgentNotesKey = "agent_notes";
+  static constexpr std::string_view kAgentVolumeKey = "agent_volume";
   IsolatedNvs() = default;
   // Live device-local latches for budget initialization and durable charging.
   // All flags must outlive this store. The profile approval is separate.
@@ -71,6 +75,33 @@ class K151OwnerCodeNvs final : public AtomicKv {
   ReadCode initial_ = ReadCode::failure;
   bool initialized_ = false;
   bool salt_ready_ = false;
+};
+
+// Only instantiated by the separately reviewed reboot diagnostic build.
+class K151SetupStartupNvs final {
+ public:
+  K151SetupStartupNvs(const std::atomic_bool& stop, std::array<uint8_t, 32> trial_id)
+      : stop_(stop), trial_id_(trial_id) {}
+  void record(SetupStartupEvidence state);
+
+ private:
+  const std::atomic_bool& stop_;
+  std::array<uint8_t, 32> trial_id_;
+  std::optional<SetupStartupEvidence> written_;
+  unsigned writes_ = 0;
+  bool disabled_ = false;
+};
+
+// The setup-only head diagnostic is the only firmware caller of this store.
+class K151HeadInitNvs final {
+ public:
+  using ImageIdentity = std::array<uint8_t, 32>;
+  explicit K151HeadInitNvs(const std::atomic_bool& stop) : stop_(stop) {}
+  bool record(HeadInitEvidence evidence, const ImageIdentity& image);
+
+ private:
+  const std::atomic_bool& stop_;
+  bool attempted_ = false;
 };
 
 }  // namespace stackchan::standalone

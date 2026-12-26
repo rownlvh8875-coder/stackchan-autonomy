@@ -2,6 +2,7 @@
 // Fixed-host OpenAI wire framing; portable, offline-testable, no sockets.
 #pragma once
 #include "offline_voice_cycle.hpp"
+#include "speech_wav.hpp"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -15,8 +16,10 @@
 
 namespace stackchan::standalone::httpwire {
 constexpr size_t kMaxRecordFrames = 8U*24000U;
+constexpr size_t kMaxAudioUploadBytes = speechwav::encoded_size(kMaxRecordFrames);
 constexpr size_t kMaxSpeechBytes = OfflineVoiceCycle::kMaxSynthFrames * sizeof(int16_t);
 constexpr size_t kMaxJsonBytes = 256U*1024U;
+constexpr size_t kMaxPreparedJsonBytes = 20U*1024U;
 constexpr std::string_view kBoundary = "K151SpeechBoundary20261119";
 enum class Endpoint { transcription, responses, speech };
 constexpr const char* path(Endpoint e) {
@@ -75,41 +78,24 @@ inline std::optional<std::string> speech_body(std::string_view model,
     ",\"response_format\":\"pcm\",\"stream_format\":\"audio\"}";
   return body.size()<=4096 ? std::optional<std::string>(body) : std::nullopt;
 }
-inline void put16(std::array<uint8_t,44>& b,size_t at,uint16_t x){
-  b[at]=static_cast<uint8_t>(x); b[at+1]=static_cast<uint8_t>(x>>8);
-}
-inline void put32(std::array<uint8_t,44>& b,size_t at,uint32_t x){
-  for(size_t i=0;i<4;++i)b[at+i]=static_cast<uint8_t>(x>>(i*8));
-}
-inline std::array<uint8_t,44> wav_header(size_t frames){
-  std::array<uint8_t,44> b{};
-  auto tag=[&](size_t at, const char* s){for(size_t i=0;i<4;++i)b[at+i]=static_cast<uint8_t>(s[i]);};
-  const auto data_bytes=static_cast<uint32_t>(frames*2);
-  tag(0,"RIFF");put32(b,4,data_bytes+36);tag(8,"WAVE");
-  tag(12,"fmt ");put32(b,16,16);put16(b,20,1);put16(b,22,1);
-  put32(b,24,24000);put32(b,28,48000);put16(b,32,2);put16(b,34,16);
-  tag(36,"data");put32(b,40,data_bytes);return b;
-}
 struct MultipartPlan {
   std::string prefix;
   std::string suffix;
   std::string content_type;
-  std::array<uint8_t,44> wav{};
-  size_t pcm_bytes=0;
   size_t length=0;
 };
-inline std::optional<MultipartPlan> transcription_body(std::string_view model,size_t frames){
-  if(!identifier(model)||frames==0||frames>kMaxRecordFrames)return std::nullopt;
+inline std::optional<MultipartPlan> transcription_body(std::string_view model,size_t audio_bytes){
+  if(!identifier(model)||audio_bytes==0||audio_bytes>kMaxAudioUploadBytes)return std::nullopt;
   MultipartPlan p;
   const std::string b(kBoundary);
   p.content_type="multipart/form-data; boundary="+b;
   p.prefix="--"+b+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"question.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
+  // gpt-transcribe takes a list of possible languages. The API reference tells
+  // callers not to send it the older single "language" field.
   p.suffix="\r\n--"+b+"\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"+
-    std::string(model)+"\r\n--"+b+"\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nko\r\n--"+
+    std::string(model)+"\r\n--"+b+"\r\nContent-Disposition: form-data; name=\"languages[]\"\r\n\r\nko\r\n--"+
     b+"\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--"+b+"--\r\n";
-  p.wav=wav_header(frames);
-  p.pcm_bytes=frames*2;
-  p.length=p.prefix.size()+p.wav.size()+p.pcm_bytes+p.suffix.size();
+  p.length=p.prefix.size()+audio_bytes+p.suffix.size();
   return p;
 }
 inline bool media_prefix(std::string_view s, std::string_view type){

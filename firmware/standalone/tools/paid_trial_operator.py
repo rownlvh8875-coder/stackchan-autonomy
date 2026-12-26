@@ -127,12 +127,10 @@ def exercise_one_turn(
             return False
         say(
             "로봇 화면의 한 턴 범위를 확인한 뒤 화면을 1초 눌렀다 떼세요. "
-            "Say Hi StackChan이 나오면 호출어를 한 번 말하고, "
-            "Say your question이 나오면 짧은 질문 한 문장을 말하세요."
+            "'자비스 하고 불러 주세요'가 나오면 자비스을 한 번 말하고, "
+            "'말씀하세요'가 나오면 짧은 질문 한 문장을 말하세요."
         )
-        say(
-            "USB를 분리한 동안 로봇 답변과 Standby verified. Trial ended.를 확인하면 Y, 실패하면 N을 누르세요."
-        )
+        say("USB를 분리한 동안 로봇 답변과 시험이 끝났어요를 확인하면 Y, 실패하면 N을 누르세요.")
         while now() < deadline and not present():
             key = read_key()
             if key in ("y", "Y"):
@@ -154,70 +152,111 @@ def exercise_reboot_trial(
     sleep: Callable[[float], None],
     *,
     restore_present: Callable[[], bool] | None = None,
+    on_incomplete: Callable[[dict[str, str | None]], None] | None = None,
 ) -> bool:
-    def confirm(message: str, seconds: int, key_to_confirm: str) -> bool:
+    phase = "setup_or_detach"
+    screens = {
+        "v": "voice_review",
+        "w": "wifi",
+        "h": "wake",
+        "q": "question",
+        "a": "api",
+        "p": "playback",
+    }
+
+    def incomplete(reason: str, screen: str | None = None) -> bool:
+        if on_incomplete is not None:
+            on_incomplete({"phase": phase, "reason": reason, "observed_screen": screen})
+        return False
+
+    def confirm(stage: str, message: str, seconds: int, key_to_confirm: str) -> bool:
+        nonlocal phase
+        phase = stage
         deadline = now() + seconds
         # Discard buffered input and use a distinct key for each observation.
-        while now() < deadline and not present():
+        while now() < deadline:
+            if present():
+                return incomplete("usb_reconnected")
             if read_key() is None:
                 break
         else:
-            return False
+            return incomplete("deadline")
         say(f"{message} 확인했으면 {key_to_confirm}, 실패하면 N을 누르세요.")
-        while now() < deadline and not present():
+        if on_incomplete is not None:
+            say(
+                "실패한 화면을 기록하려면 V 동의, W 연결, H 호출어, Q 질문, A API, P 재생 중 하나를 누르세요."
+            )
+        while now() < deadline:
+            if present():
+                return incomplete("usb_reconnected")
             key = read_key()
             if key == key_to_confirm:
-                return not present()
+                return not present() or incomplete("usb_reconnected")
             if key in ("n", "N", "\x1b"):
-                return False
+                return incomplete("operator_stopped")
+            observed = screens.get(key.lower()) if key else None
+            if on_incomplete is not None and observed is not None:
+                return incomplete("operator_stopped", observed)
             sleep(0.25)
-        return False
+        return incomplete("deadline")
 
     def observe_reboot():
+        nonlocal phase
         if not confirm(
+            "before_reboot",
             "TRIAL: ONE PAID TURN에서 앞면을 1초 눌렀다 떼세요. "
-            "화면 안내에 맞춰 Hi StackChan과 짧은 질문을 한 번씩 말하세요. "
-            "답변을 들은 뒤 Reboot ready. Power off and on. 표시를 확인하세요.",
+            "화면 안내에 맞춰 자비스과 짧은 질문을 한 번씩 말하세요. "
+            "답변을 들은 뒤 전원을 껐다가 다시 켜 주세요 표시를 확인하세요.",
             120,
             "1",
         ):
             return False
+        phase = "reboot_wait"
         next_allowed = now() + 60
         say(
             "USB를 분리한 상태로 로봇 전원을 한 번 껐다 켜세요. "
             "기존 분당 제한에 맞춰 60초 뒤 잠금 해제를 안내합니다. 중단하려면 N을 누르세요."
         )
         while now() < next_allowed:
-            if present() or read_key() in ("n", "N", "\x1b"):
-                return False
+            if present():
+                return incomplete("usb_reconnected")
+            if read_key() in ("n", "N", "\x1b"):
+                return incomplete("operator_stopped")
             sleep(0.25)
         if not confirm(
+            "resume_budget",
             "Enter your unlock code가 보이면 로봇 화면에서 저장한 코드를 입력하세요. "
             "TRIAL: TWO PAID TURNS가 나오면 앞면을 1초 눌렀다 떼고 "
-            "Previous budget verified(이전 예산 확인)와 "
-            "이후 Say Hi StackChan 대기 화면을 확인하세요.",
+            "이전 기록을 확인했어요(이전 예산 확인)와 "
+            "이후 '자비스' 대기 화면을 확인하세요.",
             180,
             "2",
         ):
             return False
         if not confirm(
-            "재부팅 뒤 첫 Hi StackChan과 질문을 한 번씩 말하세요. "
-            "답변을 끝까지 듣고 Say Hi StackChan 대기로 돌아오는지 확인하세요.",
+            "after_reboot_first",
+            "재부팅 뒤 첫 자비스과 질문을 한 번씩 말하세요. "
+            "답변을 끝까지 듣고 '자비스' 대기로 돌아오는지 확인하세요.",
             120,
             "3",
         ):
             return False
         return confirm(
-            "다시 Hi StackChan과 질문을 한 번씩 말하세요. "
-            "답변을 끝까지 듣고 Standby verified. Trial ended. 표시를 확인하세요.",
+            "after_reboot_second",
+            "다시 자비스과 질문을 한 번씩 말하세요. "
+            "답변을 끝까지 듣고 시험이 끝났어요 표시를 확인하세요.",
             120,
             "4",
         )
 
-    return _run_usb_detached_trial(pair, present, observe_reboot, say, now, sleep, restore_present)
+    return _run_usb_detached_trial(
+        pair, present, observe_reboot, say, now, sleep, restore_present, on_interrupt=incomplete
+    )
 
 
-def _run_usb_detached_trial(pair, present, observe, say, now, sleep, restore_present):
+def _run_usb_detached_trial(
+    pair, present, observe, say, now, sleep, restore_present, *, on_interrupt=None
+):
     confirmed = False
     try:
         say("암호화 설정 도구를 여는 중입니다. 로봇에 표시된 잠금 코드는 로봇에서만 사용하세요.")
@@ -225,7 +264,13 @@ def _run_usb_detached_trial(pair, present, observe, say, now, sleep, restore_pre
             say("지금 로봇의 USB 케이블을 분리하세요.")
             if _wait_for(lambda: not present(), 20, now, sleep):
                 confirmed = observe()
-    except (OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt):
+    except (OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+        if on_interrupt is not None:
+            on_interrupt(
+                "operator_interrupt"
+                if isinstance(exc, KeyboardInterrupt)
+                else "pc_observation_error"
+            )
         say("시험이 중단됐습니다.")
     finally:
         say("출고 펌웨어 복구를 위해 로봇을 같은 USB 포트에 다시 연결하세요.")
@@ -303,6 +348,16 @@ def run_operator_paid_trial(
 
         return msvcrt.getwch() if msvcrt.kbhit() else None
 
+    def record_incomplete(record: dict[str, str | None]) -> None:
+        try:
+            with (paths.review_dir / "trial-screen-observation.json").open(
+                "x", encoding="utf-8"
+            ) as output:
+                json.dump(record, output)
+                output.write("\n")
+        except OSError:
+            pass  # Recording a screen must not delay the approved restoration.
+
     exercise = exercise_reboot_trial if reboot_trial else exercise_one_turn
     return run_rom_paid_trial(
         paths,
@@ -318,6 +373,7 @@ def run_operator_paid_trial(
             time.monotonic,
             time.sleep,
             restore_present=lambda: present(port),
+            **({"on_incomplete": record_incomplete} if reboot_trial else {}),
         ),
         recover_only=recover_only,
         reboot_trial=reboot_trial,

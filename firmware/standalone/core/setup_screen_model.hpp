@@ -25,6 +25,19 @@ struct SetupScreenFrame {
   // Never accept a user-supplied label, SSID or token as an argument.
 };
 
+// Only the first, physical-presence gesture drives this local status label.
+inline constexpr const char* head_setup_status(TouchConsentPhase phase) {
+  switch (phase) {
+    case TouchConsentPhase::hold: return "Checking head sensor";
+    case TouchConsentPhase::clear_for_arm: return "Keep head clear";
+    case TouchConsentPhase::wait_arm_press: return "Ready for touch";
+    case TouchConsentPhase::arm_press: return "Touch seen. Keep holding";
+    case TouchConsentPhase::arm_release: return "Hold accepted. Lift fully";
+    case TouchConsentPhase::retry_clear: return "Lift, then touch again";
+    default: return nullptr;
+  }
+}
+
 inline constexpr SetupScreenFrame setup_screen_frame(
     TouchConsentPhase touch, OwnerSetupPhase setup,
     bool trusted_input_ready, bool physical_stop, bool read_failure) {
@@ -61,7 +74,7 @@ inline constexpr SetupScreenFrame setup_screen_frame(
   if (setup != OwnerSetupPhase::hold)
     return {SetupScreenKind::fault, "SETUP ERROR", "Invalid setup state", "Cloud stays OFF"};
   if (touch == TouchConsentPhase::owner_window && trusted_input_ready)
-    return {SetupScreenKind::trusted_entry_required, "USB SETUP", "Open secure setup on PC", "Cloud stays OFF"};
+    return {SetupScreenKind::trusted_entry_required, "USB SETUP", "Hello queued on USB", "Cloud stays OFF"};
   if (touch == TouchConsentPhase::owner_window ||
       touch == TouchConsentPhase::clear_for_confirm ||
       touch == TouchConsentPhase::wait_confirm_press ||

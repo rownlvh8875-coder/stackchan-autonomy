@@ -21,6 +21,7 @@ _SQL_STAGES = frozenset(
     {
         "sqlite_connect",
         "sqlite_synchronous",
+        "sqlite_writer_wait",
         "sqlite_begin",
         "sqlite_schema",
         "sqlite_body",
@@ -230,7 +231,9 @@ def sqlite_timing(stage):
     try:
         yield
     except BaseException as exc:
-        if track_commit or isinstance(exc, (sqlite3.Error, OSError)):
+        if stage == "sqlite_writer_wait" and isinstance(exc, TimeoutError):
+            outcome = "busy"
+        elif track_commit or isinstance(exc, (sqlite3.Error, OSError)):
             outcome = _sqlite_completion(exc)
         raise
     finally:

@@ -1,0 +1,57 @@
+{
+  "diagnostic_source": "31eace31565737da459ea9220ffc877568ba3b83",
+  "review_sha256": "9603cf1d3ec362bcc6c0aa3bc493d72cfe7fc6dbc35b47b778da2808f1e30a1c",
+  "diagnostic_image_sha256": "49deb7cc115d5b62894c4fffcc083a1450d0c92a652e19b83f7b643e8746abb3",
+  "diagnostic_app_write": {
+    "offset": 5308416,
+    "bytes": 656240,
+    "erase_bytes": 659456,
+    "attempts": 1,
+    "boots_requested": 1
+  },
+  "diagnostic_nvs": {
+    "cleanup_released": true,
+    "config_phase": "initial_mode",
+    "control_0x09_initial": "0x05",
+    "control_0x09_settled": null,
+    "generation": 1,
+    "issue": "mismatch",
+    "outcome": "config_failed",
+    "register": "0x09",
+    "setup_stage": "head",
+    "status": "observed"
+  },
+  "usb_diagnostic_frame_observed": true,
+  "restored_app_sha256": "981700b60a3edd56cbea34d6bb8734a8c7b3f5d36e84aa0556d81dfeb1723d6c",
+  "restored_app_flash_verified": true,
+  "ota1_rom_md5": {
+    "offset": 5308416,
+    "bytes": 5177344,
+    "pretrial": "51650ee80b10310c4455b4f8233508b8",
+    "restored": "51650ee80b10310c4455b4f8233508b8",
+    "match": true
+  },
+  "nvs_comparison": {
+    "offset": 36864,
+    "bytes": 16384,
+    "pretrial_reads_matched": true,
+    "restored_bytes_equal_pretrial": true,
+    "restored_sha256_equals_pretrial": true,
+    "owner_config_present": false,
+    "budget_present": false,
+    "owner_config_unchanged": true,
+    "budget_unchanged": true,
+    "changed_logical_keys": [
+      "sc_diag/head_init"
+    ]
+  },
+  "partition_and_ota_metadata_verified": true,
+  "f282b40_normal_boot_requested": true,
+  "same_usb_after_restore": true,
+  "f282b40_passive_usb": {
+    "scps_diagnostic": "device_head_init_config",
+    "scps_local_setup_fault_code": 13,
+    "status": "observed"
+  },
+  "paid_api_calls": 0
+}

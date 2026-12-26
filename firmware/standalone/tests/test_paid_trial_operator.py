@@ -277,7 +277,7 @@ def test_one_turn_requires_disconnect_then_owner_observation_then_reconnect():
     operator = SimulatedOperator()
     assert operator.run() is True
     assert operator.prompt("분리")[2] == 0
-    assert operator.prompt("Hi StackChan")[2] >= operator.unplug_at
+    assert operator.prompt("자비스")[2] >= operator.unplug_at
     assert operator.prompt("다시 연결")[2] >= 2
     assert operator.seconds >= operator.reconnect_at
     assert len([event for event in operator.events if event[0] == "pair"]) == 1
@@ -290,7 +290,7 @@ def test_buffered_confirmation_from_before_the_observation_cannot_pass():
     operator.key = lambda: next(buffered, None)
 
     assert operator.run() is False
-    assert operator.prompt("Hi StackChan")[2] == operator.unplug_at
+    assert operator.prompt("자비스")[2] == operator.unplug_at
     assert operator.prompt("다시 연결")[2] == operator.reconnect_at
 
 
@@ -311,9 +311,7 @@ def test_missing_observation_or_attachment_cannot_report_a_successful_turn(setti
     assert operator.run() is False
     assert operator.prompt("다시 연결")
     if "unplug_at" in settings or "pairing" in settings:
-        assert not any(
-            "Hi StackChan" in event[1] for event in operator.events if event[0] == "prompt"
-        )
+        assert not any("자비스" in event[1] for event in operator.events if event[0] == "prompt")
     assert operator.seconds <= 215
 
 
@@ -586,7 +584,85 @@ def test_combined_exercise_requires_each_observation_and_returns_to_usb(failed_s
             event[0] == "prompt" and "재부팅 뒤 첫" in event[1] for event in operator.events
         )
     if failed_stage is None:
-        assert operator.prompt("Previous budget verified")[2] >= 62
-        final_prompt = operator.prompt("Standby verified. Trial ended.")[1]
+        assert operator.prompt("이전 기록을 확인했어요")[2] >= 62
+        final_prompt = operator.prompt("시험이 끝났어요")[1]
         assert "답변을 끝까지 듣고" in final_prompt
         assert "터치" not in final_prompt
+
+
+@pytest.mark.parametrize(
+    ("key", "reconnect", "reason", "screen"),
+    [
+        ("q", 6, "operator_stopped", "question"),
+        ("n", 6, "operator_stopped", None),
+        (None, 6, "usb_reconnected", None),
+        (None, 124, "deadline", None),
+    ],
+)
+def test_reboot_trial_records_stop_trigger_and_optional_screen(key, reconnect, reason, screen):
+    operator = SimulatedOperator(reconnect_at=reconnect)
+    receipt = []
+    keys = {2: key} if key else {}
+    assert not operator_tool.exercise_reboot_trial(
+        operator.pair,
+        operator.present,
+        lambda: keys.pop(operator.seconds, None),
+        operator.say,
+        lambda: operator.seconds,
+        operator.advance,
+        on_incomplete=receipt.append,
+    )
+    assert receipt == [{"phase": "before_reboot", "reason": reason, "observed_screen": screen}]
+    assert operator.prompt("다시 연결")[2] <= reconnect
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [(OSError, "pc_observation_error"), (KeyboardInterrupt, "operator_interrupt")],
+)
+def test_reboot_trial_records_early_pc_interruption_before_recovery(fault, reason):
+    operator = SimulatedOperator(reconnect_at=30)
+    receipt = []
+
+    def read_key():
+        if operator.seconds >= 28:
+            raise fault("synthetic private detail")
+        return None
+
+    assert not operator_tool.exercise_reboot_trial(
+        operator.pair,
+        operator.present,
+        read_key,
+        operator.say,
+        lambda: operator.seconds,
+        operator.advance,
+        on_incomplete=receipt.append,
+    )
+    assert receipt == [{"phase": "before_reboot", "reason": reason, "observed_screen": None}]
+    assert operator.prompt("다시 연결")[2] - operator.prompt("TRIAL: ONE PAID TURN")[2] == 27
+    assert operator.seconds >= operator.reconnect_at
+
+
+def test_reboot_trial_records_a_single_early_usb_detection():
+    operator = SimulatedOperator(reconnect_at=30)
+    receipt = []
+    early_detection = iter((True, False))
+
+    def present():
+        if operator.seconds == 28:
+            return next(early_detection, False)
+        return operator.present()
+
+    assert not operator_tool.exercise_reboot_trial(
+        operator.pair,
+        present,
+        lambda: None,
+        operator.say,
+        lambda: operator.seconds,
+        operator.advance,
+        on_incomplete=receipt.append,
+    )
+    assert receipt == [
+        {"phase": "before_reboot", "reason": "usb_reconnected", "observed_screen": None}
+    ]
+    assert operator.prompt("다시 연결")[2] - operator.prompt("TRIAL: ONE PAID TURN")[2] == 27

@@ -172,23 +172,27 @@ class BudgetLedger {
     return ledger;
   }
 
+  // Read-only. The Nth most recent event determines when a window of N
+  // reservations has room again. All windows must have room at the same time.
+  std::optional<uint32_t> wait_seconds(uint64_t now, size_t per_minute = 2) const {
+    if (faulted_ || now < 1'600'000'000ULL || now < last_) return std::nullopt;
+    const auto remaining = [&](size_t limit, uint32_t window) -> uint32_t {
+      if (events_.size() < limit) return 0;
+      const auto age = now - events_[events_.size() - limit];
+      return age >= window ? 0 : window - static_cast<uint32_t>(age);
+    };
+    return std::max({remaining(std::max<size_t>(per_minute, 1), 60), remaining(30, 3600), remaining(100, 86400)});
+  }
+
   using Commit = std::function<bool(std::span<const uint8_t>)>;
-  bool reserve(uint64_t epoch_seconds, bool trusted_clock, const Commit& persist) {
+  bool reserve(uint64_t epoch_seconds, bool trusted_clock, const Commit& persist,
+               size_t per_minute = 2) {
     // A valid SNTP epoch is a caller precondition; time rollback fails closed.
-    if (faulted_ || !trusted_clock || epoch_seconds < 1'600'000'000ULL ||
-        epoch_seconds < last_ || !persist) return false;
+    if (!trusted_clock || !persist || wait_seconds(epoch_seconds, per_minute) != 0) return false;
     std::vector<uint64_t> recent;
-    size_t minute = 0, hour = 0;
     for (const uint64_t t : events_) {
-      if (t > epoch_seconds) return false;
-      const uint64_t age = epoch_seconds - t;
-      if (age < 86400) {
-        recent.push_back(t);
-        if (age < 3600) ++hour;
-        if (age < 60) ++minute;
-      }
+      if (epoch_seconds - t < 86400) recent.push_back(t);
     }
-    if (minute >= 2 || hour >= 30 || recent.size() >= 100) return false;
     recent.push_back(epoch_seconds);
     BudgetLedger proposal;
     proposal.events_ = std::move(recent);
@@ -241,11 +245,11 @@ class Session {
   bool cloud_enabled() const { return cloud_enabled_; }
   uint64_t epoch() const { return epoch_; }
 
-  std::optional<uint64_t> wake(uint64_t now) {
+  std::optional<uint64_t> wake(uint64_t now, uint64_t question_window_ms = 5000) {
     if (!check(now) || state_ != State::wake_wait) return std::nullopt;
     ++epoch_;
     state_ = State::ready;
-    deadline_ = safe_add(now, 5000);
+    deadline_ = safe_add(now, question_window_ms);
     return epoch_;
   }
   bool speech_started(uint64_t now, uint64_t epoch) {
@@ -263,6 +267,12 @@ class Session {
     stage(State::transcribe, now);
     return true;
   }
+  // The link fell before anything was sent or charged.
+  void question_unsent(uint64_t now, uint64_t epoch) {
+    if (!check(now) || !matches(epoch, State::record)) return;
+    fail();
+    cloud_failed_ = true;
+  }
   bool transcribed(uint64_t now, uint64_t epoch, bool valid_response) {
     return advance(now, epoch, State::transcribe, State::think, valid_response);
   }
@@ -278,7 +288,18 @@ class Session {
     cooldown(now);
     return true;
   }
-  void stop() { ++epoch_; state_ = State::stopped; deadline_ = 0; }
+  void stop() { ++epoch_; state_ = State::stopped; deadline_ = 0; cloud_failed_ = false; }
+  // Only an unanswered cloud stage may return to a new wake word. STOP, clock
+  // rollback, budget storage and playback faults never set this flag.
+  bool cloud_failed() const { return state_ == State::error && cloud_failed_; }
+  bool recover_cloud_failure(uint64_t now) {
+    if (!cloud_failed()) return false;
+    cloud_failed_ = false;
+    last_ms_ = std::max(last_ms_, now);
+    state_ = State::cooldown;
+    deadline_ = safe_add(last_ms_, 2500); // Long enough to read the notice.
+    return true;
+  }
   bool resume(uint64_t now) {
     if (state_ != State::stopped || now < last_ms_) return false;
     ++epoch_;
@@ -300,11 +321,17 @@ class Session {
     if (state_ == State::ready && now >= deadline_) { cooldown(now); return false; }
     if ((state_ == State::record || state_ == State::transcribe ||
          state_ == State::think || state_ == State::synthesize ||
-         state_ == State::play) && now >= deadline_) { fail(); return false; }
+         state_ == State::play) && now >= deadline_) {
+      const bool cloud = state_ == State::transcribe || state_ == State::think ||
+                         state_ == State::synthesize;
+      fail();
+      cloud_failed_ = cloud;
+      return false;
+    }
     if (state_ == State::cooldown && now >= deadline_) state_ = State::wake_wait;
     return true;
   }
-  void fail() { ++epoch_; state_ = State::error; deadline_ = 0; }
+  void fail() { ++epoch_; state_ = State::error; deadline_ = 0; cloud_failed_ = false; }
   void cooldown(uint64_t now) { state_ = State::cooldown; deadline_ = safe_add(now, 500); }
   void stage(State new_state, uint64_t now) {
     state_ = new_state;
@@ -313,7 +340,7 @@ class Session {
   }
   bool advance(uint64_t now, uint64_t epoch, State from, State to, bool okay) {
     if (!check(now) || !matches(epoch, from)) return false;
-    if (!okay) { fail(); return false; }
+    if (!okay) { fail(); cloud_failed_ = true; return false; }
     stage(to, now);
     return true;
   }
@@ -321,6 +348,7 @@ class Session {
   bool configured_ = false;
   bool wake_source_ready_ = false;
   bool cloud_enabled_ = false;
+  bool cloud_failed_ = false;
   uint64_t epoch_ = 0;
   uint64_t last_ms_ = 0;
   uint64_t deadline_ = 0;

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace stackchan::standalone {
@@ -33,9 +34,10 @@ class K151ScpsUsbPort final {
 
   // Trust must be established OFF-USB. The already verified display and
   // sensor must be owned exclusively; SCFG must not own USB Serial/JTAG.
-  bool start(uint64_t now_ms,bool exact_board_verified,
-             bool trusted_lcd_verified,bool uart_console_verified,
-             bool usb_exclusively_owned);
+  // Returns a fixed failure code, or no failure once DEVICE_HELLO is queued.
+  std::optional<scpswire::SetupFailure> start(
+      uint64_t now_ms, bool exact_board_verified, bool trusted_lcd_verified,
+      bool uart_console_verified, bool usb_exclusively_owned);
   // The owner task must hold the verified LVGL display mutex before a
   // PC hello is processed. False means no display update and a hard fault.
   bool poll_once(uint64_t now_ms,bool lvgl_lock_held);
@@ -50,6 +52,7 @@ class K151ScpsUsbPort final {
   bool running() const { return running_ && !faulted_; }
   bool completed() const { return state_==State::complete; }
   bool faulted() const { return faulted_; }
+  void enable_hello_resends() { if (!attempted_) resend_hello_ = true; }
 
  private:
   enum class State : uint8_t {
@@ -68,12 +71,15 @@ class K151ScpsUsbPort final {
   K151SecurePcSetup pairing_;
   scpswire::Reader frames_;
   std::vector<uint8_t> pending_; // SEALED bytes only, never plaintext.
+  std::optional<std::array<uint8_t, K151SecurePcSetup::kHelloBytes>> retained_hello_;
+  uint64_t last_hello_ms_ = 0;
   uint64_t began_ms_=0;
   State state_=State::cold;
   bool trusted_lcd_=false;
   bool attempted_=false;
   bool running_=false;
   bool faulted_=false;
+  bool resend_hello_ = false;
 };
 
 } // namespace stackchan::standalone

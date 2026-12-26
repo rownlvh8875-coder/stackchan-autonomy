@@ -137,7 +137,69 @@ static void realtime_audio_format() {
  assert(terminal_conflict.take_pcm().empty());
 }
 
+static void compact_speech() {
+ using Speech = K151RealtimeSpeechExchange;
+ const auto request = Speech::response_request("marin", "답변", true);
+ assert(request && request->find(R"("format":{"type":"audio/pcmu"},"voice":"marin")") != std::string::npos);
+ constexpr auto session = R"({"type":"session.created","session":{"type":"realtime","audio":{"output":{"format":{"type":"audio/pcm","rate":24000}}}}})";
+ const std::string head = R"({"type":"response.created","response":{"id":"resp_a","status":"in_progress","metadata":{"stackchan":"speech"})";
+ const std::string pcmu = head + R"(,"audio":{"output":{"format":{"type":"audio/pcmu"}}}}})";
+ for (const auto& other : {head + "}}", head + R"(,"audio":{"output":{"format":{"type":"audio/pcm","rate":24000}}}}})"}) {
+  Speech speech(true); // Never play one format as the other.
+  assert(speech.accept(bytes(session)) && speech.begin_response() && !speech.accept(bytes(other)));
+ }
+ Speech speech(true);
+ assert(speech.accept(bytes(session)) && speech.begin_response() && speech.accept(bytes(pcmu)));
+ // Largest negative, largest positive and silence: an odd byte count is fine here.
+ assert(speech.accept(bytes(R"({"type":"response.output_audio.delta","response_id":"resp_a","item_id":"msg_a","output_index":0,"content_index":0,"delta":"AID/"})")));
+ assert(speech.accept(bytes(R"({"type":"response.output_audio.done","response_id":"resp_a","item_id":"msg_a","output_index":0,"content_index":0})")));
+ assert(speech.accept(bytes(R"({"type":"response.done","response":{"id":"resp_a","status":"completed","audio":{"output":{"format":{"type":"audio/pcmu"}}}}})")));
+ std::vector<int16_t> pcm;
+ assert(K151VoiceDecoder::speech_pcm(speech.take_pcm(), pcm));
+ assert((pcm == std::vector<int16_t>{-32124, -10708, 10708, 32124, 21416, 10708, 0, 0, 0}));
+}
+
+static void agent_replies() {
+ using stackchan::standalone::AgentReply;
+ using stackchan::standalone::AgentMemoryAction;
+ const auto wrap = [](const std::string& items) {
+  return R"({"status":"completed","error":null,"output":[)" + items + "]}";
+ };
+ const auto message = [](std::string text) {
+  std::string quoted;
+  for (char c : text) { if (c == '"' || c == '\\') quoted += '\\'; quoted += c; }
+  return R"({"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":")" + quoted + R"(","annotations":[{"type":"url_citation","url":"https://a.kr"}]}]})";
+ };
+ const std::string search = R"({"type":"web_search_call","status":"completed","action":{"type":"search"}},)";
+ const std::string plan = R"({"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"찾는 중"}]},)";
+ const std::string turn = R"({"speech":"맑아요.","face":"sad","memory":{"action":"forget","text":"","number":3},"timer":{"action":"set","seconds":180},"volume":8,"end_conversation":true})";
+ AgentReply reply;
+ assert(K151VoiceDecoder::agent_reply(bytes(wrap(plan + search + search + message(turn))), reply));
+ assert(reply.speech == "맑아요." && reply.action == AgentMemoryAction::forget &&
+        reply.note_number == 3 && reply.end_conversation && reply.face == stackchan::standalone::RobotFace::sad &&
+        reply.timer == stackchan::standalone::AgentTimerAction::set && reply.timer_seconds == 180 && reply.volume == 8);
+ assert(K151VoiceDecoder::agent_reply(bytes(wrap(message("그냥 문장입니다."))), reply));
+ assert(reply.speech == "그냥 문장입니다." && reply.action == AgentMemoryAction::none);
+ assert(K151VoiceDecoder::agent_reply(bytes(wrap(R"({"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"no"}]})")), reply) && !reply.speech.empty());
+ for (const auto& bad : {
+      wrap(""), wrap(search.substr(0, search.size() - 1)), wrap(message(turn) + "," + message(turn)),
+      wrap(R"({"type":"function_call","name":"danger"},)" + message(turn)),
+      wrap(message(R"({"speech":"a"})")), wrap(message(R"({"speech":"a","memory":{)")),
+      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"format","text":"","number":0},"timer":{"action":"none","seconds":0},"volume":0,"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","face":"angry","memory":{"action":"none","text":"","number":0},"timer":{"action":"none","seconds":0},"volume":0,"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"none","text":"","number":0},"timer":{"action":"start","seconds":9},"volume":0,"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"none","text":"","number":0},"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"none","text":"","number":0},"timer":{"action":"none","seconds":0},"end_conversation":false})")),
+      wrap(message(R"({"speech":"a","speech":"b","face":"happy","memory":{"action":"none","text":"","number":0},"timer":{"action":"none","seconds":0},"volume":0,"end_conversation":false})")),
+      std::string(R"({"status":"incomplete","output":[]})"), std::string(40, '[')}) {
+  assert(!K151VoiceDecoder::agent_reply(bytes(bad), reply));
+ }
+ // An out-of-range number never selects a note.
+ assert(K151VoiceDecoder::agent_reply(bytes(wrap(message(R"({"speech":"a","face":"happy","memory":{"action":"forget","text":"","number":-1e9},"timer":{"action":"set","seconds":1e12},"volume":1e9,"end_conversation":false})"))), reply) && reply.note_number == 0 && reply.timer == stackchan::standalone::AgentTimerAction::set && reply.timer_seconds == 0 && reply.volume == 255);
+}
+
 int main(){
+ compact_speech();
  std::string answer;
  assert(K151VoiceDecoder::transcription(bytes(R"({"text":"안녕하세요"})"),answer));
  assert(answer=="안녕하세요");
@@ -157,6 +219,7 @@ int main(){
  assert(pcm.size()==2&&pcm[0]==-32768&&pcm[1]==32767);
  const std::array<uint8_t,3> odd{1,2,3};
  assert(!K151VoiceDecoder::speech_pcm(odd,pcm)&&pcm.empty());
+ agent_replies();
  realtime_speech();
  realtime_audio_format();
  test_realtime_transport();
