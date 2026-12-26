@@ -135,6 +135,8 @@ static void decoder() {
   assert(pcm.size() == 2 && pcm[0] == -32768 && pcm[1] == 32767);
   assert(decode.decode(bytes(R"({"serverContent":{"inputTranscription":{"text":"날씨 어때?"}}})"), m, pcm) && m.heard == "날씨 어때?");
   assert(decode.decode(bytes(R"({"serverContent":{"outputTranscription":{"text":"맑아요."}}})"), m, pcm) && m.said == "맑아요.");
+  assert(decode.decode(bytes(R"({"toolCallCancellation":{"ids":["a"]}})"), m, pcm) &&
+         m.cancelled == std::vector<std::string>{"a"});
   assert(decode.decode(bytes(R"({"serverContent":{"turnComplete":true},"usageMetadata":{"totalTokenCount":3}})"), m, pcm) && m.turn_complete);
   assert(decode.decode(bytes(R"({"goAway":{"timeLeft":"50s"}})"), m, pcm) && m.going_away);
   assert(decode.decode(bytes(R"({"toolCall":{"functionCalls":[{"name":"set_timer","args":{"seconds":10},"id":"call_1"},{"name":"get_weather","args":{"place":"서울","latitude":37.5,"longitude":127},"id":"call_2"},{"name":"forget_all","id":"call_3"}]}})"), m, pcm));
@@ -168,6 +170,7 @@ static void setup_is_json() {
     LiveCall call{"x", name, "", 0, 0, 0};
     assert(agent.live_call(call, "기억 소리", 1000).find("할 수 없는") == std::string::npos);
   }
+  agent.live_question(); // The previous tool ended the conversation.
   assert(agent.live_call({"x", "launch", "", 0, 0, 0}, "", 1000).find("할 수 없는") != std::string::npos);
   std::cout << *body << '\n';
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The separate K151 conversation build. The default HOLD uses app_main.cpp.
 #include "k151_camera.hpp"
+#include "k151_lan_diag.hpp"
 #include "k151_conversation_owner.hpp"
 #include "k151_conversation_policy.hpp"
 #include "k151_owner_credential_cipher.hpp"
@@ -12,6 +13,7 @@
 #include "over_trace.hpp"
 #include "talk_first.hpp"
 #include "turn_trace.hpp"
+#include "live_health.hpp"
 #include "k151_connection_note.hpp"
 #include "nvs_port.hpp"
 #include "k151_scps_usb.hpp"
@@ -169,6 +171,8 @@ class RunReport final {
     const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
     const bool changed = stage != stage_ || shown != shown_;
     if (running_) {
+      if (live_log_ready && (status == K151VoiceStatus::listening || status == K151VoiceStatus::budget_wait))
+        read_log_request(now);
       report_name();
       report_look();
       report_over();
@@ -193,6 +197,24 @@ class RunReport final {
   }
 
  private:
+  // No operation other than reading the bounded numeric snapshot. Zero wait
+  // even if the USB cable disappears. The provisioning driver is closed here.
+  void read_log_request(int64_t now) {
+    char bytes[32];
+    const int n = usb_serial_jtag_read_bytes(bytes, sizeof(bytes), 0);
+    for (int i = 0; i < n; ++i) {
+      if (!live_log.feed(bytes[i]) || now - log_at_ < 1000000) continue;
+      log_at_ = now;
+      char line[768];
+      if (const auto len = live_log.format(line)) (void)usb_serial_jtag_write_bytes(line, len, 0);
+#ifdef STACKCHAN_K151_LAN_DIAG
+      // Optional direct address for the local laptop if the AP blocks discovery.
+      const int size = std::snprintf(line, sizeof(line), "\nK151_LAN_V1 %u\n", unsigned(lan::station_ip()));
+      if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+#endif
+    }
+  }
+  int64_t log_at_ = 0;
   void report_name() {
     const auto heard = NameScores::heard.load(), near = NameScores::near.load();
     if (heard + near == name_seen_) return;
@@ -205,9 +227,10 @@ class RunReport final {
   }
   // Whether the camera worked and how light it was. Never the picture.
   void report_look() {
+    const auto attempt = LookTrace::attempts.load();
+    if (attempt == look_seen_) return;
+    look_seen_ = attempt;
     const auto took = LookTrace::took_ms.load();
-    if (took == look_seen_) return;
-    look_seen_ = took;
     char line[96];
     const int size = std::snprintf(line, sizeof(line), "\nK151_LOOK_V1 %u %u %u %u %u %u %u %u\n",
                                    unsigned(LookTrace::step.load()), unsigned(took),

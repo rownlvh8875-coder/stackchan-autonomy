@@ -18,7 +18,7 @@ if(k151_review)
 endif()
 
 idf_component_register(
-    SRCS ${k151_entry} "k151_wakenet_port.cpp" "k151_phrase_wake.cpp" "k151_wake_task.cpp" "k151_model_assets.cpp" "nvs_port.cpp" "k151_codec_port.cpp" "k151_bounded_i2s.cpp" "k151_mic_wake_trial.cpp" "k151_question_trial.cpp" "k151_mic_wake_trial_embedded.cpp" "k151_embedded_assets.cpp" "k151_readonly_probe.cpp" "k151_usb_scfg.cpp" "k151_usb_enrollment_store.cpp" "offline_voice_cycle_probe.cpp" "k151_https_voice.cpp" "k151_connection_note.cpp" "k151_board_setup.cpp" "k151_voice_decode.cpp" "k151_voice_api_adapter.cpp" "k151_wifi_time.cpp" "k151_owner_setup.cpp" "k151_head_touch_owner.cpp" "k151_setup_lvgl.cpp" "k151_secure_pc_setup.cpp" "k151_scps_usb.cpp" "k151_install_hold.cpp"
+    SRCS ${k151_entry} "k151_lan_diag.cpp" "k151_lan_voice.cpp" "k151_wakenet_port.cpp" "k151_phrase_wake.cpp" "k151_wake_task.cpp" "k151_model_assets.cpp" "nvs_port.cpp" "k151_codec_port.cpp" "k151_bounded_i2s.cpp" "k151_mic_wake_trial.cpp" "k151_question_trial.cpp" "k151_mic_wake_trial_embedded.cpp" "k151_embedded_assets.cpp" "k151_readonly_probe.cpp" "k151_usb_scfg.cpp" "k151_usb_enrollment_store.cpp" "offline_voice_cycle_probe.cpp" "k151_https_voice.cpp" "k151_connection_note.cpp" "k151_board_setup.cpp" "k151_voice_decode.cpp" "k151_voice_api_adapter.cpp" "k151_wifi_time.cpp" "k151_owner_setup.cpp" "k151_head_touch_owner.cpp" "k151_setup_lvgl.cpp" "k151_secure_pc_setup.cpp" "k151_scps_usb.cpp" "k151_install_hold.cpp"
          "k151_voice_runtime.cpp" "k151_voice_bootstrap.cpp" "k151_display_stop.cpp" "k151_lcd_panel.cpp" "k151_owner_session.cpp" "k151_conversation_owner.cpp" "k151_realtime_speech.cpp" "k151_live_link.cpp" "k151_live_task.cpp" "k151_live_conversation.cpp" "k151_owner_credential_cipher.cpp" "k151_face_screen.cpp" "k151_face_task.cpp" "k151_head_motion.cpp" "k151_camera.cpp" "k151_talk_over.cpp" "fonts/k151_ui_font_19.c" "fonts/k151_ui_font_13.c"
     INCLUDE_DIRS "." "../../core"
     PRIV_REQUIRES espressif__esp-sr esp_partition spi_flash nvs_flash log heap esp_hw_support esp_driver_gpio esp_driver_i2c esp_driver_spi esp_lcd esp_driver_i2s esp_driver_uart esp_driver_usb_serial_jtag esp_driver_cam esp_http_client esp-tls lwip tcp_transport esp_wifi esp_netif esp_event mbedtls esp_timer espressif__cjson esp_codec_dev lvgl__lvgl ${k151_boot_requires}
@@ -41,6 +41,22 @@ if(k151_review)
                        "${CMAKE_CURRENT_BINARY_DIR}/k151_private_policy.inc" COPYONLY)
         target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_PRIVATE_POLICY=1)
+    endif()
+    if(K151_LAN_KEYFILE AND K151_CONVERSATION_PRIVATE_POLICY AND NOT k151_setup_probe)
+        file(SIZE "${K151_LAN_KEYFILE}" k151_lan_bytes)
+        if(NOT k151_lan_bytes EQUAL 64)
+            message(FATAL_ERROR "Expected a private 64-byte diagnostic key file")
+        endif()
+        target_add_binary_data(${COMPONENT_LIB} "${K151_LAN_KEYFILE}" BINARY RENAME_TO jarvis_lan)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_LAN_DIAG=1)
+        if(K151_VOICE_KEYFILE)
+            file(SIZE "${K151_VOICE_KEYFILE}" voice_bytes)
+            if(NOT voice_bytes EQUAL 64 OR K151_LAN_KEYFILE STREQUAL K151_VOICE_KEYFILE)
+                message(FATAL_ERROR "Expected a separate 64-byte voice key file")
+            endif()
+            target_add_binary_data(${COMPONENT_LIB} "${K151_VOICE_KEYFILE}" BINARY RENAME_TO jarvis_voice)
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_LAN_VOICE=1)
+        endif()
     endif()
     if(K151_REBOOT_SETUP_EVIDENCE)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_REBOOT_SETUP_EVIDENCE=1)

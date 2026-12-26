@@ -22,9 +22,31 @@ inline constexpr uint32_t kBackground = 0x0b1022, kEye = 0xeaf6ff, kCheek = 0xff
 
 enum class Mood : uint8_t { asleep, calm, listening, thinking, speaking, oops, alarm };
 
+// Only the LCD carries a brief expression into the listening pause. Never
+// feed this back into the servo controller or mask an alarm/error.
+class ExpressionTail {
+ public:
+  RobotFace show(Mood mood, RobotFace current, uint32_t now) {
+    if (mood == Mood::speaking && (current == RobotFace::happy || current == RobotFace::sad ||
+                                    current == RobotFace::surprised)) {
+      saved_ = current;
+      since_ = now;
+    } else if (mood != Mood::listening && mood != Mood::calm && mood != Mood::speaking) {
+      saved_ = RobotFace::neutral;
+    }
+    if (now - since_ >= (saved_ == RobotFace::surprised ? 550U : 1400U))
+      saved_ = RobotFace::neutral;
+    if (mood == Mood::speaking && current != RobotFace::neutral) return current;
+    return saved_;
+  }
+ private:
+  RobotFace saved_ = RobotFace::neutral;
+  uint32_t since_ = 0;
+};
+
 struct Scene {
   Mood mood = Mood::asleep;
-  RobotFace feeling = RobotFace::neutral; // Used only while speaking.
+  RobotFace feeling = RobotFace::neutral; // Speaking or the brief listening pause.
   uint8_t mouth = 0;                      // Loudness of the spoken sound, 0 to 100.
   bool operator==(const Scene&) const = default;
 };
@@ -115,7 +137,7 @@ inline Picture draw(const Scene& scene, uint32_t t, uint32_t since) {
   constexpr int left = 98, right = 222, middle = 160, eye_y = 82, mouth_y = 142;
   const auto open = eye_open(t);
   const bool talking = scene.mood == Mood::speaking;
-  auto feeling = talking ? scene.feeling : RobotFace::neutral;
+  auto feeling = scene.feeling;
   if (scene.mood == Mood::thinking) feeling = RobotFace::thinking;
   if (scene.mood == Mood::oops) feeling = RobotFace::sad;
   if (scene.mood == Mood::alarm) feeling = RobotFace::happy;

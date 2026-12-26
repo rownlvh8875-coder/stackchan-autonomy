@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -291,3 +292,78 @@ def test_talk_tools_are_readable_and_print_a_result(tmp_path):
 def test_check_never_answers_for_the_owner():
     text = (KIT / "check.py").read_text(encoding="utf-8")
     assert "phase3.input" not in text and "APPROVED_BY" not in text
+
+
+def test_read_numeric_live_log(monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT))
+    reader = importlib.import_module("read_live_log")
+    ok = b"K151_LOG_V1 1 0 2 73 1 8 1200 220 400 310 30\n"
+    for bad in (
+        ok[:-1],
+        ok + b"1\n",
+        ok.replace(b"2 73", b"9 73"),
+        b"secret\n",
+        b"K151_LOG_V1 12 1\n",
+    ):
+        with pytest.raises(ValueError):
+            reader.describe(bad)
+
+    class Port:
+        data = iter((b"private\n", ok[:-3], ok))
+
+        def write(self, buf):
+            assert buf == b"K151_LOG_V1?\n"
+
+        def read_until(self, stop, size):
+            return next(self.data)
+
+    summary = reader.read(Port())
+    assert len(summary) == 2 and "끼어들기" in summary[1] and "-73dBm" in summary[1]
+
+
+@pytest.mark.parametrize("fired, expected", [(0, False), (51, True)])
+def test_bench_needs_a_new_playback_and_a_real_stop(tmp_path, monkeypatch, fired, expected):
+    from types import SimpleNamespace
+
+    script = tmp_path / "robot_talk.py"
+    shutil.copy(KIT / script.name, script)
+    events = []
+    lines = []
+    clock = iter(range(10000))
+    port = SimpleNamespace(read=lambda _: lines.pop(0) if lines else b"", close=lambda: None)
+    monkeypatch.setitem(
+        sys.modules, "run_report", SimpleNamespace(windows_port=lambda _: lambda: port)
+    )
+    monkeypatch.setitem(sys.modules, "winsound", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "speech_check", SimpleNamespace(make_lines=lambda _: True))
+    monkeypatch.setitem(
+        sys.modules, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
+    )
+    monkeypatch.setattr(sys, "argv", [str(script), "unused", "none"])
+    ask = runpy.run_path(str(script))["ask"]
+    bench = ask.__globals__
+
+    def reply(turn, stage):
+        fields = [0] * 64
+        fields[0], fields[18] = stage, turn
+        return (
+            "K151_TURN_V2 " + " ".join(map(str, fields)) + "\nK151_RUN_V1 4 8\nK151_RUN_V1 4 20\n"
+        ).encode()
+
+    def play(name):
+        if name == "cut":
+            over = [1, 1, 51, fired] + [0] * 15
+            lines.append(("K151_OVER_V1 " + " ".join(map(str, over)) + "\n").encode())
+            lines.extend([reply(1, 4), reply(2, 4)])
+        if name == "silent":
+            lines.append(reply(3, 0))
+        if name == "stale":
+            lines.append(b"K151_RUN_V1 4 8\nK151_RUN_V1 4 20\n")
+
+    bench.update(say=play, seconds=lambda _: 1, note=lambda *args: events.append(args))
+    ask("story", "cut", after=1)
+    assert ("answered the interruption", expected, "stage", "4") in events
+    assert sum(e[0] == "stopped after" and e[1] is not None for e in events) == int(expected)
+    ask("stale")
+    ask("silent")
+    assert [e for e in events if e[0] == "answered"] == [("answered", False)] * 2

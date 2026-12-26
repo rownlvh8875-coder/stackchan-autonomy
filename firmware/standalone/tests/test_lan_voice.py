@@ -1,0 +1,165 @@
+"""Local wire tests with an in-memory mock K151. No service or device credentials."""
+
+import importlib
+import secrets
+import shutil
+import struct
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_voice_gate(tmp_path):
+    if not shutil.which("g++"):
+        pytest.skip("g++ unavailable")
+    exe = tmp_path / "voice_gate"
+    subprocess.run(
+        [
+            "g++",
+            "-std=c++20",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-I",
+            str(ROOT / "core"),
+            str(ROOT / "tests/lan_voice_test.cpp"),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+        timeout=100,
+    )
+    subprocess.run([str(exe)], check=True, timeout=10)
+
+
+@pytest.fixture
+def client(monkeypatch):
+    pytest.importorskip("cryptography")
+    monkeypatch.syspath_prepend(str(ROOT / "tools/laptop_kit"))
+    return importlib.import_module("lan_voice")
+
+
+class Device:
+    def __init__(self, client, mode):
+        self.pair = tuple(client.AESGCM(secrets.token_bytes(32)) for _ in range(2))
+        self.challenge = secrets.token_bytes(16)
+        self.data = self.challenge
+        self.mode = mode
+        self.received = bytearray()
+        self.tx = self.rx = 0
+        self.binding = bytes(12)
+
+    def settimeout(self, seconds):
+        assert seconds > 0
+
+    def recv(self, count):
+        n = min(count, 77)
+        result, self.data = self.data[:n], self.data[n:]
+        return result
+
+    def send(self, plain):
+        iv = secrets.token_bytes(12)
+        binding = self.binding if self.mode != "wrong_session" else bytes(12)
+        aad = b"JVA1" + self.challenge + binding + struct.pack("!I", self.tx)
+        self.data += struct.pack("!H", len(plain)) + iv + self.pair[1].encrypt(iv, plain, aad)
+        self.tx += 1
+
+    def sendall(self, data):
+        aad = b"JVQ1" + self.challenge + self.binding + struct.pack("!I", self.rx)
+        plain = self.pair[0].decrypt(data[2:14], data[14:], aad)
+        assert len(plain) == int.from_bytes(data[:2], "big")
+        self.rx += 1
+        if self.rx == 1:
+            self.binding = data[2:14]
+            kind, _, self.count = struct.unpack("!cII", plain)
+            assert kind == (b"E" if self.mode == "echo" else b"Q")
+            self.send(b"X\x02" if self.mode == "limit" else b"R")
+            return
+        if self.mode == "refused":
+            if not self.received:
+                self.send(b"X\x03")
+            self.received += plain
+            return
+        if self.mode == "last" and len(self.received) + len(plain) == 2 * self.count:
+            raise TimeoutError
+        self.received += plain
+        if len(self.received) < self.count * 2:
+            return
+        question, answer = ("인식".encode(), "대답".encode()) if self.mode != "echo" else (b"", b"")
+        for i in range(0, len(self.received), 3000):
+            self.send(b"P" + self.received[i : i + 3000])
+        if self.mode != "cut":
+            self.send(
+                struct.pack(
+                    "!cIIIHH",
+                    b"F",
+                    self.count + (self.mode == "bad_length"),
+                    0,
+                    5,
+                    len(question),
+                    len(answer),
+                )
+                + question
+                + answer
+            )
+
+
+@pytest.mark.parametrize("mode", ["ok", "echo", "limit", "cut", "wrong_session", "bad_length"])
+def test_round_trip(client, mode):
+    dev = Device(client, mode)
+    pcm = b"\x03\x02" * 7200
+
+    def send():
+        return client.exchange(dev, dev.pair, pcm, mode == "echo")
+
+    error = {
+        "limit": ValueError,
+        "cut": ConnectionError,
+        "wrong_session": client.InvalidTag,
+        "bad_length": ValueError,
+    }.get(mode)
+    if error:
+        with pytest.raises(error):
+            send()
+        if mode in ("wrong_session", "limit"):
+            assert not dev.received
+    else:
+        result = send()
+        assert result.pcm == pcm and result.used == 5
+        assert result.said == ("" if mode == "echo" else "대답")
+        assert result.heard == ("" if mode == "echo" else "인식")
+
+
+def test_night_and_display(client):
+    assert client.playable(0, 5)
+    assert not client.playable(12 * 3600, 3)
+    assert not client.playable(12 * 3600 - 7, 6)
+    assert client.show("\033[31m 테스트\n") == "[31m 테스트"
+    assert client.show("") == "(전사문 없음)"
+
+
+@pytest.mark.parametrize("mode", ["refused", "cut", "last", "limit", "wrong_session", "again"])
+def test_retry_before_charge_only(client, monkeypatch, mode):
+    trials = []
+    monkeypatch.setattr(client, "keys", lambda: None)
+    monkeypatch.setattr(client.diag, "wifi", lambda: None)
+    monkeypatch.setattr(client.time, "sleep", lambda _: None)
+
+    def attempt(pcm, echo, pair, lan, *, spacing):
+        trials.append(spacing)
+        dev = Device(client, "refused" if mode == "again" else mode if len(trials) == 1 else "ok")
+        return client.exchange(dev, dev.pair, pcm, echo)
+
+    monkeypatch.setattr(client, "attempt", attempt)
+    pcm = b"\x03\x02" * 7200
+    if mode == "refused":
+        assert client.ask(pcm).reconnected and len(trials) == 2
+    else:
+        with pytest.raises((client.InvalidTag, ValueError, OSError)):
+            client.ask(pcm)
+        assert len(trials) == (2 if mode == "again" else 1)

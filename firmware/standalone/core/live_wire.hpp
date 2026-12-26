@@ -29,6 +29,7 @@ struct LiveMessage {
   bool voice = false; // The service has noticed somebody speaking.
   std::string heard, said;
   std::vector<LiveCall> calls;
+  std::vector<std::string> cancelled;
 };
 
 class LiveDecoder {
@@ -96,8 +97,10 @@ inline std::string setup(std::string_view model, std::string_view voice, std::st
       R"(}}}},"systemInstruction":{"parts":[{"text":)" + json_quote(instructions) +
       R"(}]},"inputAudioTranscription":{},"outputAudioTranscription":{},)"
       // The robot decides itself when a question starts and ends.
-      R"("realtimeInputConfig":{"automaticActivityDetection":{"disabled":true}},)"
-      R"("tools":[{"functionDeclarations":)" + std::string(function_declarations) + "}]}}";
+      R"("realtimeInputConfig":{"automaticActivityDetection":{"disabled":true}})";
+  if (!function_declarations.empty())
+    body += R"(,"tools":[{"functionDeclarations":)" + std::string(function_declarations) + "}]";
+  body += "}}";
   return body.size() <= kMaxSetupBytes ? body : std::string{};
 }
 } // namespace livewire

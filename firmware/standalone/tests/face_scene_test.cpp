@@ -8,6 +8,13 @@ using namespace stackchan::standalone;
 using namespace stackchan::standalone::face;
 
 int main() {
+  ExpressionTail tail;
+  assert(tail.show(Mood::speaking, RobotFace::happy, 100) == RobotFace::happy);
+  assert(tail.show(Mood::listening, RobotFace::neutral, 800) == RobotFace::happy);
+  assert(tail.show(Mood::calm, RobotFace::neutral, 1500) == RobotFace::neutral);
+  assert(tail.show(Mood::speaking, RobotFace::surprised, 1600) == RobotFace::surprised);
+  assert(tail.show(Mood::oops, RobotFace::neutral, 1650) == RobotFace::neutral);
+  assert(tail.show(Mood::listening, RobotFace::neutral, 1660) == RobotFace::neutral);
   constexpr std::array moods{Mood::asleep, Mood::calm, Mood::listening, Mood::thinking,
                              Mood::speaking, Mood::oops, Mood::alarm};
   constexpr std::array feelings{RobotFace::neutral, RobotFace::happy, RobotFace::sad,

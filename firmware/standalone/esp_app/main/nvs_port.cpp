@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "nvs_port.hpp"
+#include "live_health.hpp"
 #include "saved_owner_credentials.hpp"
 #include <nvs.h>
 #include <nvs_flash.h>
@@ -21,7 +22,7 @@ constexpr size_t kEnvelopeSize = kEnvelopePrefix + SavedOwnerCredentials::kRecor
 bool allowed_key(std::string_view key) {
   return key == "wake_profile" || key == "budget" || key == IsolatedNvs::kAgentNotesKey ||
          key == IsolatedNvs::kAgentVolumeKey || key == IsolatedNvs::kAgentHabitsKey ||
-         key == IsolatedNvs::kLiveUsageKey;
+         key == IsolatedNvs::kLiveUsageKey || key == LiveLog::key;
 }
 // Notes and the loudness are optional and the paid budget is not. Keep room for two complete
 // budget records (818 bytes each) after replacing them.
@@ -86,6 +87,7 @@ bool IsolatedNvs::commit(std::string_view key, std::span<const uint8_t> bytes) {
   if (!initialized_ || !write_authorized(key) || bytes.empty() || bytes.size() > 4096) {
     return false;
   }
+  if (key == LiveLog::key && (bytes.size() > LiveLog::max_bytes || !room_for_notes(bytes.size()))) return false;
   if ((key == kAgentNotesKey || key == kAgentVolumeKey || key == kAgentHabitsKey) && !room_for_notes(bytes.size())) return false;
   const std::string k(key);
   nvs_handle_t handle{};
@@ -103,7 +105,7 @@ bool IsolatedNvs::commit(std::string_view key, std::span<const uint8_t> bytes) {
 bool IsolatedNvs::write_authorized(std::string_view key) const {
   if (key == "wake_profile") return approved_;
   return (key == "budget" || key == kAgentNotesKey || key == kAgentVolumeKey ||
-          key == kAgentHabitsKey || key == kLiveUsageKey || trial_checkpoint(key)) && owner_ &&
+          key == kAgentHabitsKey || key == kLiveUsageKey || (key == LiveLog::key && !reboot_trial_) || trial_checkpoint(key)) && owner_ &&
          owner_->load() && paid_consent_->load() &&
          budget_writes_->load() && !stop_->load();
 }

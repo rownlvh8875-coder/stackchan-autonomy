@@ -97,7 +97,7 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
     listening_ = step == SpeechGate::Step::listen;
     // Every call then starts in a fresh window, and never across its end.
     if (step == SpeechGate::Step::rest_begins) start_afresh_ = true;
-    if (!listening_) backlog_.keep(kBeforeSpeech);
+    if (!listening_) backlog_.keep(gate_.prefix_chunks());
   }
   task_.wake();
   return found_.exchange(false) ? NativeWakeResult::detected : NativeWakeResult::none;

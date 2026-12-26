@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: MIT
+#include "k151_lan_voice.hpp"
+#ifdef STACKCHAN_K151_LAN_VOICE
+#include "lan_voice.hpp"
+#include <esp_heap_caps.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <lwip/sockets.h>
+#include <psa/crypto.h>
+#include <ctime>
+#include <memory>
+#include <unistd.h>
+
+extern const uint8_t voice_keys[] asm("_binary_jarvis_voice_start");
+
+namespace stackchan::standalone::lan::voice {
+namespace {
+uint64_t ms() { return static_cast<uint64_t>(esp_timer_get_time()/1000); }
+constexpr auto caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+struct Buffers {
+  std::array<uint8_t,max_frame+30> wire;
+  std::array<uint8_t,max_frame> plain;
+  std::array<int16_t,2040> pcm;
+};
+struct Channel {
+  int fd = -1;
+  psa_key_id_t rx = 0, tx = 0;
+  Buffers* buf = nullptr;
+  Request req;
+  uint64_t until = 0;
+  uint32_t incoming = 0, outgoing = 0, used = 0;
+  // Domain, robot challenge, client hello nonce (zero for hello itself), sequence.
+  std::array<uint8_t,36> aad{};
+
+  void close_client() {
+    if (fd >= 0) { close(fd); fd = -1; }
+    if (buf) {
+      wipe_audio_bytes(buf->plain);
+      wipe_pcm(buf->pcm);
+    }
+    incoming = outgoing = used = 0;
+    aad.fill(0);
+  }
+  bool transfer(uint8_t* data, size_t count, bool send_data) {
+    while (count && ms() < until) {
+      const auto n = send_data ? send(fd, data, count, 0) : recv(fd, data, count, 0);
+      if (n <= 0) return false;
+      data += n;
+      count -= n;
+    }
+    return count == 0;
+  }
+  size_t receive() {
+    auto* w = buf->wire.data();
+    if (!transfer(w,2,false)) return 0;
+    const size_t n = w[0]*256U + w[1];
+    if (!n || n > max_frame || !transfer(w+2,n+28,false)) return 0;
+    std::memcpy(aad.data(),"JVQ1",4);
+    put(aad.data()+32,incoming);
+    size_t got = 0;
+    if (psa_aead_decrypt(rx, PSA_ALG_GCM, w+2,12,aad.data(),aad.size(),w+14,n+16,
+                         buf->plain.data(),max_frame,&got) != PSA_SUCCESS || got != n) return 0;
+    if (incoming == 0) std::copy_n(w+2,12,aad.begin()+20);
+    ++incoming;
+    return n;
+  }
+  bool write(size_t n) {
+    if (!n || n > max_frame) return false;
+    auto* w = buf->wire.data();
+    w[0] = uint8_t(n >> 8);
+    w[1] = uint8_t(n);
+    std::memcpy(aad.data(),"JVA1",4);
+    put(aad.data()+32,outgoing++);
+    size_t wrote = 0;
+    return psa_generate_random(w+2,12) == PSA_SUCCESS &&
+        psa_aead_encrypt(tx,PSA_ALG_GCM,w+2,12,aad.data(),aad.size(),buf->plain.data(),n,
+                         w+14,max_frame+16,&wrote) == PSA_SUCCESS && wrote == n+16 &&
+        transfer(w,wrote+14,true);
+  }
+  void error(Error code) {
+    buf->plain[0] = 'X';
+    buf->plain[1] = uint8_t(code);
+    (void)write(2);
+  }
+  std::span<int16_t> block() { return buf->pcm; }
+  bool audio(std::span<const int16_t> samples) {
+    if (samples.empty() || samples.size_bytes() >= max_frame) return false;
+    buf->plain[0] = 'P';
+    std::memcpy(buf->plain.data()+1, samples.data(), samples.size_bytes());
+    return write(samples.size_bytes()+1);
+  }
+  bool finish(uint32_t count, uint32_t first, std::string_view heard, std::string_view said) {
+    if (heard.size() > 2000 || said.size() > 2000) return false;
+    auto* p = buf->plain.data();
+    p[0]='F';
+    put(p+1,count);
+    put(p+5,first);
+    put(p+9,used);
+    put(p+13,uint32_t(heard.size()<<16 | said.size()));
+    if (!heard.empty()) std::memcpy(p+17,heard.data(),heard.size());
+    if (!said.empty()) std::memcpy(p+17+heard.size(),said.data(),said.size());
+    return write(17+heard.size()+said.size());
+  }
+};
+
+int listener = -1;
+Channel peer;
+// The diagnostic worker owns the socket up to the authenticated header. The
+// owner task takes exclusive possession from handoff until close_client().
+std::atomic_bool handoff{false};
+
+bool import_key(const uint8_t* bytes, psa_key_usage_t use, psa_key_id_t& out) {
+  psa_key_attributes_t a = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_usage_flags(&a,use);
+  psa_set_key_algorithm(&a,PSA_ALG_GCM);
+  psa_set_key_type(&a,PSA_KEY_TYPE_AES);
+  psa_set_key_bits(&a,256);
+  const auto result = psa_import_key(&a,bytes,32,&out);
+  psa_reset_key_attributes(&a);
+  return result == PSA_SUCCESS;
+}
+
+Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed) {
+  if (!allowed() || !live.wireless_idle() || ms() >= peer.until) return Error::busy;
+  const auto budget = [&] { return ledger.standby_wait_seconds(std::time(nullptr)) == 0U; };
+  if (!peer.req.echo && !budget()) return Error::limit;
+  const auto count = peer.req.samples;
+  std::unique_ptr<int16_t, decltype(&heap_caps_free)> storage(
+      static_cast<int16_t*>(heap_caps_calloc(count,sizeof(int16_t),caps)), &heap_caps_free);
+  if (!storage) return Error::resources;
+  std::span<int16_t> pcm(storage.get(),count);
+  ScopedPcmWipe wipe{pcm};
+  peer.until = ms()+10000;
+  peer.buf->plain[0]='R';
+  if (!peer.write(1)) return Error::offline;
+  auto* bytes = reinterpret_cast<uint8_t*>(pcm.data());
+  for (size_t offset=0; offset<pcm.size_bytes();) {
+    if (!allowed()) return Error::offline;
+    const auto n = peer.receive();
+    if (n != std::min(max_frame,pcm.size_bytes()-offset)) return Error::input;
+    std::memcpy(bytes+offset,peer.buf->plain.data(),n);
+    offset += n;
+  }
+  if (!allowed() || ms() >= peer.until) return Error::offline;
+  peer.used = ledger.live_questions();
+  if (peer.req.echo) {
+    for (size_t i=0;i<count;) {
+      const auto n=std::min(peer.block().size(),count-i);
+      if (!allowed() || !peer.audio(pcm.subspan(i,n))) return Error::offline;
+      i+=n;
+    }
+    return peer.finish(count,0,{},{}) ? Error::ok : Error::offline;
+  }
+  if (std::none_of(pcm.begin(),pcm.end(),[](int16_t v){ return v > 64 || v < -64; }))
+    return Error::input;
+  auto setup = isolated_setup(live.wireless_model());
+  if (setup.empty() || !allowed() || !budget()) return Error::limit;
+  // Same persisted free-tier counter as local speech. One attempt, no retry.
+  const auto start = ms();
+  if (!ledger.charge_live(std::time(nullptr), allowed(), allowed())) return Error::limit;
+  peer.used = ledger.live_questions();
+  if (!allowed()) return Error::offline;
+  peer.until = start+44000;
+  auto& talk = live.wireless_talk();
+  talk.prefer_small(false);
+  talk.open(std::move(setup));
+  talk.begin_question();
+  talk.hear(pcm);
+  talk.end_question();
+  wipe_pcm(pcm);
+  const auto result = answer(talk,peer,start,ms,[]{ vTaskDelay(pdMS_TO_TICKS(10)); },allowed);
+  talk.close();
+  return result;
+}
+} // namespace
+
+void start() {
+  if (listener >= 0 || std::equal(voice_keys,voice_keys+32,voice_keys+32)) return;
+  peer.buf = static_cast<Buffers*>(heap_caps_calloc(1,sizeof(Buffers),caps));
+  if (!peer.buf || !import_key(voice_keys,PSA_KEY_USAGE_DECRYPT,peer.rx) ||
+      !import_key(voice_keys+32,PSA_KEY_USAGE_ENCRYPT,peer.tx)) { stop(); return; }
+  listener = socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+  sockaddr_in addr{};
+  addr.sin_family=AF_INET;
+  addr.sin_port=htons(tcp_port);
+  addr.sin_addr.s_addr=htonl(INADDR_ANY);
+  if (listener<0 || bind(listener,reinterpret_cast<sockaddr*>(&addr),sizeof(addr)) != 0 ||
+      listen(listener,1) != 0) stop();
+}
+
+void stop() {
+  peer.close_client();
+  handoff.store(false);
+  if (listener>=0) { close(listener); listener=-1; }
+  if (peer.rx) { (void)psa_destroy_key(peer.rx); peer.rx=0; }
+  if (peer.tx) { (void)psa_destroy_key(peer.tx); peer.tx=0; }
+  if (peer.buf) { heap_caps_free(peer.buf); peer.buf=nullptr; }
+}
+
+void accept_one(unsigned station, unsigned mask, bool listening) {
+  if (listener<0 || handoff.load()) return;
+  fd_set fds;
+  FD_ZERO(&fds);
+  FD_SET(listener,&fds);
+  timeval poll{};
+  if (select(listener+1,&fds,nullptr,nullptr,&poll) != 1) return;
+  sockaddr_in from{};
+  socklen_t len=sizeof(from);
+  peer.fd=accept(listener,reinterpret_cast<sockaddr*>(&from),&len);
+  if (peer.fd < 0) return;
+  const timeval timeout{2,0};
+  peer.until=ms()+3000;
+  if (from.sin_family==AF_INET && neighbor(ntohl(from.sin_addr.s_addr),station,mask) &&
+      setsockopt(peer.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))==0 &&
+      setsockopt(peer.fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))==0 &&
+      psa_generate_random(peer.aad.data()+4,16)==PSA_SUCCESS &&
+      peer.transfer(peer.aad.data()+4,16,true) && peer.receive()==9 &&
+      peer.req.parse(std::span(peer.buf->plain).first<9>(),std::time(nullptr))) {
+    if (listening) { handoff.store(true); return; }
+    peer.error(Error::busy);
+  }
+  peer.close_client();
+}
+
+bool pending() { return handoff.load(); }
+
+void reject() {
+  if (!pending()) return;
+  peer.error(Error::busy);
+  peer.close_client();
+  handoff.store(false);
+}
+
+void run(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed) {
+  if (!pending()) return;
+  const auto result = exchange(live,ledger,allowed);
+  if (result!=Error::ok) peer.error(result);
+  peer.close_client();
+  handoff.store(false);
+}
+} // namespace stackchan::standalone::lan::voice
+#endif
