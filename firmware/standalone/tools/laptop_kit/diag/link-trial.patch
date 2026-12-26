@@ -1,0 +1,171 @@
+Base: ca0b993c1cafcefd8df5d5c14303ef413e419ecb
+
+diff --git a/firmware/standalone/esp_app/main/k151_conversation_main.cpp b/firmware/standalone/esp_app/main/k151_conversation_main.cpp
+index f2a0279..152ce68 100644
+--- a/firmware/standalone/esp_app/main/k151_conversation_main.cpp
++++ b/firmware/standalone/esp_app/main/k151_conversation_main.cpp
+@@ -9,6 +9,7 @@
+ #include "k151_display_stop.hpp"
+ #include "end_trace.hpp"
+ #include "turn_trace.hpp"
++#include "k151_link_trial.hpp"
+ #include "k151_connection_note.hpp"
+ #include "nvs_port.hpp"
+ #include "k151_scps_usb.hpp"
+@@ -165,7 +166,7 @@ class RunReport final {
+     shown_ = shown;
+     sent_us_ = now;
+     // Repeated with every line: the port may be away when a question ends.
+-    if (status == K151VoiceStatus::listening) start_link_probe();
++    if (status == K151VoiceStatus::listening) link_trial::run();
+     if (const auto turn = TurnTrace::turn(); turn != std::exchange(turn_, turn)) note_link_after_turn();
+     if (TurnTrace::turn() != 0) report_turn();
+     char line[48];
+diff --git a/firmware/standalone/esp_app/main/k151_link_trial.hpp b/firmware/standalone/esp_app/main/k151_link_trial.hpp
+new file mode 100644
+index 0000000..085afbe
+--- /dev/null
++++ b/firmware/standalone/esp_app/main/k151_link_trial.hpp
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: MIT
++// Local diagnostic, never merged. Silent and free: pings and TLS handshakes only.
++#pragma once
++#include <array>
++#include <atomic>
++#include <cstdio>
++#include <driver/usb_serial_jtag.h>
++#include <esp_crt_bundle.h>
++#include <esp_netif.h>
++#include <esp_timer.h>
++#include <algorithm>
++#include <esp_event.h>
++#include <esp_heap_caps.h>
++#include <esp_http_client.h>
++#include <esp_wifi.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
++#include <ping/ping_sock.h>
++
++namespace stackchan::standalone::link_trial {
++inline std::atomic<unsigned> got{0}, lost{0}, total_ms{0};
++
++inline void say(const char* text, int size) {
++  if (size > 0) (void)usb_serial_jtag_write_bytes(text, size, pdMS_TO_TICKS(200));
++}
++
++inline std::atomic<unsigned> drops{0}, reason{0};
++
++// Uploads or downloads against Cloudflare's public speed test. Returns ms, or 0 and
++// how far it got when nothing moved for 6 s.
++inline unsigned transfer(bool up, unsigned bytes, unsigned& moved, unsigned& opened_ms) {
++  moved = opened_ms = 0;
++  char path[48];
++  std::snprintf(path, sizeof(path), up ? "/__up" : "/__down?bytes=%u", bytes);
++  esp_http_client_config_t config{};
++  config.host = "speed.cloudflare.com";
++  config.path = path;
++  config.transport_type = HTTP_TRANSPORT_OVER_SSL;
++  config.crt_bundle_attach = esp_crt_bundle_attach;
++  config.timeout_ms = 8000;
++  config.method = up ? HTTP_METHOD_POST : HTTP_METHOD_GET;
++  auto* client = esp_http_client_init(&config);
++  if (!client) return 0;
++  static char block[1024];
++  const auto start = esp_timer_get_time();
++  bool ok = esp_http_client_open(client, up ? int(bytes) : 0) == ESP_OK;
++  opened_ms = unsigned((esp_timer_get_time() - start) / 1000);
++  (void)esp_http_client_set_timeout_ms(client, 500);
++  auto last = esp_timer_get_time();
++  while (ok && up && moved < bytes) {
++    const int sent = esp_http_client_write(client, block, std::min<unsigned>(1024, bytes - moved));
++    if (sent > 0) { moved += sent; last = esp_timer_get_time(); }
++    if (sent < 0 || esp_timer_get_time() - last > 6'000'000) ok = false;
++  }
++  int64_t length = -ESP_ERR_HTTP_EAGAIN;
++  while (ok && length == -ESP_ERR_HTTP_EAGAIN) {
++    length = esp_http_client_fetch_headers(client);
++    if (esp_timer_get_time() - last > 8'000'000) ok = false;
++  }
++  while (ok && !up && moved < bytes) {
++    const int count = esp_http_client_read(client, block, sizeof(block));
++    if (count > 0) { moved += count; last = esp_timer_get_time(); }
++    else if (count != -ESP_ERR_HTTP_EAGAIN && count <= 0 && moved < bytes) {
++      if (esp_timer_get_time() - last > 6'000'000 || count == 0) ok = false;
++    }
++    if (esp_timer_get_time() - last > 6'000'000) ok = false;
++  }
++  const int status = esp_http_client_get_status_code(client);
++  const unsigned took = unsigned((esp_timer_get_time() - start) / 1000);
++  (void)esp_http_client_close(client);
++  (void)esp_http_client_cleanup(client);
++  return ok && status == 200 ? took : 0;
++}
++
++[[noreturn]] inline void run() {
++  struct Setup { uint8_t protocol; int8_t power; };
++  constexpr uint8_t B = WIFI_PROTOCOL_11B, BGN = B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
++  constexpr std::array<Setup, 3> setups{{{B, 80}, {B, 52}, {BGN, 52}}};
++  auto* station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
++  (void)esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
++      [](void*, esp_event_base_t, int32_t, void* data) {
++        ++drops; reason = static_cast<wifi_event_sta_disconnected_t*>(data)->reason;
++      }, nullptr);
++  esp_ping_handle_t echo = nullptr;
++  for (unsigned round = 0;; ++round) {
++    if (round >= 5) {
++      say("\nK151_LINK_DONE\n", 16);
++      vTaskDelay(pdMS_TO_TICKS(2000));
++      continue;
++    }
++    for (unsigned at = 0; at < setups.size(); ++at) {
++      const auto& setup = setups[at];
++      (void)esp_wifi_disconnect();
++      vTaskDelay(pdMS_TO_TICKS(500));
++      (void)esp_wifi_set_protocol(WIFI_IF_STA, setup.protocol);
++      esp_netif_ip_info_t address{};
++      for (int wait = 0; wait < 300; ++wait) {
++        if (wait % 60 == 0) (void)esp_wifi_connect();
++        vTaskDelay(pdMS_TO_TICKS(100));
++        if (esp_netif_is_netif_up(station) && esp_netif_get_ip_info(station, &address) == ESP_OK &&
++            address.gw.addr) break;
++      }
++      const int powered = esp_wifi_set_max_tx_power(setup.power);
++      if (!echo && address.gw.addr) {
++        esp_ping_config_t config = ESP_PING_DEFAULT_CONFIG();
++        config.count = ESP_PING_COUNT_INFINITE;
++        config.interval_ms = 250;
++        config.timeout_ms = 900;
++        config.target_addr.type = IPADDR_TYPE_V4;
++        config.target_addr.u_addr.ip4.addr = address.gw.addr;
++        esp_ping_callbacks_t calls{};
++        calls.on_ping_success = [](esp_ping_handle_t session, void*) {
++          uint32_t took = 0;
++          (void)esp_ping_get_profile(session, ESP_PING_PROF_TIMEGAP, &took, sizeof(took));
++          ++got; total_ms += took;
++        };
++        calls.on_ping_timeout = [](esp_ping_handle_t, void*) { ++lost; };
++        (void)esp_ping_new_session(&config, &calls, &echo);
++        (void)esp_ping_start(echo);
++      }
++      for (unsigned n = 0; n < 12; ++n) {
++        const bool up = n % 4 != 3;
++        wifi_ap_record_t ap{};
++        (void)esp_wifi_sta_get_ap_info(&ap);
++        got = lost = total_ms = drops = reason = 0;
++        unsigned moved = 0, opened = 0;
++        const unsigned took = transfer(up, up ? 30000 : 100000, moved, opened);
++        const unsigned answers = got;
++        char line[160];
++        const int size = std::snprintf(line, sizeof(line),
++            "\nK151_LINK_V2 %u %u %d %s %u %u %u rssi %d ch %u ap %02x echo %u/%u %u drops %u %u heap %u\n",
++            round, at, powered, up ? "up" : "down", took, moved, opened, -ap.rssi, unsigned(ap.primary),
++            unsigned(ap.bssid[5]), answers, answers + unsigned(lost), answers ? unsigned(total_ms) / answers : 0,
++            unsigned(drops), unsigned(reason),
++            unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)));
++        say(line, size);
++        vTaskDelay(pdMS_TO_TICKS(500));
++      }
++    }
++  }
++}
++} // namespace stackchan::standalone::link_trial

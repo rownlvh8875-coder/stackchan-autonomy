@@ -1,0 +1,86 @@
+Base: 8d020b6cd9b438f444887debdc0b76b28c225420
+
+diff --git a/firmware/standalone/core/live_voice.hpp b/firmware/standalone/core/live_voice.hpp
+index 501ea8f..fc5b7f0 100644
+--- a/firmware/standalone/core/live_voice.hpp
++++ b/firmware/standalone/core/live_voice.hpp
+@@ -16,7 +16,9 @@
+ #include <atomic>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstdlib>
++#include <string>
+ #include <functional>
+ #include <span>
+ #include <utility>
+@@ -398,6 +400,7 @@ class LiveVoice final {
+   void run_calls(uint64_t now_ms, bool speaking = false) {
+     while (const auto call = talk_.take_call()) {
+       const auto heard = talk_.heard();
++      names_ += call->name + (speaking ? "*" : "") + ",";
+       if (call->name == "look") look(*call, heard, speaking);
+       else talk_.answer_call(*call, agent_.live_call(*call, heard, now_ms, ports_.unix_seconds ? ports_.unix_seconds() : 0));
+     }
+@@ -415,7 +418,13 @@ class LiveVoice final {
+   }
+   void finish_conversation(uint64_t now_ms, unsigned spoken = 100) {
+     ledger_.cancel_permit();
+-    agent_.live_answered(talk_.heard(), talk_.said(), now_ms, spoken);
++    const auto h = talk_.heard(), s = talk_.said();
++    const bool test = h.find("카메라") != h.npos || h.find("뭐야") != h.npos || h.find("보이는지") != h.npos;
++    std::snprintf(OpenTrace::words, sizeof(OpenTrace::words), "heard(%u)=%s | calls=%s | said(%u)=%s", unsigned(h.size()),
++                  test ? h.substr(0, 400).c_str() : "-", names_.c_str(), unsigned(s.size()), test ? s.substr(0, 400).c_str() : "-");
++    names_.clear();
++    OpenTrace::words_ready.fetch_add(1);
++    agent_.live_answered(h, s, now_ms, spoken);
+   }
+ 
+   Session& session_;
+@@ -429,6 +438,7 @@ class LiveVoice final {
+   Ports ports_;
+   std::size_t sent_ = 0;
+   bool slow_answer_ = false;
++  std::string names_;
+   uint64_t open_from_ = 0;
+   bool renewed_ = false; // This question has already had a second connection.
+   bool charged_ = false;
+diff --git a/firmware/standalone/core/over_trace.hpp b/firmware/standalone/core/over_trace.hpp
+index 48c0790..a74c82e 100644
+--- a/firmware/standalone/core/over_trace.hpp
++++ b/firmware/standalone/core/over_trace.hpp
+@@ -36,6 +36,8 @@ class OverTrace final {
+ // Levels of the first 20 ms steps after the microphone opened for the latest
+ // question without a wake word. Shows how long the microphone cracks.
+ struct OpenTrace {
++  inline static char words[1200]{};
++  inline static std::atomic<uint32_t> words_ready{};
+   inline static std::array<std::atomic<uint32_t>, 16> level{};
+   // The latest answer: milliseconds of sound that had arrived by the time in
+   // milliseconds after the start of playback at which it was complete.
+diff --git a/firmware/standalone/esp_app/main/k151_conversation_main.cpp b/firmware/standalone/esp_app/main/k151_conversation_main.cpp
+index 7b5cc3c..9fa3354 100644
+--- a/firmware/standalone/esp_app/main/k151_conversation_main.cpp
++++ b/firmware/standalone/esp_app/main/k151_conversation_main.cpp
+@@ -171,6 +171,13 @@ class RunReport final {
+     if (running_) {
+       report_name();
+       report_look();
++      if (const auto n = OpenTrace::words_ready.load(); n != words_seen_) {
++        words_seen_ = n;
++        (void)usb_serial_jtag_write_bytes("\nK151_SAID ", 11, 0);
++        for (size_t at = 0, all = std::strlen(OpenTrace::words); at < all; at += 64)
++          (void)usb_serial_jtag_write_bytes(OpenTrace::words + at, std::min<size_t>(64, all - at), pdMS_TO_TICKS(100));
++        (void)usb_serial_jtag_write_bytes("\n", 1, 0);
++      }
+       report_over();
+       report_first();
+     }
+@@ -271,6 +278,7 @@ class RunReport final {
+   unsigned stage_ = ~0U, shown_ = ~0U;
+   std::uint32_t turn_ = 0, name_seen_ = 0, look_seen_ = 0, over_seen_ = 0, first_seen_ = 0;
+   std::int64_t first_at_ = 0;
++  std::uint32_t words_seen_ = 0;
+   int64_t sent_us_ = 0;
+ };
+ 

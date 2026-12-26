@@ -2,8 +2,11 @@
 
 import hashlib
 import importlib
+import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import wave
 from array import array
@@ -259,3 +262,32 @@ def test_watch_judges_the_real_robot(kit, monkeypatch, script, expected):
     assert played == (["wake.wav", "question.wav"] if expected == "answered" else [])
     if expected == "stopped":
         assert any(state.startswith("ended 1 0 88 41") for _, state in result["seen"])
+
+
+def test_talk_tools_are_readable_and_print_a_result(tmp_path):
+    for tool in sorted(KIT.glob("*.py")):
+        compile(tool.read_text(encoding="utf-8"), tool.name, "exec")
+    turn = " ".join(str(n) for n in range(64))
+    log = [
+        [1.0, "state", "4 15"],
+        [2.0, "turn", turn],
+        [2.0, "K151_OVER_V1 " + " ".join(["120"] * 19)],
+        [2.0, "K151_OPEN_V1 " + " ".join(["5000"] * 27)],
+        [3.0, "answered", True],
+    ]
+    saved = tmp_path / "talk.json"
+    saved.write_text(json.dumps(log), encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(KIT / "show_talk.py"), str(saved)],
+        capture_output=True,
+        check=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONUTF8": "1"},
+    )
+    lines = done.stdout.splitlines()
+    assert len(lines) == 5 and "turn 18 stage 0" in lines[1] and "wait 53 gaps 54" in lines[1]
+
+
+def test_check_never_answers_for_the_owner():
+    text = (KIT / "check.py").read_text(encoding="utf-8")
+    assert "phase3.input" not in text and "APPROVED_BY" not in text
