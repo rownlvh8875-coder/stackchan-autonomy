@@ -20,7 +20,8 @@ constexpr size_t kEnvelopePrefix = kOwnerCodeMagic.size() + K151OwnerCodeNvs::Sa
 constexpr size_t kEnvelopeSize = kEnvelopePrefix + SavedOwnerCredentials::kRecordBytes;
 bool allowed_key(std::string_view key) {
   return key == "wake_profile" || key == "budget" || key == IsolatedNvs::kAgentNotesKey ||
-         key == IsolatedNvs::kAgentVolumeKey || key == IsolatedNvs::kLiveUsageKey;
+         key == IsolatedNvs::kAgentVolumeKey || key == IsolatedNvs::kAgentHabitsKey ||
+         key == IsolatedNvs::kLiveUsageKey;
 }
 // Notes and the loudness are optional and the paid budget is not. Keep room for two complete
 // budget records (818 bytes each) after replacing them.
@@ -85,7 +86,7 @@ bool IsolatedNvs::commit(std::string_view key, std::span<const uint8_t> bytes) {
   if (!initialized_ || !write_authorized(key) || bytes.empty() || bytes.size() > 4096) {
     return false;
   }
-  if ((key == kAgentNotesKey || key == kAgentVolumeKey) && !room_for_notes(bytes.size())) return false;
+  if ((key == kAgentNotesKey || key == kAgentVolumeKey || key == kAgentHabitsKey) && !room_for_notes(bytes.size())) return false;
   const std::string k(key);
   nvs_handle_t handle{};
   const esp_err_t opened = nvs_open(kNamespace, NVS_READWRITE, &handle);
@@ -102,7 +103,7 @@ bool IsolatedNvs::commit(std::string_view key, std::span<const uint8_t> bytes) {
 bool IsolatedNvs::write_authorized(std::string_view key) const {
   if (key == "wake_profile") return approved_;
   return (key == "budget" || key == kAgentNotesKey || key == kAgentVolumeKey ||
-          key == kLiveUsageKey || trial_checkpoint(key)) && owner_ &&
+          key == kAgentHabitsKey || key == kLiveUsageKey || trial_checkpoint(key)) && owner_ &&
          owner_->load() && paid_consent_->load() &&
          budget_writes_->load() && !stop_->load();
 }

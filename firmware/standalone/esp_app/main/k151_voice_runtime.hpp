@@ -9,8 +9,10 @@
 #include "k151_voice_status.hpp"
 #include "k151_phrase_wake.hpp"
 #include "native_voice_loop.hpp"
+#include "talk_first.hpp"
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace stackchan::standalone {
 
@@ -58,6 +60,7 @@ class K151VoiceRuntime final {
   bool start_voice();
   bool release_ports();
   bool start_live();
+  std::vector<uint8_t> look();
   bool heap_ready() const;
   bool psram_ready() const;
 
@@ -85,6 +88,7 @@ class K151VoiceRuntime final {
   VoiceTurnCoordinator turn_;
   NativeWakeController wake_;
   NativeVoiceLoop loop_;
+  TalkFirst talk_first_;
   std::unique_ptr<K151LiveConversation> live_; // Only when the settings choose it.
   VoiceModelConfig models_;
   std::span<const uint8_t> model_pack_;

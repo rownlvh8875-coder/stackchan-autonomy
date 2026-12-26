@@ -6,6 +6,7 @@
 
 #include "audio_wipe.hpp"
 #include "live_wire.hpp"
+#include "over_trace.hpp"
 #include "stream_resampler.hpp"
 
 #include <algorithm>
@@ -117,6 +118,16 @@ class LiveTalk final {
     setup_ = std::move(setup);
     open_wanted_ = true;
   }
+  // Half the data for a weak link, from the next connection on. The service refuses
+  // a change within one. It understands both, tried on 2026-12-26.
+  void prefer_small(bool wanted) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    small_wanted_ = wanted;
+  }
+  bool prefers_small() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return small_wanted_;
+  }
   // Returns at once. The network task closes the connection.
   void close() {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -135,6 +146,13 @@ class LiveTalk final {
     if (!open_wanted_ && (phase_ == Phase::closed || close_wanted_)) turn_ = Turn::failed;
     start_wanted_ = true;
     resampler_.reset();
+  }
+  // The robot speaks first: a turn without a question. Call open() before.
+  void begin_text(std::string_view words) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    end_turn(Turn::waiting);
+    if (!open_wanted_ && (phase_ == Phase::closed || close_wanted_)) turn_ = Turn::failed;
+    else text_ = livewire::text_turn(words);
   }
   // 24 kHz sound in blocks of 10 ms.
   void hear(std::span<const int16_t> pcm24k) {
@@ -164,6 +182,7 @@ class LiveTalk final {
     turn_ = Turn::hearing;
     resumed_ = true;
     answer_.clear();
+    OpenTrace::dropped.fetch_add(static_cast<uint32_t>(calls_.size()));
     calls_.clear();
     replies_.clear();
     wipe(said_);
@@ -192,14 +211,30 @@ class LiveTalk final {
     calls_.pop_front();
     return call;
   }
-  void answer_call(const LiveCall& call, std::string_view result) {
+  void answer_call(const LiveCall& call, std::string_view result, std::span<const uint8_t> jpeg = {}) {
     const std::lock_guard<std::mutex> lock(mutex_);
-    replies_.push_back(livewire::tool_response(call.id, call.name, result));
+    replies_.push_back(livewire::tool_response(call.id, call.name, result, jpeg));
   }
   // Whether the service has reacted to this question at all.
   bool alive() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return alive_;
+  }
+  // Messages since the question began, understood or not. For the report.
+  // Whether the service answers at all but has heard no voice in this question.
+  // It then never says anything about it.
+  bool only_noise() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return messages_ > 0 && !voiced_ && !alive_ && heard_.empty();
+  }
+  unsigned messages() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return messages_;
+  }
+  // Whether a part of the finished question still waits for the network.
+  bool sending() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return turn_ == Turn::waiting && end_wanted_;
   }
   std::string heard() const {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -242,6 +277,8 @@ class LiveTalk final {
     {
       const std::lock_guard<std::mutex> lock(mutex_);
       setup.swap(setup_);
+      small_ = small_wanted_;
+      last_sample_ = 0;
     }
     const bool ready = link_.open() && link_.send(setup);
     wipe(setup);
@@ -261,6 +298,8 @@ class LiveTalk final {
       if (!replies_.empty()) {
         reply = std::move(replies_.front());
         replies_.pop_front();
+      } else if (!text_.empty()) {
+        reply.swap(text_);
       } else if (turn_ == Turn::hearing || turn_ == Turn::waiting) {
         start = std::exchange(start_wanted_, false);
         if (!start && (question_.count() >= pcm.size() || end_wanted_)) samples = question_.pop(pcm);
@@ -275,13 +314,25 @@ class LiveTalk final {
     }
     if (start && !link_.send(livewire::kActivityStart)) return std::nullopt;
     if (samples) {
-      livewire::audio_message(outgoing_, std::span(pcm).first(samples));
+      if (small_) samples = halve(std::span(pcm).first(samples));
+      livewire::audio_message(outgoing_, std::span(pcm).first(samples), small_);
       const bool sent = link_.send(outgoing_);
       wipe(outgoing_);
       if (!sent) return std::nullopt;
     }
     if (end && !link_.send(livewire::kActivityEnd)) return std::nullopt;
     return start || samples || end;
+  }
+
+  // In place, with a short low-pass filter.
+  std::size_t halve(std::span<int16_t> pcm) {
+    for (std::size_t i = 0; i + 1 < pcm.size(); i += 2) {
+      const int next = pcm[i + 1];
+      const int value = (last_sample_ + 2 * pcm[i] + next) / 4;
+      last_sample_ = next;
+      pcm[i / 2] = static_cast<int16_t>(value);
+    }
+    return pcm.size() / 2;
   }
 
   bool take_message() {
@@ -298,6 +349,8 @@ class LiveTalk final {
     std::vector<std::optional<std::string>> found;
     for (const auto& call : news.calls) found.push_back(look_up_ ? look_up_(call) : std::nullopt);
     const std::lock_guard<std::mutex> lock(mutex_);
+    if (!news.setup_complete) ++messages_;
+    voiced_ |= news.voice;
     if (news.setup_complete && phase_ == Phase::opening) phase_ = Phase::open;
     if (news.going_away) going_away_ = true;
     if (turn_ == Turn::waiting && !news.heard.empty()) stale_ = false;
@@ -310,6 +363,7 @@ class LiveTalk final {
         auto& call = news.calls[i];
         if (found[i]) replies_.push_back(livewire::tool_response(call.id, call.name, *found[i]));
         else calls_.push_back(std::move(call));
+        OpenTrace::calls.fetch_add(1);
       }
       alive_ |= !news.heard.empty() || !news.said.empty() || !pcm_.empty() || !news.calls.empty() ||
                 news.turn_complete;
@@ -342,8 +396,11 @@ class LiveTalk final {
     question_.clear();
     answer_.clear();
     calls_.clear();
+    text_.clear();
     wipe_text();
     start_wanted_ = end_wanted_ = called_ = alive_ = false;
+    messages_ = 0;
+    voiced_ = false;
   }
   void hear_words(const std::string& words) {
     if (heard_.size() + words.size() + 1 > kMaxTranscript || words.empty()) return;
@@ -368,17 +425,22 @@ class LiveTalk final {
   std::vector<uint8_t> message_;
   std::vector<int16_t> pcm_;
   std::string outgoing_;
+  bool small_ = false;
+  int last_sample_ = 0;
   // Owner task only.
   StreamingPcm24To16 resampler_;
 
   mutable std::mutex mutex_; // Everything below.
   Phase phase_ = Phase::closed;
   Turn turn_ = Turn::none;
-  std::string setup_, heard_, said_;
+  std::string setup_, text_, heard_, said_;
+  bool small_wanted_ = false;
   bool open_wanted_ = false, close_wanted_ = false;
   bool start_wanted_ = false, end_wanted_ = false, called_ = false, going_away_ = false, alive_ = false;
   // An answer was talked over, and its end has not arrived. A question goes on.
   bool stale_ = false, resumed_ = false;
+  bool voiced_ = false;
+  unsigned messages_ = 0;
   PcmRing question_, answer_;
   std::deque<LiveCall> calls_;
   std::deque<std::string> replies_;

@@ -445,6 +445,7 @@ bool K151LiveDecoder::decode(std::span<const uint8_t> json, LiveMessage& out,
  if (!cJSON_IsObject(root.get()) || get(root.get(), "error")) return false;
  out.setup_complete = get(root.get(), "setupComplete") != nullptr;
  out.going_away = get(root.get(), "goAway") != nullptr;
+ out.voice = string_value(get(get(root.get(), "voiceActivity"), "type")) == "ACTIVITY_START";
  if (const auto* content = get(root.get(), "serverContent")) {
   out.turn_complete = cJSON_IsTrue(get(content, "turnComplete"));
   out.heard = string_value(get(get(content, "inputTranscription"), "text"));
@@ -479,6 +480,7 @@ bool K151LiveDecoder::decode(std::span<const uint8_t> json, LiveMessage& out,
   for (const char* key : {"text", "place"})
    if (const auto text = string_value(get(args, key)); !text.empty()) call.text = text;
   for (const char* key : {"number", "seconds", "level"}) number(key, call.number);
+  if (const auto* on = get(args, "on"); cJSON_IsBool(on)) call.number = cJSON_IsTrue(on) ? 1 : 0;
   number("latitude", call.latitude);
   number("longitude", call.longitude);
   out.calls.push_back(std::move(call));

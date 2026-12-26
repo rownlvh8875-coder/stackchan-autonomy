@@ -103,6 +103,10 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
   return found_.exchange(false) ? NativeWakeResult::detected : NativeWakeResult::none;
 }
 
+uint64_t K151PhraseWakePort::loud_ms() const {
+  return uint64_t{gate_.loud_chunks()} * format_.chunk_samples / 16; // 16 kHz, checked in open().
+}
+
 bool K151PhraseWakePort::work() {
   const std::lock_guard<std::mutex> model(model_mutex_);
   bool afresh = false;

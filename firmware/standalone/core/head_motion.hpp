@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 
@@ -44,7 +45,7 @@ inline Pose wanted(face::Mood mood, RobotFace feeling, uint32_t t, uint32_t sinc
     }
     case Mood::speaking: {
       constexpr std::array<Pose, 6> beats{{{0, 35}, {30, 0}, {45, 25}, {0, -5}, {-35, 30}, {-20, 0}}};
-      const auto beat = beats[since / 900 % beats.size()];
+      const auto beat = beats[since / 1500 % beats.size()]; // Mostly still, to hear an interruption.
       Pose p{beat.yaw, kHome.pitch + 30 + beat.pitch};
       if (feeling == RobotFace::happy) p.pitch += beat.pitch; // Livelier nods.
       if (feeling == RobotFace::sad) p.pitch -= 60;
@@ -107,6 +108,12 @@ class Follower {
   }
 
   Axis yaw_, pitch_;
+};
+
+// The motors can be heard, so the ears and the head must know of each other.
+struct Quiet {
+  static inline std::atomic_bool turning{false}; // Set by the head.
+  static inline std::atomic_bool hold{false};    // Somebody interrupted: listen first, move later.
 };
 
 struct Pace { int speed, acceleration; }; // Tenths of a degree per second (squared).

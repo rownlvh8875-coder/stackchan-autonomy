@@ -447,6 +447,7 @@ extern "C" esp_err_t nvs_get_blob(nvs_handle_t handle, const char* key, void* ou
     *len = durable_volume.size();
     return ESP_OK;
   }
+  if (std::string_view{key} == IsolatedNvs::kAgentHabitsKey) return ESP_ERR_NVS_NOT_FOUND;
   const bool checkpoint = std::string_view{key} == IsolatedNvs::kTrialCheckpointKey;
   const auto plain_key = startup_nvs_case() ? "setup_startup" : "budget";
   assert(handle == 1 && (checkpoint ? combined_trial() : std::string_view{key} == plain_key));
@@ -790,6 +791,10 @@ bool K151CodecPort::wait_for_tx_tail(const std::atomic_bool&, const std::atomic_
 bool K151CodecPort::drain_output_before_mute() {
   return std::exchange(pending_pcm, false) && amp_open;
 }
+bool k151_hear_talk_over(TalkOver&, std::span<const int16_t, 240>, std::span<const int16_t, 240>) { std::abort(); }
+bool K151CodecPort::listen_while_speaking(HearTalkOver) { std::abort(); } // Only with the live service.
+void K151CodecPort::expect_voice(float) { std::abort(); }
+void K151CodecPort::interruption_meant(bool) { std::abort(); }
 bool K151CodecPort::speaker_off(const std::atomic_bool*) { amp_open = false; return true; }
 bool K151CodecPort::shutdown() {
   assert(!mic_open && !amp_open);
@@ -856,6 +861,8 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t>) {
       (continuous_conversation() && !installed_conversation() && mic_opens == 3);
   return hear_wake ? NativeWakeResult::detected : NativeWakeResult::none;
 }
+uint64_t K151PhraseWakePort::loud_ms() const { return 0; }
+std::vector<uint8_t> k151_take_picture(i2c_master_bus_handle_t, const std::atomic_bool&) { std::abort(); }
 void K151PhraseWakePort::close() {
   if (model_loaded) ++model_stops;
   model_loaded = false;
@@ -1400,13 +1407,13 @@ void exercise_conversation() {
   assert(state.phase == Phase::voice && state.voice == NativeVoiceStep::answered && calls == 3);
   if (agent_memory()) {
     const auto saved_notes = agent::decode_notes(durable_notes);
-    assert(saved_notes && saved_notes->size() == 1 && saved_notes->front() == "자리는 창가");
+    assert(saved_notes && saved_notes->size() == 1 && saved_notes->front().text == "자리는 창가");
     assert(nvs_commits == 3 && stored_budget(durable_budget)->count() == 1);
     // A nearly full partition refuses notes and keeps room for the budget.
     IsolatedNvs port(owner, consent, budget_writes, K151DisplayStop::flag());
     owner = true;
     const auto before = durable_notes;
-    const auto next = agent::encode_notes({"가"});
+    const auto next = agent::encode_notes({agent::Note{"가"}});
     assert(port.init_without_erase());
     nvs_free_entries = 40;
     assert(!port.commit(IsolatedNvs::kAgentNotesKey, next) && durable_notes == before);

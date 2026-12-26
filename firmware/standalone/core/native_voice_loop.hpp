@@ -26,6 +26,10 @@ class NativeVoiceLoop final {
     std::function<bool(uint64_t)> alarm_due;   // Consumes a due local alarm.
     std::function<bool(uint64_t)> play_alarm;  // Guarded local sound.
     std::function<bool()> network_down;        // Without it, a lost link ends the loop.
+    std::function<bool(uint64_t, uint64_t)> first_due;   // The robot may start a conversation now.
+    std::function<bool(uint64_t, uint64_t)> speak_first; // False when nothing was said.
+    std::function<bool()> talked_over;    // Somebody interrupted the latest answer.
+    std::function<void(bool)> went_on;    // Whether a question followed that.
   };
   // Continuous owner loop only, before the first poll.
   bool configure(Extras extras) {
@@ -54,7 +58,11 @@ class NativeVoiceLoop final {
     if (faulted_) return NativeVoiceStep::stopped;
     if (started_ && between_turns() && network_down()) return wait_for_network(now_ms);
     // A question in progress goes on without a link and then fails by itself.
-    if (reported_trial_standby_ || !((turn_.active() && network_down()) || live_ready())) return cancel();
+    if (reported_trial_standby_ || !((turn_.active() && network_down()) || live_ready())) {
+      // The link may have been lost a moment ago.
+      if (started_ && between_turns() && network_down()) return wait_for_network(now_ms);
+      return cancel();
+    }
     started_ = true;
     session_.tick(now_ms);
     if (turn_.active()) {
@@ -64,10 +72,17 @@ class NativeVoiceLoop final {
       if (result == VoiceTurnStep::answered) {
         follow_up_ = follow_ups_ < kMaxFollowUps && extras_.follow_up_wanted &&
                      extras_.follow_up_wanted();
+        note_interruption(true);
         return NativeVoiceStep::answered;
       }
-      if (result == VoiceTurnStep::no_speech) return NativeVoiceStep::cooldown;
-      if (result == VoiceTurnStep::failed) return NativeVoiceStep::turn_failed;
+      if (result == VoiceTurnStep::no_speech) {
+        note_interruption(false);
+        return NativeVoiceStep::cooldown;
+      }
+      if (result == VoiceTurnStep::failed) {
+        note_interruption(false);
+        return NativeVoiceStep::turn_failed;
+      }
       if (result == VoiceTurnStep::aborted || result == VoiceTurnStep::inactive)
         return cancel();
       return NativeVoiceStep::questioning;
@@ -79,6 +94,16 @@ class NativeVoiceLoop final {
           (!network_down() && !live_ready()))
         return cancel();
       return NativeVoiceStep::alarm;
+    }
+    if (extras_.first_due && extras_.speak_first && !network_down() && !follow_up_ &&
+        ledger_.standby_wait_seconds(unix_seconds) == 0U && extras_.first_due(now_ms, unix_seconds)) {
+      if (!wake_.pause()) return cancel();
+      follow_up_ = extras_.speak_first(now_ms, unix_seconds) && extras_.follow_up_wanted &&
+                   extras_.follow_up_wanted();
+      note_interruption(true);
+      if (!network_down() && !live_ready()) return cancel();
+      follow_ups_ = 0;
+      return NativeVoiceStep::answered;
     }
     if (!wake_.active()) {
       // Check before opening a new mic stream, including on a restored boot.
@@ -157,9 +182,17 @@ class NativeVoiceLoop final {
     }
     return NativeVoiceStep::waiting_network;
   }
+  // Tells how the question after an interruption ended, and looks for a new one.
+  void note_interruption(bool answered) {
+    if (std::exchange(going_on_, false) && extras_.went_on) extras_.went_on(answered);
+    talked_over_ = answered && follow_up_ && extras_.talked_over && extras_.talked_over();
+    if (talked_over_) session_.go_on();
+  }
   bool open_question(uint64_t epoch, uint64_t now_ms, bool follow_up) {
+    going_on_ = std::exchange(talked_over_, false) && follow_up;
     if (extras_.question_opened) extras_.question_opened(follow_up);
-    return turn_.arm(epoch, now_ms, QuestionCapture::Start::after_quiet) &&
+    return turn_.arm(epoch, now_ms, going_on_ ? QuestionCapture::Start::going_on :
+                     follow_up ? QuestionCapture::Start::after_answer : QuestionCapture::Start::after_quiet) &&
            (network_down() || live_ready());
   }
   void quiesce() {
@@ -186,6 +219,7 @@ class NativeVoiceLoop final {
   bool reported_trial_standby_ = false;
   Extras extras_;
   bool follow_up_ = false;
+  bool talked_over_ = false, going_on_ = false;
   unsigned follow_ups_ = 0;
 };
 } // namespace stackchan::standalone

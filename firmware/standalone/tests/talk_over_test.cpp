@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT
+// Made-up voices through a made-up room. No recording and no device.
+#include "ear_align.hpp"
+#include "talk_over.hpp"
+
+#undef NDEBUG
+#include <cassert>
+#include <iostream>
+#include <random>
+#include <vector>
+
+using namespace stackchan::standalone;
+
+namespace {
+constexpr float kPi = 3.14159265F;
+constexpr std::size_t kRate = 24000;
+
+// Syllables of a buzzing voice with moving formants and pauses between words.
+std::vector<float> voice(float pitch, unsigned seed, float seconds) {
+  std::mt19937 random(seed);
+  std::uniform_real_distribution<float> any(0, 1);
+  std::vector<float> out(static_cast<std::size_t>(seconds * kRate));
+  float phase = 0;
+  for (std::size_t at = 0; at < out.size();) {
+    const auto length = static_cast<std::size_t>((0.12F + 0.12F * any(random)) * kRate);
+    const float first = 350 + 500 * any(random), second = 1100 + 1400 * any(random), tone = pitch * (0.9F + 0.2F * any(random));
+    const bool pause = any(random) < 0.2F;
+    for (std::size_t i = 0; i < length && at < out.size(); ++i, ++at) {
+      phase += tone / kRate;
+      phase -= std::floor(phase);
+      if (pause) continue;
+      const float envelope = std::sin(kPi * static_cast<float>(i) / static_cast<float>(length));
+      float sum = 0;
+      for (int h = 1; h * tone < 6000; ++h) {
+        const float f = static_cast<float>(h) * tone;
+        const float gain = 1 / (1 + std::pow((f - first) / 150, 2.0F)) + 0.5F / (1 + std::pow((f - second) / 250, 2.0F)) + 0.02F;
+        sum += gain * std::sin(2 * kPi * phase * static_cast<float>(h));
+      }
+      out[at] = sum * envelope;
+    }
+  }
+  float power = 0;
+  for (const float v : out) power += v * v;
+  const float scale = 1 / std::sqrt(power / static_cast<float>(out.size()));
+  for (float& v : out) v *= scale;
+  return out;
+}
+
+struct Scene {
+  float user = 0;     // Level of the other voice against the echo; 0 for nobody.
+  float from = 4;     // Seconds.
+  float noise = 5;    // Steady noise of the room.
+  float louder = 1;   // The echo from the fifth second on.
+  int moved = 0;      // Samples by which the echo comes later or earlier.
+};
+int16_t whole(float v) { return static_cast<int16_t>(std::clamp(v, -32768.0F, 32767.0F)); }
+
+// Milliseconds until it noticed somebody, counted from their first word. -1 if never.
+int run(TalkOver& ear, const Scene& scene, unsigned seed) {
+  const auto robot = voice(210, seed, 9), other = voice(120, seed + 50, 3);
+  std::mt19937 random(seed);
+  std::normal_distribution<float> hiss(0, 1);
+  // The way from the loudspeaker to the microphone, with a few reflections.
+  const std::pair<std::size_t, float> paths[]{{30, 1.0F}, {200, 0.5F}, {900, -0.35F}, {2300, 0.25F}, {4100, 0.12F}};
+  std::array<int16_t, TalkOver::kBlock> mic{}, speaker{};
+  const auto start = static_cast<std::size_t>(scene.from * kRate);
+  ear.begin();
+  for (std::size_t at = 0; at + mic.size() <= robot.size(); at += mic.size()) {
+    for (std::size_t i = 0; i < mic.size(); ++i) {
+      const auto n = at + i;
+      float echo = 0;
+      for (const auto& [usual, gain] : paths)
+        if (const auto late = static_cast<std::size_t>(static_cast<int>(usual) + scene.moved); n >= late) echo += gain * std::tanh(robot[n - late] / 2) * 2;
+      if (n > 5 * kRate) echo *= scene.louder;
+      const float extra = scene.user > 0 && n >= start && n - start < other.size() ? scene.user * other[n - start] : 0;
+      mic[i] = whole(2000 * (echo + extra) + scene.noise * hiss(random));
+      speaker[i] = whole(3000 * robot[n]);
+    }
+    if (ear.hear(mic, speaker))
+      return at < start ? -2 : static_cast<int>((at - start) / (kRate / 1000));
+  }
+  return -1;
+}
+} // namespace
+
+int main() {
+  unsigned noticed = 0, tried = 0;
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    for (const float noise : {5.0F, 100.0F, 400.0F}) {
+      TalkOver ear;
+      // The robot never interrupts itself, also not in a noisy room.
+      assert(run(ear, {.noise = noise}, seed) == -1);
+      assert(ear.most() < ear.enough());
+      assert(run(ear, {.noise = noise, .louder = 1.2F}, seed + 10) == -1);
+    }
+    for (const float user : {2.0F, 1.0F}) {
+      TalkOver ear;
+      assert(run(ear, {}, seed + 20) == -1); // It has heard the robot before.
+      const int ms = run(ear, {.user = user}, seed);
+      assert(ms != -2);
+      ++tried;
+      noticed += ms >= 100 && ms <= 1000;
+    }
+  }
+  std::cout << noticed << " of " << tried << " noticed\n";
+  assert(noticed == tried);
+  // Every answer starts at a slightly different place. The better the filter had
+  // fitted, the easier it took its own echo for somebody else.
+  unsigned mistaken = 0; // 3 before the usual rest had a floor.
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    TalkOver ear;
+    ear.expect(350);
+    for (const int moved : {0, 0, 0, 0, -20, 20, 0, -20, 20, 0})
+      mistaken += run(ear, {.moved = moved}, seed * 100 + static_cast<unsigned>(moved + 30)) != -1;
+  }
+  std::cout << mistaken << " of 60 mistaken\n";
+  assert(mistaken <= 1);
+  // While the head turns nobody can interrupt, and then again.
+  TalkOver head;
+  assert(run(head, {}, 21) == -1);
+  head.motors(true);
+  assert(run(head, {.user = 1}, 1) == -1 && head.most() == 0);
+  head.motors(false);
+  assert(run(head, {.user = 1}, 1) >= 0);
+  // Someone much farther away than the one who asked does not count.
+  TalkOver near;
+  assert(run(near, {}, 21) == -1);
+  near.expect(6000);
+  assert(run(near, {.user = 0.25F}, 1) == -1);
+  // Before it knows the loudspeaker it decides nothing, and doubt makes it slower.
+  TalkOver fresh;
+  assert(run(fresh, {.user = 1, .from = 0.05F}, 3) != -2);
+  TalkOver sure, unsure;
+  for (int i = 0; i < 9; ++i) unsure.doubt();
+  assert(unsure.enough() == sure.enough() + 24);
+  const int quick = run(sure, {.user = 1}, 2), slow = run(unsure, {.user = 1}, 2);
+  assert(quick >= 0 && (slow == -1 || slow > quick));
+  unsure.trust();
+  assert(unsure.enough() == sure.enough());
+  // The place of the microphone's blocks, with interrupts that come late.
+  EarAlign align;
+  for (const uint32_t phase : {0U, 3U, 5000U, 9999U}) { // Microseconds.
+    align.begin();
+    for (uint32_t n = 4; !align.ready(); ++n) {
+      const uint32_t time = 10'000 * (n + 3) + phase + (n % 4 == 0 ? 1700 : n % 3);
+      align.note(n, time / 10'000, time % 10'000);
+    }
+    const auto wanted = 240 * (100 + 3) + phase * 24 / 1000;
+    assert(align.end(100) + 1 >= wanted && align.end(100) <= wanted + 1);
+  }
+}

@@ -327,6 +327,64 @@ int main(int argc,char** argv) {
       return frame>=initial_quiet && frame<initial_quiet+4?2000:0;
     };
   }
+  if(test=="loop_interrupted" || test=="loop_speaks_first") {
+    x.session.cloud_enable(true);
+    x.turn.recover_cloud_failures(true);
+    bool over=test=="loop_interrupted";
+    int due=over?0:1, first=0;
+    std::vector<bool> meant, opened;
+    NativeVoiceLoop loop{x.session,x.ledger,*x.native,x.turn,x.audio,x.model,
+                         x.stop,x.consent,x.busy,[]{return true;}};
+    NativeVoiceLoop::Extras extras;
+    extras.follow_up_wanted=[]{return true;};
+    extras.question_opened=[&](bool follow){opened.push_back(follow);};
+    extras.first_due=[&](uint64_t,uint64_t){return std::exchange(due,0)==1;};
+    extras.speak_first=[&](uint64_t,uint64_t){assert(!x.hardware.mic);++first;return true;};
+    extras.talked_over=[&]{return over;};
+    extras.went_on=[&](bool spoke){meant.push_back(spoke);};
+    assert(loop.configure(std::move(extras)));
+    uint64_t now=1000;
+    const auto poll=[&]{const auto r=loop.poll(now,1800000000+now/10,x.models);now+=20;assert(r!=NativeVoiceStep::stopped);return r;};
+    const auto until=[&](NativeVoiceStep wanted){const auto from=now;while(poll()!=wanted)assert(now-from<20000);return now-from;};
+    if(test=="loop_speaks_first") {
+      x.model.reply=NativeWakeResult::none;
+      due=0;
+      assert(poll()==NativeVoiceStep::listening && x.hardware.mic);
+      due=1;
+      assert(poll()==NativeVoiceStep::answered && first==1);
+      // The microphone opens for the reply without a wake word. Nobody has to reply.
+      assert(poll()==NativeVoiceStep::questioning && opened==std::vector<bool>{true});
+      x.question_mic.signal=[](int)->int16_t{return 0;};
+      const auto waited=until(NativeVoiceStep::cooldown);
+      assert(waited>=7900 && waited<=8300 && meant.empty());
+      until(NativeVoiceStep::listening);
+      assert(x.api.calls==0 && first==1);
+      std::cout<<"PASS "<<test<<'\n';return 0;
+    }
+    x.question_mic.signal=[](int read)->int16_t{const int frame=(read-1)/2;return frame>=25 && frame<29?2000:0;};
+    until(NativeVoiceStep::answered);
+    assert(meant.empty());
+    x.model.reply=NativeWakeResult::none;
+    // The words that go on are heard at once: no pause and no quiet before them.
+    x.question_mic.calls=0;
+    x.question_mic.signal=[](int read)->int16_t{return read<=40?2000:0;};
+    x.api.calls=0;
+    std::size_t heard=0;
+    x.api.on_question=[&](std::span<const int16_t> pcm){heard=pcm.size();};
+    const auto quick=until(NativeVoiceStep::questioning);
+    assert(quick<=60 && !x.turn.awaiting_quiet());
+    until(NativeVoiceStep::answered);
+    assert(heard==(40-2*QuestionCapture::kSettleFrames+2*QuestionCapture::kKeptEndFrames)*240 && meant==std::vector<bool>{true});
+    // Nothing more was said after the second one, which makes the next one harder.
+    x.question_mic.signal=[](int)->int16_t{return 0;};
+    until(NativeVoiceStep::questioning);
+    over=false;
+    until(NativeVoiceStep::cooldown);
+    assert(meant==(std::vector<bool>{true,false}));
+    until(NativeVoiceStep::listening);
+    assert(opened==(std::vector<bool>{false,true,true}) && meant.size()==2);
+    std::cout<<"PASS "<<test<<'\n';return 0;
+  }
   if(test.starts_with("loop_link_lost_during_")) {
     // The same moments as below, but only the Wi-Fi link is gone: the owner loop
     // drops at most this question and listens again when the link is back.

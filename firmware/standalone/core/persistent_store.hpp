@@ -155,6 +155,17 @@ class PersistentGuard {
     return ok && !fatal_;
   }
 
+  // The robot speaks first, without a wake word or a question. Only on the free
+  // service, and one of its questions.
+  bool charge_live(uint64_t epoch, bool trusted_clock, bool owner_consent) {
+    if (fatal_ || trial_stopped_ || !owner_consent || !live_usage_ || permit_active_) return false;
+    const bool ok = live_usage_->reserve(epoch, trusted_clock, [this](std::span<const uint8_t> wire) {
+      return verified_commit(kLiveUsageKey, wire);
+    });
+    if (live_usage_->faulted()) fatal_ = true;
+    return ok && !fatal_;
+  }
+
   // Owner choice from the installer. The hourly and daily limits never change.
   bool set_turns_per_minute(size_t turns) {
     if (turns < 2 || turns > 6 || limit_to_one_paid_turn_ || reboot_trial_) return false;

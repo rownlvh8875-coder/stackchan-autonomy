@@ -2,6 +2,7 @@
 // Offline agent state, notes storage and turn recovery. No network or device.
 #include "alarm_chime.hpp"
 #include "gpt_agent.hpp"
+#include "talk_first.hpp"
 #include "standalone_core.hpp"
 
 #undef NDEBUG
@@ -14,11 +15,15 @@ struct Kv final : AtomicKv {
   std::vector<uint8_t> data;
   bool fail_commit = false, lose_write = false, fail_read = false;
   int commits = 0;
-  std::vector<uint8_t> volume;
+  std::vector<uint8_t> volume, habits;
   ReadValue read(std::string_view key, size_t max) override {
     if (key == "agent_volume") {
       assert(max == 2);
       return volume.empty() ? ReadValue{ReadCode::missing, {}} : ReadValue{ReadCode::found, volume};
+    }
+    if (key == "agent_habits") {
+      assert(max == 2);
+      return habits.empty() ? ReadValue{ReadCode::missing, {}} : ReadValue{ReadCode::found, habits};
     }
     assert(key == "agent_notes" && max == agent::kMaxNotesBytes);
     if (fail_read) return {ReadCode::failure, {}};
@@ -27,6 +32,10 @@ struct Kv final : AtomicKv {
   bool commit(std::string_view key, std::span<const uint8_t> bytes) override {
     if (key == "agent_volume") {
       if (!fail_commit) volume.assign(bytes.begin(), bytes.end());
+      return !fail_commit;
+    }
+    if (key == "agent_habits") {
+      if (!fail_commit) habits.assign(bytes.begin(), bytes.end());
       return !fail_commit;
     }
     assert(key == "agent_notes" && bytes.size() <= agent::kMaxNotesBytes);
@@ -148,7 +157,7 @@ static void notes() {
   forget.note_number = 1;
   (void)ask(a, "집 메모 지워 줘");
   assert(a.accept(forget, 1) == "지웠어요." && a.notes().size() == 1 && a.turns() == 0);
-  assert(a.notes()[0] == "커피를 좋아함");
+  assert(a.notes()[0].text == "커피를 좋아함");
 
   auto more = say("기억했어요.");
   more.action = AgentMemoryAction::remember;
@@ -183,10 +192,117 @@ static void notes() {
   damaged.end_session();
   assert(!damaged.attached());
 
-  assert(agent::decode_notes(agent::encode_notes({"가", "나"}))->size() == 2);
-  auto wire = agent::encode_notes({"가"});
+  const std::vector<agent::Note> two{{"가", 20813, false}, {"나", 0, true}};
+  auto wire = agent::encode_notes(two);
+  assert(agent::decode_notes(wire) == two);
   wire.resize(wire.size() - 1);
   assert(!agent::decode_notes(wire));
+  // Notes written by earlier versions stay readable.
+  std::vector<uint8_t> old{'A', 'G', 'N', '1', 1, 3};
+  for (const char c : std::string("가")) old.push_back(static_cast<uint8_t>(c));
+  put32(old, crc32(old));
+  const auto read = agent::decode_notes(old);
+  assert(read && read->size() == 1 && read->front() == agent::Note{"가"});
+}
+
+static LiveCall call(std::string name, std::string text = "", double number = 0) {
+  return {"c", std::move(name), std::move(text), number, 0, 0};
+}
+
+// The free live service: the robot may keep a note of its own.
+static void own_notes() {
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  assert(a.habits().remember && a.habits().talk_first);
+  const auto remember = [&](std::string text, double number = 0, std::string_view heard = "우리 아들이 발표회를 해") {
+    return a.live_call(call("remember", std::move(text), number), heard, 1, kNow);
+  };
+  assert(remember("아들이 12월 30일에 발표회를 한다") == "했음");
+  assert(a.notes().size() == 1 && !a.notes()[0].asked && a.notes()[0].day == agent::korea_day(kNow));
+  assert(has(*a.live_setup("gemini-4-live", "Puck", 1, kNow), "1. (12월 24일에 적음) 아들이 12월 30일에"));
+  assert(remember("아들이 12월 31일에 발표회를 한다", 1) == "했음" && a.notes().size() == 1);
+  // It never writes secrets by itself and never touches what the owner asked for.
+  for (const auto* secret : {"현관 비밀번호는 별표", "계좌는 신한", "전화는 010-1234-5678", "카드 1234 5678 9012"})
+    assert(remember(secret).starts_with("하지 못했음") && a.notes().size() == 1);
+  assert(remember("주차는 지하 2층", 0, "주차는 지하 2층이라고 기억해 줘") == "했음" && a.notes()[1].asked);
+  assert(remember("주차는 지하 3층", 2) == "했음" && a.notes().size() == 3 && a.notes()[1].text == "주차는 지하 2층");
+  assert(a.live_call(call("forget", "", 1), "오늘 날씨 어때", 1, kNow).starts_with("하지 못했음"));
+  // When it is full, the robot's own oldest notes make room.
+  for (int i = 0; i < 40; ++i) assert(remember("취미 " + std::to_string(i)) == "했음");
+  assert(a.notes().size() <= agent::kMaxNotes && a.notes().back().text == "취미 39");
+  assert(std::ranges::count(a.notes(), true, &agent::Note::asked) == 1);
+
+  // The owner switches it off, for good.
+  assert(a.live_call(call("set_habit", "remember", 0), "날씨 어때", 1, kNow).starts_with("하지 못했음"));
+  assert(a.live_call(call("set_habit", "remember", 0), "이제 알아서 기억하지 마", 1, kNow) == "했음");
+  assert(a.live_call(call("set_habit", "talk_first", 0), "먼저 말 걸지 마", 1, kNow) == "했음");
+  const auto count = a.notes().size();
+  assert(remember("등산을 좋아한다").starts_with("하지 못했음") && a.notes().size() == count);
+  GptAgent again;
+  again.attach(kv);
+  assert(!again.habits().remember && !again.habits().talk_first);
+  assert(has(*again.live_setup("gemini-4-live", "Puck", 1, kNow), "스스로 기억하기는 꺼짐, 먼저 말 걸기는 꺼짐"));
+  kv.habits[1] ^= 1; // A damaged choice counts as "no".
+  GptAgent damaged;
+  damaged.attach(kv);
+  assert(!damaged.habits().remember && !damaged.habits().talk_first);
+}
+
+static void talks_first() {
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  assert(has(GptAgent::first_words(kNow), "2026-12-24 목요일 13:38"));
+  a.live_spoke_first("수영은 어땠어요?", 5000);
+  assert(a.conversation_open() && a.turns() == 1 && a.last_talk_ms() == 5000);
+  assert(has(*a.live_setup("gemini-4-live", "Puck", 6000, kNow), "너: 수영은 어땠어요?"));
+  // On a slow link it speaks less.
+  assert(has(*a.live_setup("gemini-4-live", "Puck", 6000, kNow), "120자까지"));
+  assert(has(*a.live_setup("gemini-4-live", "Puck", 6000, kNow, true), "60자를 넘기지"));
+  a.live_spoke_first("", 7000);
+  assert(!a.conversation_open() && a.turns() == 1);
+
+  assert(agent::asks_to_look("이거 뭐야?") && agent::asks_to_look("이것 좀 읽어 줘"));
+  assert(!agent::asks_to_look("오늘 회의가 많았어") && !agent::asks_to_look(""));
+
+  constexpr uint64_t minute = 60'000, hour = 60 * minute;
+  const auto at = [](unsigned h, unsigned m) { return kNow - kNow % 86400 + h * 3600ULL + m * 60 - 9 * 3600; };
+  const uint64_t noon = at(12, 0);
+  const auto talked = [&](TalkFirst& t, uint64_t now, uint64_t& loud) { // Ten seconds of talking.
+    for (int i = 0; i < 10; ++i) t.hear(loud += 1000, now - 10'000 + static_cast<uint64_t>(i) * 1000);
+  };
+  TalkFirst t;
+  uint64_t loud = 0;
+  t.hear(0, 0);
+  talked(t, 5 * minute, loud);
+  assert(!t.due(true, 0, 5 * minute + 5000, noon)); // Just switched on.
+  talked(t, 30 * minute, loud);
+  assert(!t.due(true, 0, 30 * minute + 1000, noon)); // Never into a conversation.
+  assert(t.due(true, 0, 30 * minute + 5000, noon));
+  assert(!t.due(false, 0, 30 * minute + 5000, noon));
+  assert(!t.due(true, 0, 32 * minute, noon)); // They may have left.
+  assert(!t.due(true, 29 * minute, 30 * minute + 5000, noon)); // Just talked.
+  for (const auto when : {at(8, 59), at(20, 30), at(23, 0), at(3, 0)}) assert(!t.due(true, 0, 30 * minute + 5000, when));
+  for (const auto when : {at(9, 0), at(20, 29)}) assert(t.due(true, 0, 30 * minute + 5000, when));
+  t.tried(30 * minute, noon);
+  talked(t, 60 * minute, loud);
+  assert(!t.due(true, 0, 60 * minute + 5000, noon + 1800));
+  talked(t, 4 * hour, loud);
+  assert(t.due(true, 0, 4 * hour + 5000, noon + 3 * 3600));
+  t.tried(4 * hour, noon + 3 * 3600);
+  talked(t, 8 * hour, loud);
+  assert(!t.due(true, 0, 8 * hour + 5000, noon + 7 * 3600)); // Twice a day.
+  talked(t, 24 * hour, loud);
+  assert(t.due(true, 0, 24 * hour + 5000, noon + 24 * 3600));
+  TalkFirst quiet; // A door now and then is nobody to talk to.
+  quiet.hear(0, 0);
+  for (uint64_t i = 1; i < 30; ++i) {
+    quiet.hear(i * 300, i * 4 * minute);
+    quiet.hear(i * 300, i * 4 * minute + 5000);
+    assert(!quiet.due(true, 0, i * 4 * minute + 5000, noon));
+    quiet.hear(i * 300, i * 4 * minute + 3 * minute + 30'000);
+  }
 }
 
 static void loudness() {
@@ -321,6 +437,8 @@ int main() {
   speech_cleanup();
   context();
   notes();
+  own_notes();
+  talks_first();
   extras();
   loudness();
   recovery();

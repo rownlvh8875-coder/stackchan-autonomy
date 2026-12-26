@@ -22,10 +22,18 @@ CONFIG_WS_TRANSPORT=y
 # On a weak link a window of four segments rarely brings the three duplicate
 # acknowledgements that trigger a quick resend, so every loss cost a full timeout.
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=23040
-CONFIG_LWIP_TCP_WND_DEFAULT=23040
-CONFIG_LWIP_TCP_RECVMBOX_SIZE=20
+# An answer is half a megabit per second. With a quarter of a second to the service
+# and back, a smaller window could not carry it.
+CONFIG_LWIP_TCP_WND_DEFAULT=46080
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=40
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=48
 CONFIG_LWIP_TCP_SACK_OUT=y
 CONFIG_LWIP_TCP_RTO_TIME=1000
+# lwIP counts its timeouts in steps of twice this. With 250 ms a lost packet waits a
+# second or more, and every further loss doubles that.
+CONFIG_LWIP_TCP_TMR_INTERVAL=100
+# With the default of 4, one lost packet of an answer throws away what follows it.
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12
 
 # The Wi-Fi adapter additionally sets WIFI_STORAGE_RAM + init.nvs_enable=0.
 CONFIG_ESP_WIFI_NVS_ENABLED=n

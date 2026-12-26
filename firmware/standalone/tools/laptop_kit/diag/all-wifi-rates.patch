@@ -1,0 +1,15 @@
+Base: 7d905a5e5ab6acdb02668a56f4e26d38a6185b53
+
+diff --git a/firmware/standalone/esp_app/main/k151_wifi_time.cpp b/firmware/standalone/esp_app/main/k151_wifi_time.cpp
+index b5ce477..50f2945 100644
+--- a/firmware/standalone/esp_app/main/k151_wifi_time.cpp
++++ b/firmware/standalone/esp_app/main/k151_wifi_time.cpp
+@@ -218,7 +218,7 @@ bool K151WifiTimePort::poll(const std::atomic_bool& physical_stop) {
+       // answered 49 of 50 large echoes and TLS opened in 1.7 s. With g or n it
+       // answered 60 of 100 and TLS took 3.5 to 7 s, when it opened. A router may refuse b alone, so every second
+       // pair of failed attempts allows all three.
+-      const bool only_b = policy_.failures() % 4 < 2;
++      const bool only_b = policy_.failures() % 4 >= 2;
+       const uint8_t protocols = only_b
+           ? WIFI_PROTOCOL_11B : WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+       if (esp_wifi_set_protocol(WIFI_IF_STA, protocols) != ESP_OK) return fail();

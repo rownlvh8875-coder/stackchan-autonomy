@@ -45,12 +45,16 @@ struct WordDecoder final : LiveDecoder {
       if (word == "ready") out.setup_complete = true;
       else if (word == "done") out.turn_complete = true;
       else if (word == "bye") out.going_away = true;
+      else if (word == "voice") out.voice = true;
+      else if (word == "session") continue;
       else if (word.starts_with("heard:")) out.heard = value;
       else if (word.starts_with("said:")) out.said = value;
       else if (word.starts_with("pcm:")) pcm.resize(std::stoul(value), 1000);
+      else if (word.starts_with("rest:")) pcm.resize(pcm.size() + std::stoul(value), 0);
       else if (word.starts_with("timer:")) out.calls.push_back({"c1", "set_timer", "", std::stod(value), 0, 0});
       else if (word.starts_with("note:")) out.calls.push_back({"c2", "remember", value, 0, 0, 0});
       else if (word == "weather") out.calls.push_back({"c3", "get_weather", "서울", 0, 37.57, 126.98});
+      else if (word == "look") out.calls.push_back({"c5", "look", "", 0, 0, 0});
       else if (word == "end") out.calls.push_back({"c4", "end_conversation", "", 0, 0, 0});
       else return false;
     }
@@ -150,7 +154,13 @@ struct Robot {
   }
   LiveVoice voice{session, ledger, talk, agent, speaker, stop, consent, time,
                   {[this] { return now(); }, [] { std::this_thread::sleep_for(200us); }, [this] { return lost.load(); },
-                   [this](uint64_t) { connect(); }, [this] { faces.push_back(agent.face()); }}};
+                   [this](uint64_t) { connect(); }, [this] { faces.push_back(agent.face()); },
+                   [this] { ++looks; return picture; }, [] { return kUnix; }, [this](float v) { voice_level = v; },
+                   [this] { return talked_over; }}};
+  int looks = 0;
+  bool talked_over = false;
+  float voice_level = 0;
+  std::vector<uint8_t> picture{0xff, 0xd8, 0xff};
   std::vector<RobotFace> faces;
   std::atomic_bool quit{false};
   std::thread network{[this] {
@@ -255,9 +265,9 @@ void functions() {
     if (text.find("맑음 3도") != text.npos) link.incoming.push_back("said:맑아요.|pcm:12000|done");
   };
   assert(r.ask() && r.speaker.sound == 24000);
-  // A note needs the owner's own words.
+  // The robot never writes a secret down by itself.
   r.link.on_send = [](ScriptedLink& link, std::string_view text) {
-    if (text == livewire::kActivityEnd) link.incoming.push_back("heard:뉴스 읽어 줘|note:비밀|done");
+    if (text == livewire::kActivityEnd) link.incoming.push_back("heard:번호 바꿨어|note:현관 비밀번호는 별표|done");
     if (text.find("\"c2\"") != text.npos) {
       assert(text.find("하지 못했음") != text.npos);
       link.incoming.push_back("said:네.|pcm:12000|done");
@@ -297,7 +307,24 @@ void gaps_and_long_answers() {
   r.speaker.sound = 0;
   answer_with(r, {"heard:이야기|said:옛날에|pcm:7200"});
   assert(r.ask() && r.speaker.sound == 7200 + 24 * 2400 && pauses <= 3);
+  // It now knows that the link is slow and waits between two phrases, not within one.
+  assert(r.voice.slow_answer());
+  pieces = 0;
+  std::size_t waits = 0, before = r.speaker.sound = 0;
+  r.speaker.on_block = [&](std::size_t sound) {
+    const bool gap = sound == std::exchange(before, sound);
+    if (gap) assert(sound % 12000 == 0);
+    waits += gap;
+    const std::lock_guard<std::mutex> lock(r.link.mutex);
+    if (gap && r.link.incoming.empty() && pieces < 6) r.link.incoming.push_back(++pieces == 6 ? "pcm:12000|rest:2400|done" : "pcm:12000|rest:2400");
+  };
+  answer_with(r, {"heard:이야기|said:옛날에|pcm:12000|rest:2400"});
+  assert(r.ask() && r.speaker.sound == 7 * 12000 && waits > 0);
   r.speaker.on_block = {};
+  r.speaker.sound = 0;
+  // A long answer without any wait ends that.
+  answer_with(r, {"heard:이야기|said:옛날에|pcm:72000|done"});
+  assert(r.ask() && r.speaker.sound == 72000 && !r.voice.slow_answer());
   // Too long: cut at the limit, and the rest never reaches the next answer.
   r.speaker.sound = 0;
   std::vector<std::string> endless{"heard:길게", "said:끝없는 이야기"};
@@ -496,6 +523,121 @@ void faces() {
   assert(r.ask() && r.faces == (std::vector{RobotFace::sad, RobotFace::happy}) && r.agent.face() == RobotFace::neutral);
 }
 
+void looking() {
+  {
+    Robot r; // One picture, only for words that ask for it, and only before the answer.
+    r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd) link.incoming = {"heard:이거 뭐야?|look", "done"};
+      if (text.find("\"c5\"") != text.npos) link.incoming.push_back("said:빨간 컵이에요.|pcm:12000|done");
+    };
+    assert(r.ask() && r.looks == 1 && r.speaker.sound == 12000);
+    assert(r.link.count(R"("parts":[{"inlineData":{"mimeType":"image/jpeg","data":"/9j/"}}])") == 1);
+    r.picture.clear(); // The camera failed.
+    assert(r.ask() && r.looks == 2 && r.link.count("inlineData") == 1 && r.link.count("아무것도 찍히지 않았음") == 1);
+  }
+  {
+    Robot r;
+    r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd) link.incoming = {"heard:오늘 회의가 많았어|look", "done"};
+      if (text.find("\"c5\"") != text.npos) link.incoming.push_back("said:힘들었겠네요.|pcm:12000|done");
+    };
+    assert(r.ask() && r.looks == 0 && r.link.count("inlineData") == 0);
+  }
+  {
+    Robot r; // Not while the loudspeaker runs.
+    r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+      if (text == livewire::kActivityEnd) link.incoming = {"heard:이거 뭐야?|said:어디 봐요.|pcm:12000"};
+      if (text.find("\"c5\"") != text.npos) link.incoming.push_back("said:지금은 못 봐요.|pcm:7200|done");
+    };
+    bool called = false;
+    r.speaker.on_block = [&](std::size_t sound) {
+      if (sound < 4800 || std::exchange(called, true)) return;
+      const std::lock_guard<std::mutex> lock(r.link.mutex);
+      r.link.incoming.insert(r.link.incoming.end(), {"look", "done"});
+    };
+    assert(r.ask() && r.looks == 0 && r.speaker.sound == 19200);
+  }
+}
+
+void only_noise() {
+  Robot r; // The service says nothing about a question without a voice. Neither does the robot.
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+  };
+  const auto from = r.now();
+  assert(r.ask(1) && r.speaker.plays == 0 && r.link.opens == 1 && !r.agent.conversation_open());
+  assert(r.now() - from >= 5000 && r.now() - from < 14000);
+  // With a voice in it, the same question is asked once more on a new connection.
+  r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back(link.opens == 2 ? "voice" : "session");
+    if (text == livewire::kActivityEnd && link.opens == 3) link.incoming.push_back("heard:몇 시야?|said:세 시요.|pcm:12000|done");
+  };
+  assert(r.ask() && r.link.opens == 3 && r.speaker.sound == 12000);
+  // So is one that was long enough for words but that the service heard no voice in.
+  r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+    if (text == livewire::kActivityEnd && link.opens == 4) link.incoming.push_back("heard:몇 시야?|said:세 시요.|pcm:12000|done");
+  };
+  assert(r.ask() && r.link.opens == 4 && r.speaker.sound == 24000);
+  // But only once.
+  const auto plays = r.speaker.plays;
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+  };
+  assert(r.ask() && r.link.opens == 5 && r.speaker.plays == plays);
+  // A noise that does not end is not followed for 15 seconds.
+  Robot fan;
+  fan.link.on_send = r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+  };
+  const auto epoch = fan.start();
+  assert(fan.voice.question_started(epoch, fan.unix_now));
+  while (!fan.talk.messages()) std::this_thread::sleep_for(1ms);
+  fan.talk.prefer_small(true); // The voice may still be on its way.
+  assert(!fan.voice.hears_only_noise(9 * 24000));
+  fan.talk.prefer_small(false);
+  assert(!fan.voice.hears_only_noise(4 * 24000) && fan.voice.hears_only_noise(5 * 24000));
+}
+
+void interrupted() {
+  Robot r;
+  answer_with(r, {"heard:옛날이야기 해 줘|said:옛날 옛적에 산골 마을에 나무꾼이 살았어요.|pcm:96000"}); // More would follow.
+  r.speaker.on_block = [&](std::size_t sound) { r.talked_over = sound >= 48000; };
+  assert(r.ask() && r.speaker.sound == 48000 && r.agent.conversation_open() && std::abs(r.voice_level - 500) < 1);
+  r.talked_over = false;
+  r.speaker.on_block = nullptr;
+  answer_with(r, {"heard:아니 날씨|said:맑아요.|pcm:12000|done"});
+  assert(r.ask() && r.speaker.sound == 60000 && r.link.opens == 2); // The old answer is gone.
+  assert(r.link.count("옛날 옛적에 산골 마") == 1 && r.link.count("나무꾼이") == 0);
+  assert(r.link.count("여기서 말이 끊겼다") == 1 && r.link.count("네 말을 끊고") == 1);
+  // Only the question right after it is about an interruption.
+  r.talk.close();
+  while (r.talk.phase() != LiveTalk::Phase::closed) std::this_thread::sleep_for(1ms);
+  assert(r.ask() && r.link.opens == 3 && r.link.count("네 말을 끊고") == 1);
+}
+
+void speaking_first() {
+  Robot r;
+  const auto now = r.now();
+  r.link.on_send = [](ScriptedLink& link, std::string_view text) {
+    if (text.starts_with("{\"clientContent\"")) link.incoming.push_back("said:수영은 어땠어요?|pcm:12000|done");
+    if (text == livewire::kActivityEnd) link.incoming = {"heard:재밌었어|said:다행이에요.|pcm:12000|done"};
+  };
+  assert(r.voice.speak_first(now, kUnix) && r.speaker.sound == 12000 && r.link.opens == 1);
+  assert(r.agent.conversation_open() && r.ledger.live_questions() == 1);
+  assert(r.ask() && r.link.opens == 1 && r.speaker.sound == 24000); // The answer uses the same connection.
+  // Nothing is said when the service is away, and the robot goes on.
+  Robot away;
+  away.link.can_open = false;
+  assert(!away.voice.speak_first(away.now(), kUnix) && !away.agent.conversation_open() && away.speaker.plays == 0);
+  away.link.can_open = true;
+  answer_with(away, {"heard:안녕|said:안녕하세요.|pcm:12000|done"});
+  assert(away.ask());
+  Robot offline;
+  offline.lost = true;
+  assert(!offline.voice.speak_first(offline.now(), kUnix) && offline.ledger.live_questions() == 0);
+}
+
 void long_talk() {
   Kv kv;
   GptAgent agent;
@@ -551,6 +693,62 @@ void limits() {
   assert(damaged.restore_budget_for_setup(false) && !damaged.use_live_limits() && damaged.fatal());
 }
 
+// An idle connection that died without a word. The robot notices while the owner speaks.
+void dead_connection() {
+  Robot r;
+  bool dead = true;
+  r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+    if (link.opens == 1 && dead) return;
+    if (text == livewire::kActivityStart) link.incoming.push_back("session");
+    if (text == livewire::kActivityEnd) link.incoming.push_back("heard:몇 시야?|said:세 시예요.|pcm:7000|done");
+  };
+  const auto speak = [&](unsigned pause_ms) {
+    const auto epoch = r.start();
+    assert(r.voice.question_started(epoch, r.unix_now));
+    std::vector<int16_t> speech(3 * 24000, 500);
+    for (std::size_t at = 480; at <= speech.size(); at += 480) {
+      r.voice.hear(std::span(speech).first(at));
+      std::this_thread::sleep_for(std::chrono::microseconds(pause_ms * 100));
+    }
+    const auto ended = r.now();
+    assert(r.voice.answer(epoch, r.now(), speech, [] { return true; }));
+    return ended;
+  };
+  (void)speak(20); // Three seconds of speech.
+  // Everything went to the second connection, from the first syllable, and was charged once.
+  assert(r.link.opens == 2 && r.link.closes == 1 && r.speaker.sound == 7200 && r.ledger.live_questions() == 1);
+  assert(TurnTrace::read()[static_cast<std::size_t>(TurnTrace::Part::request)] == 3);
+  {
+    const std::lock_guard<std::mutex> lock(r.link.mutex);
+    const auto second = std::find_if(r.link.sent.rbegin(), r.link.sent.rend(),
+                                     [](const auto& s) { return s.starts_with("{\"setup\""); }).base();
+    assert(*second == livewire::kActivityStart && r.link.sent.back() == livewire::kActivityEnd);
+    assert(std::count_if(second, r.link.sent.end(), [](const auto& s) { return s.find("audio/pcm") != s.npos; }) == 30);
+  }
+  // A connection that answers is left alone.
+  (void)speak(20);
+  assert(r.link.opens == 2 && r.speaker.sound == 14400);
+}
+
+void weak_link() {
+  Robot r; // From the next connection on, half the data.
+  answer_with(r, {"heard:안녕|said:안녕하세요.|pcm:12000|done"});
+  assert(r.ask() && r.link.count("rate=16000") > 0 && r.link.count("rate=8000") == 0 && !r.voice.slow_upload());
+  r.talk.prefer_small(true);
+  assert(r.ask() && r.link.count("rate=8000") == 0);
+  r.talk.close();
+  while (r.talk.phase() != LiveTalk::Phase::closed) std::this_thread::sleep_for(1ms);
+  std::size_t whole = 0, half = 0;
+  for (const auto& s : r.link.sent) if (s.find("rate=16000") != s.npos) whole = std::max(whole, s.size());
+  assert(r.ask());
+  for (const auto& s : r.link.sent) if (s.find("rate=8000") != s.npos) half = std::max(half, s.size());
+  assert(half > 1500 && half < whole * 6 / 10);
+  Robot late; // A question that was still on its way long after its end.
+  late.link.slow_open = 300ms;
+  answer_with(late, {"heard:안녕|said:안녕하세요.|pcm:12000|done"});
+  assert(late.ask() && late.voice.slow_upload());
+}
+
 void wire() {
   std::string out;
   const int16_t pcm[]{1, -2, 300};
@@ -569,8 +767,8 @@ void wire() {
 int main(int argc, char** argv) {
   const std::string_view only = argc > 1 ? argv[1] : "";
   const std::pair<std::string_view, void (*)()> cases[]{
-      {"wire", wire}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
-      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}};
+      {"wire", wire}, {"weak_link", weak_link}, {"dead_connection", dead_connection}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
+      {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}, {"looking", looking}, {"interrupted", interrupted}, {"only_noise", only_noise}, {"speaking_first", speaking_first}};
   int ran = 0;
   for (const auto& [name, run] : cases)
     if (only.empty() || only == name) {

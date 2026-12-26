@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <driver/i2c_master.h>
 #include <driver/i2s_std.h>
@@ -12,6 +13,8 @@
 #include <esp_codec_dev.h>
 #include <esp_codec_dev_defaults.h>
 #include "speaker_level.hpp"
+#include "ear_align.hpp"
+#include "talk_over.hpp"
 #include "k151_bounded_i2s.hpp"
 #include "k151_codec_control.hpp"
 #include "k151_mic_only_evidence.hpp"
@@ -52,6 +55,18 @@ class K151CodecPort final {
   int volume() const { return volume_; }
   bool speaker_on(const std::atomic_bool& consent);
   bool speaker_off(const std::atomic_bool* consent = nullptr);
+  // From the next start of the speaker, the microphone also listens for somebody
+  // who talks over the robot. The sound is only measured and then dropped. False
+  // without the memory for it. `hear` is TalkOver::hear, compiled for speed.
+  using HearTalkOver = bool (*)(TalkOver&, std::span<const int16_t, TalkOver::kBlock>,
+                                std::span<const int16_t, TalkOver::kBlock>);
+  bool listen_while_speaking(HearTalkOver hear);
+  // During this answer, or the latest one.
+  bool talked_over() const { return talked_over_; }
+  // The level of the question, at the microphone's usual gain.
+  void expect_voice(float level);
+  // Whether a question came after an interruption. Makes the next one harder if not.
+  void interruption_meant(bool meant);
   bool play_mono_24k(std::span<const int16_t> mono); // <= 10ms PCM; not wall-clock latency.
   bool wait_for_tx_tail(const std::atomic_bool& owner, const std::atomic_bool& consent,
                         const std::atomic_bool& stop);
@@ -95,6 +110,12 @@ class K151CodecPort final {
     return false;
 #endif
   }
+  static constexpr unsigned kSettleBlocks = 10; // The converter has just been powered up.
+  static constexpr unsigned kMostMistakes = 3;  // In a row, before it stops until the next start.
+  static constexpr unsigned kMostEarUs = 5000;  // Of the 10 ms that a block lasts, on average.
+  void open_ear();
+  void hear_along();
+  void close_ear();
   enum class OutputData { empty, queued, dma_complete, drain_confirmed };
   bool microphone_only() const { return receive_only_; }
   bool input_allowed() const {
@@ -161,6 +182,16 @@ class K151CodecPort final {
   bool tx_tail_registered_ = false;
   int volume_ = speaker::kBenchVolume;
   OutputData output_data_ = OutputData::empty;
+  std::unique_ptr<TalkOver, void (*)(TalkOver*)> talk_over_{nullptr, nullptr};
+  HearTalkOver hear_talk_over_ = nullptr;
+  int ear_volume_ = -1;
+  bool input_formatted_ = false, ear_open_ = false, talked_over_ = false;
+  unsigned ear_blocks_ = 0, mistaken_ = 0;
+  EarAlign ear_align_;
+  uint32_t ear_read_ = 0, ear_end_ = 0;
+  bool ear_waiting_ = false; // For the loudspeaker's part of the block in ear_mic_.
+  std::array<int16_t, TalkOver::kBlock> ear_mic_{};
+  uint64_t ear_mic_power_ = 0, ear_speaker_power_ = 0, ear_busy_us_ = 0;
   K151MicWakeStage prepare_stage_ = K151MicWakeStage::admission;
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE
   const char* aec_setup_stage_ = "audio_admission";

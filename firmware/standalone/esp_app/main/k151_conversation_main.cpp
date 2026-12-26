@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The separate K151 conversation build. The default HOLD uses app_main.cpp.
+#include "k151_camera.hpp"
 #include "k151_conversation_owner.hpp"
 #include "k151_conversation_policy.hpp"
 #include "k151_owner_credential_cipher.hpp"
@@ -8,6 +9,8 @@
 #include "k151_device_provision.hpp"
 #include "k151_display_stop.hpp"
 #include "end_trace.hpp"
+#include "over_trace.hpp"
+#include "talk_first.hpp"
 #include "turn_trace.hpp"
 #include "k151_connection_note.hpp"
 #include "nvs_port.hpp"
@@ -165,7 +168,12 @@ class RunReport final {
     const auto now = esp_timer_get_time();
     const unsigned stage = unsigned(phase), shown = status ? unsigned(*status) + 1 : 0;
     const bool changed = stage != stage_ || shown != shown_;
-    if (running_) report_name();
+    if (running_) {
+      report_name();
+      report_look();
+      report_over();
+      report_first();
+    }
     if (!running_ || (!changed && now - sent_us_ < 2'000'000)) return;
     stage_ = stage;
     shown_ = shown;
@@ -195,11 +203,27 @@ class RunReport final {
                                    unsigned(K151CodecPort::lost_blocks()));
     if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
   }
-  // The latest question: how far it got and where it first failed.
-  static void report_turn() {
-    char line[800] = "\nK151_TURN_V2";
+  // Whether the camera worked and how light it was. Never the picture.
+  void report_look() {
+    const auto took = LookTrace::took_ms.load();
+    if (took == look_seen_) return;
+    look_seen_ = took;
+    char line[96];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_LOOK_V1 %u %u %u %u %u %u %u %u\n",
+                                   unsigned(LookTrace::step.load()), unsigned(took),
+                                   unsigned(LookTrace::frames.load()), unsigned(LookTrace::bright.load()),
+                                   unsigned(LookTrace::spread.load()), unsigned(LookTrace::blue.load()),
+                                   unsigned(LookTrace::red.load()), unsigned(LookTrace::bytes.load()));
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
+  // How the microphone did while the robot spoke. Levels only, never sound.
+  void report_over() {
+    const auto answer = OverTrace::get(OverTrace::Part::answer);
+    if (answer == over_seen_ || !OverTrace::get(OverTrace::Part::blocks)) return;
+    over_seen_ = answer;
+    char line[200] = "\nK151_OVER_V1";
     size_t used = std::strlen(line);
-    for (const auto value : TurnTrace::read()) {
+    for (const auto value : OverTrace::read()) {
       const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));
       if (size <= 0 || size_t(size) + 2 > sizeof(line) - used) return;
       used += size_t(size);
@@ -207,10 +231,46 @@ class RunReport final {
     line[used++] = '\n';
     (void)usb_serial_jtag_write_bytes(line, used, 0);
   }
+  // What the robot knows about people nearby, before it speaks first. Times only.
+  void report_first() {
+    const auto now = esp_timer_get_time();
+    const auto loud = TalkFirst::seen_loud.load();
+    if (loud == first_seen_ || now - first_at_ < 5'000'000) return;
+    first_seen_ = loud;
+    first_at_ = now;
+    char line[64];
+    const int size = std::snprintf(line, sizeof(line), "\nK151_FIRST_V1 %u %u %u\n", unsigned(TalkFirst::seen_wanted.load()),
+                                   unsigned(loud), unsigned(TalkFirst::seen_quiet.load()));
+    if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+  }
+  // The latest question: how far it got and where it first failed.
+  static void report_turn() {
+    char line[900] = "\nK151_TURN_V2";
+    size_t used = std::strlen(line);
+    const auto add = [&](uint32_t value) {
+      const int size = std::snprintf(line + used, sizeof(line) - used, " %u", unsigned(value));
+      if (size <= 0 || size_t(size) + 2 > sizeof(line) - used) return false;
+      used += size_t(size);
+      return true;
+    };
+    for (const auto value : TurnTrace::read()) if (!add(value)) return;
+    for (const char* text = "\nK151_OPEN_V1"; *text; ++text) {
+      if (used + 2 > sizeof(line)) return;
+      line[used++] = *text;
+    }
+    for (const auto& value : OpenTrace::level) if (!add(value.load())) return;
+    if (!add(OpenTrace::arrived.load()) || !add(OpenTrace::arriving.load())) return;
+    for (const auto& value : OpenTrace::link) if (!add(value.load())) return;
+    for (const auto* value : {&OpenTrace::calls, &OpenTrace::dropped, &OpenTrace::unasked, &OpenTrace::busy})
+      if (!add(value->load())) return;
+    line[used++] = '\n';
+    (void)usb_serial_jtag_write_bytes(line, used, 0);
+  }
 
   bool running_ = false;
   unsigned stage_ = ~0U, shown_ = ~0U;
-  std::uint32_t turn_ = 0, name_seen_ = 0;
+  std::uint32_t turn_ = 0, name_seen_ = 0, look_seen_ = 0, over_seen_ = 0, first_seen_ = 0;
+  std::int64_t first_at_ = 0;
   int64_t sent_us_ = 0;
 };
 

@@ -9,6 +9,32 @@ Windows 노트북에서 상시 대화판을 만들고 USB로 로봇에 설치한
 | `StackChan-install.cmd` (`phase3.py`) | 한 번 묻고 듣기·답·말하기 요청 확인, 빌드, 검사, 설치, 상태 확인 | OTA1만 |
 | `phase2.py` | 비공개판 빌드와 검사에 쓰는 공통 단계 | 없음 |
 
+## 시험과 조사 도구
+
+| 파일 | 하는 일 | 소리 |
+| --- | --- | --- |
+| `check.py`, `StackChan-check.cmd` | 아래 도구를 골라 실행한다. `install:quiet,over`는 묻고 설치한 뒤 시험한다 | 시험에 따라 |
+| `robot_talk.py` | 노트북 음성으로 로봇과 대화하고 로봇의 숫자를 적는다 | 남 |
+| `show_talk.py` | 그 결과를 읽기 좋게 보여 준다 | 없음 |
+| `robot_watch.py` | 몇 시간 동안 로봇의 상태만 적는다 | 없음 |
+| `wake_trial.py` | "자비스"와 비슷한 말을 크기별로 들려준다 | 남 |
+| `live_probe.py`, `live_setup_dump.cpp` | 로봇 없이 구글 서비스의 반응을 본다 | 없음 |
+| `gemini_key.py`, `StackChan-gemini-key.cmd` | 복사한 구글 키를 `.env`에만 저장한다 | 없음 |
+| `deploy.sh` | 한 커밋의 소스를 `src/`에 놓는다 | 없음 |
+
+`robot_talk.py`를 비롯해 로봇에 묻는 시험은 사용 한도를 쓴다. 소리가 나는 시험은 밤에 하지 않는다. 끼어들기 판단은 로봇 없이
+`../echo_sim/echo_sim.py`로도 볼 수 있다.
+
+`diag/`에는 원인을 찾을 때만 쓴 변경분이 있다. 각 파일 첫 줄의 커밋에 `git apply`로 얹는다. **정식판이 아니므로 가지에 합치거나 로봇에 남겨 두지 않는다.**
+
+| 파일 | 하는 일 |
+| --- | --- |
+| `words-of-camera-test.patch` | 카메라 시험 문장일 때만 받아쓴 글과 답을 USB로 보여 준다 |
+| `companion-keys.patch` | USB 글자로 와이파이 끊기, 사진 한 장, 필터 속도 재기. 죽은 위치 알리기 |
+| `wake-bench.patch` | 녹음한 음성을 USB로 넣어 호출어 인식을 잰다 |
+| `link-trial.patch` | 소리와 요금 없이 핑과 TLS 연결만 잰다 |
+| `all-wifi-rates.patch` | 802.11b/g/n을 처음부터 모두 허용한다. 약한 자리에서 더 나빴다 |
+
 ## 실행 전에 로컬에 두는 것
 
 - `source-head.txt`: 빌드할 커밋의 전체 SHA
@@ -16,7 +42,8 @@ Windows 노트북에서 상시 대화판을 만들고 USB로 로봇에 설치한
 - `owner_policy.py`: 소유자가 승인한 실행 정책을 만드는 `policy_text(mac, first_budget)`.
   **이 저장소는 공개이므로 올리지 않는다.**
 - `../device-backup/k151-original-20261118-01/`: 순정 플래시 백업 두 벌
-- 저장소 루트의 `.env`: `OPENAI_API_KEY`
+- 저장소 루트의 `.env`: `OPENAI_API_KEY`, Gemini 방식이면 `GEMINI_API_KEY`
+- `voice-service.txt`: Gemini 방식이면 `gemini` ([조건](../../../../docs/GEMINI_LIVE.ko.md#쓰는-방법))
 
 ## 지키는 것
 

@@ -6,9 +6,11 @@
 #include "end_trace.hpp"
 #include "live_voice.hpp"
 #include "mic_frame_bridge.hpp"
+#include "over_trace.hpp"
 #include "wake_voice_entry.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 
@@ -61,7 +63,7 @@ class VoiceTurnCoordinator final {
     session_.tick(now_ms);
     if (session_.epoch() != epoch_) return abort();
     if (!speech_started_ && session_.state() == State::cooldown &&
-        capture_.start_policy() == QuestionCapture::Start::after_quiet) {
+        capture_.start_policy() != QuestionCapture::Start::immediate) {
       // A native wake without a question expired at the normal ready deadline.
       // Retire this epoch's unused permission and release the microphone.
       capture_.reset();
@@ -77,7 +79,7 @@ class VoiceTurnCoordinator final {
     if (session_.state() != State::ready && session_.state() != State::record)
       return abort();
 
-    const CaptureResult event = bridge_.capture(capture_);
+    CaptureResult event = bridge_.capture(capture_);
     if (event == CaptureResult::rejected || !ready(live_readiness) ||
         !audio_allowed())
       return abort();
@@ -85,6 +87,8 @@ class VoiceTurnCoordinator final {
     if (event == CaptureResult::speech_started && !speech_started_) {
       if (!entry_.question_started(now_ms, epoch_)) return abort();
       speech_started_ = true;
+      for (std::size_t i = 0; i < OpenTrace::level.size(); ++i)
+        OpenTrace::level[i].store(static_cast<uint32_t>(std::sqrt(static_cast<float>(capture_.opening()[i]))));
       if (live_ && !live_->question_started(epoch_, unix_seconds)) return abort();
     }
     if (live_) {
@@ -92,6 +96,7 @@ class VoiceTurnCoordinator final {
       if (event == CaptureResult::speech_started) {
         const auto pause = live_->pause(capture_.pause_frames(), capture_.voice_run());
         capture_.end_after(pause.frames, pause.words);
+        if (live_->hears_only_noise(capture_.recorded().size())) event = capture_.finish();
       }
     }
     if (event == CaptureResult::ready) {

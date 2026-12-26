@@ -1,0 +1,271 @@
+Base: 27bde1aa3bf7bb4c93f50e788309c2b50cfee61a
+
+diff --git a/firmware/standalone/core/native_voice_loop.hpp b/firmware/standalone/core/native_voice_loop.hpp
+index 65584ac..4500fc0 100644
+--- a/firmware/standalone/core/native_voice_loop.hpp
++++ b/firmware/standalone/core/native_voice_loop.hpp
+@@ -17,6 +17,7 @@ enum class NativeVoiceStep {
+ 
+ class NativeVoiceLoop final {
+  public:
++  static inline std::atomic_bool listen_only_for_tests{false}; // LOCAL ONLY
+   static constexpr uint64_t kFollowUpWindowMs = 8000;
+   static constexpr unsigned kMaxFollowUps = 8;
+   // All optional. Each call runs on the audio owner task.
+@@ -85,7 +86,7 @@ class NativeVoiceLoop final {
+       // Never hold an old question, permit or wake event across this pause.
+       const auto wait = ledger_.standby_wait_seconds(unix_seconds);
+       if (!wait || unix_seconds < last_wait_epoch_) return cancel();
+-      wait_seconds_ = *wait;
++      wait_seconds_ = listen_only_for_tests ? 0 : *wait;
+       if (wait_seconds_) {
+         follow_up_ = false; // Never open a microphone late for an old answer.
+         last_wait_epoch_ = unix_seconds;
+diff --git a/firmware/standalone/core/wake_diag.hpp b/firmware/standalone/core/wake_diag.hpp
+new file mode 100644
+index 0000000..8bcc1ba
+--- /dev/null
++++ b/firmware/standalone/core/wake_diag.hpp
+@@ -0,0 +1,16 @@
++#pragma once
++#include <atomic>
++#include <cstdarg>
++#include <cstdio>
++#include <cstring>
++// LOCAL ONLY. Text for a laptop-voiced bench run; never part of a release.
++struct WakeDiag {
++  static inline char text[8][400]{};
++  static inline std::atomic<unsigned> put{0}, got{0};
++  static void add(const char* f, ...) {
++    const unsigned n = put.load();
++    if (n - got.load() >= 8) return;
++    va_list a; va_start(a, f); std::vsnprintf(text[n % 8], 400, f, a); va_end(a);
++    put.store(n + 1);
++  }
++};
+diff --git a/firmware/standalone/esp_app/main/CMakeLists.txt b/firmware/standalone/esp_app/main/CMakeLists.txt
+index 64dcb62..a5b01f4 100644
+--- a/firmware/standalone/esp_app/main/CMakeLists.txt
++++ b/firmware/standalone/esp_app/main/CMakeLists.txt
+@@ -21,7 +21,7 @@ idf_component_register(
+     SRCS ${k151_entry} "k151_wakenet_port.cpp" "k151_phrase_wake.cpp" "k151_wake_task.cpp" "k151_model_assets.cpp" "nvs_port.cpp" "k151_codec_port.cpp" "k151_bounded_i2s.cpp" "k151_mic_wake_trial.cpp" "k151_question_trial.cpp" "k151_mic_wake_trial_embedded.cpp" "k151_embedded_assets.cpp" "k151_readonly_probe.cpp" "k151_usb_scfg.cpp" "k151_usb_enrollment_store.cpp" "offline_voice_cycle_probe.cpp" "k151_https_voice.cpp" "k151_connection_note.cpp" "k151_board_setup.cpp" "k151_voice_decode.cpp" "k151_voice_api_adapter.cpp" "k151_wifi_time.cpp" "k151_owner_setup.cpp" "k151_head_touch_owner.cpp" "k151_setup_lvgl.cpp" "k151_secure_pc_setup.cpp" "k151_scps_usb.cpp" "k151_install_hold.cpp"
+          "k151_voice_runtime.cpp" "k151_voice_bootstrap.cpp" "k151_display_stop.cpp" "k151_lcd_panel.cpp" "k151_owner_session.cpp" "k151_conversation_owner.cpp" "k151_realtime_speech.cpp" "k151_owner_credential_cipher.cpp" "k151_face_screen.cpp" "k151_face_task.cpp" "k151_head_motion.cpp" "fonts/k151_ui_font_19.c" "fonts/k151_ui_font_13.c"
+     INCLUDE_DIRS "." "../../core"
+-    PRIV_REQUIRES espressif__esp-sr esp_partition spi_flash nvs_flash log heap esp_hw_support esp_driver_gpio esp_driver_i2c esp_driver_spi esp_lcd esp_driver_i2s esp_driver_uart esp_driver_usb_serial_jtag esp_http_client esp-tls lwip tcp_transport esp_wifi esp_netif esp_event mbedtls esp_timer espressif__cjson esp_codec_dev lvgl__lvgl ${k151_boot_requires}
++    PRIV_REQUIRES espressif__esp-sr esp_hal_usb xtensa esp_system esp_partition spi_flash nvs_flash log heap esp_hw_support esp_driver_gpio esp_driver_i2c esp_driver_spi esp_lcd esp_driver_i2s esp_driver_uart esp_driver_usb_serial_jtag esp_http_client esp-tls lwip tcp_transport esp_wifi esp_netif esp_event mbedtls esp_timer espressif__cjson esp_codec_dev lvgl__lvgl ${k151_boot_requires}
+     ${k151_embed}
+ )
+ target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_20)
+diff --git a/firmware/standalone/esp_app/main/k151_conversation_main.cpp b/firmware/standalone/esp_app/main/k151_conversation_main.cpp
+index ddd7c6d..bdcd0ea 100644
+--- a/firmware/standalone/esp_app/main/k151_conversation_main.cpp
++++ b/firmware/standalone/esp_app/main/k151_conversation_main.cpp
+@@ -16,10 +16,13 @@
+ #include "head_terminal_report.hpp"
+ #include "board_evidence.hpp"
+ #include "k151_board_bus.hpp"
++#include "k151_phrase_wake.hpp"
+ #include "robot_name.hpp"
+ #include "touch_again.hpp"
+ 
+ #include <driver/usb_serial_jtag.h>
++#include <esp_wifi.h>
++#include <esp_timer.h>
+ #include <bootloader_random.h>
+ #include <esp_app_desc.h>
+ #include <esp_chip_info.h>
+@@ -156,7 +159,7 @@ class RunReport final {
+   ~RunReport() { stop(); }
+   void start() {
+     usb_serial_jtag_driver_config_t config{};
+-    config.rx_buffer_size = 128;
++    config.rx_buffer_size = 8192;
+     config.tx_buffer_size = 1024;
+     running_ = !usb_serial_jtag_is_driver_installed() &&
+                usb_serial_jtag_driver_install(&config) == ESP_OK;
+@@ -339,6 +342,32 @@ bool run_conversation(const K151AdmittedConversation& approval,
+   for (;;) {
+     const auto progress = owner.poll();
+     main_loop_rounds.fetch_add(1);
++    if (char key = 0; K151PhraseWakePort::bench_port && usb_serial_jtag_is_driver_installed() &&
++        usb_serial_jtag_read_bytes(&key, 1, 0) == 1) { // LOCAL ONLY
++      using Port = K151PhraseWakePort;
++      if (key == '!') (void)esp_wifi_disconnect();
++      if (key >= '1' && key <= '9') { // Drop the link that many times two seconds later, even inside a question.
++        static esp_timer_handle_t later = nullptr;
++        const esp_timer_create_args_t drop{.callback = [](void*) { (void)esp_wifi_disconnect(); }, .arg = nullptr, .dispatch_method = ESP_TIMER_TASK, .name = "drop", .skip_unhandled_events = true};
++        if (!later) (void)esp_timer_create(&drop, &later);
++        (void)esp_timer_start_once(later, uint64_t(key - '0') * 2'000'000);
++      }
++      if (key == '@') { Port::listen_only = true; NativeVoiceLoop::listen_only_for_tests = true; }
++      if (key == '$') Port::wait_for_it = !Port::wait_for_it.load();
++      if (key == '?' || key == '@' || key == '$') {
++        char line[160];
++        const int n = std::snprintf(line, sizeof(line), "\nDIAG only=%d wait=%d steps=%u mean=%u slow=%u max=%u lost=%u int=%u min=%u\n",
++          int(Port::listen_only.load()), int(Port::wait_for_it.load()), Port::steps, Port::steps ? Port::step_us / Port::steps : 0, Port::slow, Port::slowest,
++          unsigned(K151CodecPort::lost_blocks()), unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)), unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
++        (void)usb_serial_jtag_write_bytes(line, n, 0);
++        Port::steps = 0; Port::step_us = 0; Port::slow = 0; Port::slowest = 0;
++      }
++      if (key == '#') {
++        unwatch_main_loop();
++        Port::bench_port->bench();
++        esp_restart();
++      }
++    }
+     report.update(progress.phase, owner.voice_status());
+     // Only a minute of real operation ends the slower restart steps.
+     if (progress.phase == Phase::voice && progress.voice != NativeVoiceStep::waiting_network) {
+diff --git a/firmware/standalone/esp_app/main/k151_phrase_wake.cpp b/firmware/standalone/esp_app/main/k151_phrase_wake.cpp
+index ba7071f..629b877 100644
+--- a/firmware/standalone/esp_app/main/k151_phrase_wake.cpp
++++ b/firmware/standalone/esp_app/main/k151_phrase_wake.cpp
+@@ -2,6 +2,13 @@
+ #include "k151_phrase_wake.hpp"
+ 
+ #include "robot_name.hpp"
++#include <cstdio>
++#include <driver/usb_serial_jtag.h>
++#include <esp_heap_caps.h>
++#include <esp_timer.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
++static volatile int last_id = 0, last_score = 0, runs = 0; // LOCAL ONLY
+ 
+ #include <algorithm>
+ #include <array>
+@@ -28,10 +35,7 @@ constexpr std::array<uint8_t, 32> kPackSha256{
+     0x25, 0x46, 0x13, 0xb5, 0x26, 0x2d, 0x5f, 0x04, 0xae, 0x00, 0x4f, 0x49, 0x31, 0x00, 0x41, 0xf8};
+ // The recognizer starts over after this long without a match.
+ constexpr int kWindowMs = 6000;
+-bool is_name(int id, float score) { // Phrases are numbered from 1.
+-  return id >= 1 && id <= static_cast<int>(kNameSounds.size()) &&
+-         score >= kNameSounds[static_cast<std::size_t>(id - 1)].least;
+-}
++bool is_name(int, float score) { return score >= 0.1F; } // LOCAL ONLY: any list
+ }
+ 
+ bool K151PhraseWakePort::prepare_embedded(const std::atomic_bool& owner, const std::atomic_bool& stop,
+@@ -79,9 +83,78 @@ bool K151PhraseWakePort::open(const void* pack) {
+   if (esp_mn_commands_update() != nullptr) return false; // A list of refused phrases.
+   // Returns the logarithm of the threshold, not a result code.
+   (void)iface_->set_det_threshold(data_, kNameThreshold);
++  bench_port = this;
+   return task_.start([](void* self) { return static_cast<K151PhraseWakePort*>(self)->work(); }, this);
+ }
+ 
++// LOCAL ONLY. Wait until the recognizer has caught up.
++void K151PhraseWakePort::settle() {
++  for (int i = 0; i < 3000; ++i) {
++    {
++      const std::lock_guard<std::mutex> model(model_mutex_);
++      const std::lock_guard<std::mutex> lock(sound_mutex_);
++      if (!start_afresh_ && (!listening_ || backlog_.size() == 0)) return;
++    }
++    vTaskDelay(1);
++  }
++}
++
++// LOCAL ONLY. Recorded test voices come in over USB instead of the microphone.
++void K151PhraseWakePort::bench() {
++  static int16_t pcm[1024];
++  static uint8_t text[128];
++  const auto get = [](void* out, int size) {
++    int at = 0;
++    for (int tries = 0; at < size && tries < 600; ++tries) {
++      const int n = usb_serial_jtag_read_bytes(static_cast<uint8_t*>(out) + at, size - at, pdMS_TO_TICKS(100));
++      if (n > 0) at += n;
++    }
++    return at == size;
++  };
++  const auto put = [](const char* f, auto... v) {
++    char line[200];
++    const int n = std::snprintf(line, sizeof(line), f, v...);
++    usb_serial_jtag_write_bytes(line, n, pdMS_TO_TICKS(500));
++  };
++  const int bytes = int(format_.chunk_samples) * 2;
++  put("\nB READY %d\n", bytes);
++  for (;;) {
++    uint8_t op = 0;
++    if (!get(&op, 1)) return;
++    if (op == 'P') {
++      if (!get(pcm, bytes)) return;
++      const auto t0 = esp_timer_get_time();
++      const auto state = iface_->detect(data_, pcm);
++      const int took = int(esp_timer_get_time() - t0);
++      if (state == ESP_MN_STATE_DETECTED) {
++        const auto* r = iface_->get_results(data_);
++        put("E %d %d %d\n", r->num > 0 ? r->command_id[0] : 0, r->num > 0 ? int(r->prob[0] * 10000) : 0, took);
++      } else if (state == ESP_MN_STATE_TIMEOUT) put("O %d\n", took);
++      else put("%d\n", took / 100);
++      if (state != ESP_MN_STATE_DETECTING) iface_->clean(data_);
++    } else if (op == 'D') { // The production path, silence handling included.
++      if (!get(pcm, bytes)) return;
++      last_id = 0; const int before = runs;
++      const auto t0 = esp_timer_get_time();
++      const auto r = detect(std::span<int16_t>(pcm, format_.chunk_samples));
++      settle();
++      const int took = int(esp_timer_get_time() - t0);
++      if (r == NativeWakeResult::error) { put("e\n"); return; }
++      if (last_id) put("E %d %d %d\n", last_id, last_score, took);
++      else put("%d\n", runs == before ? 0 : took / 100);
++    } else if (op == 'R') { put("r %d\n", int(reset()));
++    } else if (op == 'C') { iface_->clean(data_); put("c\n");
++    } else if (op == 'T') { float t = 0; if (!get(&t, 4)) return; iface_->set_det_threshold(data_, t); put("t\n");
++    } else if (op == 'X') { esp_mn_commands_clear(); put("x\n");
++    } else if (op == 'A') { // id16, length, phonemes
++      uint8_t h[3]; if (!get(h, 3) || h[2] > 60 || !get(text, h[2])) return;
++      text[h[2]] = 0;
++      put("a %d\n", int(esp_mn_commands_phoneme_add(h[0] | h[1] << 8, reinterpret_cast<char*>(text), reinterpret_cast<char*>(text))));
++    } else if (op == 'U') { const auto* e = esp_mn_commands_update(); put("u %d %u\n", e ? e->num : 0, unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
++    } else if (op == 'Q') return;
++  }
++}
++
+ bool K151PhraseWakePort::ready() const { return data_ && !faulted_; }
+ 
+ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
+@@ -100,6 +173,7 @@ NativeWakeResult K151PhraseWakePort::detect(std::span<int16_t> pcm) {
+     if (!listening_) backlog_.keep(kBeforeSpeech);
+   }
+   task_.wake();
++  if (wait_for_it) settle();
+   return found_.exchange(false) ? NativeWakeResult::detected : NativeWakeResult::none;
+ }
+ 
+@@ -120,7 +194,10 @@ bool K151PhraseWakePort::work() {
+     iface_->clean(data_);
+     return true;
+   }
++  const auto t0 = esp_timer_get_time();
+   const auto state = iface_->detect(data_, chunk_.data());
++  runs = runs + 1;
++  { const auto took = unsigned(esp_timer_get_time() - t0); steps = steps + 1; step_us = step_us + took; if (took > 50000) slow = slow + 1; if (took > slowest) slowest = took; }
+   wipe_pcm(chunk_);
+   if (state == ESP_MN_STATE_DETECTING) return true;
+   const auto* found = state == ESP_MN_STATE_DETECTED ? iface_->get_results(data_) : nullptr;
+@@ -128,6 +205,8 @@ bool K151PhraseWakePort::work() {
+   if (found && found->num > 0) {
+     named = is_name(found->command_id[0], found->prob[0]);
+     NameScores::note(named, found->prob[0]);
++    last_id = found->command_id[0]; last_score = int(found->prob[0] * 10000);
++    if (listen_only) named = false; // Nothing can open a question.
+   }
+   iface_->clean(data_);
+   if (named) {
+diff --git a/firmware/standalone/esp_app/main/k151_phrase_wake.hpp b/firmware/standalone/esp_app/main/k151_phrase_wake.hpp
+index f0ccea4..37587b7 100644
+--- a/firmware/standalone/esp_app/main/k151_phrase_wake.hpp
++++ b/firmware/standalone/esp_app/main/k151_phrase_wake.hpp
+@@ -36,6 +36,11 @@ class K151PhraseWakePort final : public NativeWakePort {
+   // reported here, once.
+   NativeWakeResult detect(std::span<int16_t> pcm) override;
+   bool reset() override;
++  static inline K151PhraseWakePort* bench_port = nullptr; // LOCAL ONLY
++  static inline std::atomic_bool listen_only{false}, wait_for_it{false};
++  static inline volatile unsigned steps = 0, step_us = 0, slow = 0, slowest = 0;
++  void bench();
++  void settle();
+   void close();
+ 
+  private:

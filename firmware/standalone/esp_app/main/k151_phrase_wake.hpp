@@ -37,6 +37,8 @@ class K151PhraseWakePort final : public NativeWakePort {
   NativeWakeResult detect(std::span<int16_t> pcm) override;
   bool reset() override;
   void close();
+  // Owner task. How long it has been loud nearby since power-on.
+  uint64_t loud_ms() const;
 
  private:
   bool allowed() const { return owner_ && owner_->load() && !stop_->load(); }

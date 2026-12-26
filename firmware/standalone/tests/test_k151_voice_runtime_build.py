@@ -20,6 +20,7 @@ def _build_runtime(folder, cjson=None):
     (folder / "freertos/task.h").write_text(
         "#pragma once\nusing TaskHandle_t = void*;\n"
         "TaskHandle_t xTaskGetCurrentTaskHandle();\nint xPortGetCoreID();\n"
+        "#define pdMS_TO_TICKS(ms) (ms)\ninline void vTaskDelay(unsigned) {}\n"
     )
     (folder / "sdkconfig.h").write_text("#define CONFIG_ESP_CONSOLE_UART_DEFAULT 1\n")
     (folder / "esp_event.h").write_text(

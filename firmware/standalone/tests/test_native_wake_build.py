@@ -45,6 +45,8 @@ def built(tmp_path_factory):
     [
         "loop_turn",
         "loop_limit_resume",
+        "loop_interrupted",
+        "loop_speaks_first",
         "loop_limit_stop",
         "loop_limit_rollback",
         "limit_hour",

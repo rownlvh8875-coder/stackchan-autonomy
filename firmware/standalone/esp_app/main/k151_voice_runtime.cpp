@@ -3,16 +3,22 @@
 
 #include "alarm_chime.hpp"
 #include "end_trace.hpp"
+#include "head_motion.hpp"
 #include "k151_audio_hold_hooks.hpp"
+#include "k151_camera.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
+#include "k151_talk_over.hpp"
 #include "turn_trace.hpp"
 #include <ctime>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <utility>
 
 namespace stackchan::standalone {
 namespace {
+constexpr int kMemoryWaitMs = 4000; // A write to a stalled link may take three seconds.
 bool turn_psram_available(std::size_t free, std::size_t largest) {
   multi_heap_info_t heap{};
   heap_caps_get_info(&heap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -70,8 +76,20 @@ bool K151VoiceRuntime::psram_ready() const {
 }
 
 bool K151VoiceRuntime::heap_ready() const {
-  return k151_mic_wake_internal_heap_available() ||
-         (live_ && live_->connected() && k151_live_internal_heap_available());
+  const auto enough = [this] {
+    return k151_mic_wake_internal_heap_available() ||
+           (live_ && live_->connected() && k151_live_internal_heap_available());
+  };
+  if (enough()) return true;
+  if (!live_) return false;
+  // On a weak link, sound that is still unsent fills the internal memory. Give up
+  // the connection rather than the whole conversation loop.
+  live_->rest();
+  for (int waited = 0; waited < kMemoryWaitMs && !stop_.load(); waited += 20) {
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (enough()) return true;
+  }
+  return false;
 }
 
 bool K151VoiceRuntime::admission_ready() const {
@@ -124,6 +142,25 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
     return publish_status(K151VoiceStatus::alarm) &&
            speaker_.play_pcm24k(alarm_chime(), now).complete;
   };
+  extras.first_due = [this](uint64_t now, uint64_t unix_seconds) {
+    if (!live_) return false;
+    talk_first_.hear(model_.loud_ms(), now);
+    const auto& agent = api_.agent();
+    return talk_first_.due(agent.habits().talk_first, agent.last_talk_ms(), now, unix_seconds);
+  };
+  extras.speak_first = [this](uint64_t now, uint64_t unix_seconds) {
+    talk_first_.tried(now, unix_seconds);
+    return publish_status(K151VoiceStatus::playing) && live_->voice().speak_first(now, unix_seconds);
+  };
+  extras.talked_over = [this] {
+    const bool over = live_ && codec_.talked_over();
+    head::Quiet::hold = over;
+    return over;
+  };
+  extras.went_on = [this](bool meant) {
+    head::Quiet::hold = false;
+    codec_.interruption_meant(meant);
+  };
   return loop_.configure(std::move(extras));
 }
 
@@ -160,10 +197,22 @@ bool K151VoiceRuntime::start_live() {
   if (!api_.agent().attached()) return false; // Bounded trials keep the reviewed three requests.
   live_ = std::make_unique<K151LiveConversation>(session_, ledger_, api_.agent(), speaker_, network_, owner_,
                                                  consent_, stop_, network_.admission_flag(),
-                                                 [this] { (void)publish_status(K151VoiceStatus::playing); });
+                                                 [this] { (void)publish_status(K151VoiceStatus::playing); },
+                                                 [this] { return look(); },
+                                                 [this](float level) { codec_.expect_voice(level); },
+                                                 [this] { return codec_.talked_over(); });
   if (!ledger_.use_live_limits() || !live_->start(models_.speech)) return false;
   turn_.use_live(&live_->voice());
+  (void)codec_.listen_while_speaking(k151_hear_talk_over); // Without it, answers cannot be interrupted.
   return true;
+}
+
+std::vector<uint8_t> K151VoiceRuntime::look() {
+  // The face says so before the camera opens.
+  if (!publish_status(K151VoiceStatus::looking)) return {};
+  auto jpeg = k151_take_picture(board_bus_, stop_);
+  (void)publish_status(K151VoiceStatus::generating);
+  return jpeg;
 }
 
 NativeVoiceStep K151VoiceRuntime::poll() {
