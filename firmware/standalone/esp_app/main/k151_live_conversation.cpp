@@ -50,7 +50,7 @@ void K151LiveConversation::question_opened(uint64_t now_ms, uint64_t unix_second
   int signal = 0; // dBm. Below this, uploads fell behind the voice.
   const bool weak = esp_wifi_sta_get_rssi(&signal) == ESP_OK && signal <= -72;
   talk_.prefer_small(weak || voice_.slow_upload());
-  if (auto setup = agent_.live_setup(model_, kVoice, now_ms, unix_seconds)) talk_.open(std::move(*setup));
+  if (auto setup = agent_.live_setup(model_, kVoice, now_ms, unix_seconds, weak || voice_.slow_answer())) talk_.open(std::move(*setup));
 }
 
 bool K151LiveConversation::shutdown() {

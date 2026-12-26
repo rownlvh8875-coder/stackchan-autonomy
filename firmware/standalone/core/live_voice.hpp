@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <span>
 #include <utility>
@@ -41,6 +42,12 @@ class LiveVoice final {
   static constexpr std::size_t kNoiseSamples = 5 * 24000;
   // On a weak link, a few longer pauses are easier to follow than many short ones.
   static constexpr std::size_t kMostRefillSamples = 2 * 24000;
+  // On a link that is slower than the voice, wait between two phrases and not within a
+  // word: when less than this is left and it is quiet, until there is this much.
+  static constexpr std::size_t kLowSamples = 24000 * 6 / 10, kPhraseSamples = 24000 * 8 / 10;
+  static constexpr int kQuietPeak = 250;
+  static constexpr unsigned kQuietBlocks = 5; // 50 ms
+  static constexpr uint64_t kSlowAnswerMs = 1000;
   static constexpr uint64_t kLongestGapMs = 3000; // Without any new sound.
   static constexpr uint64_t kLongestRefillMs = 6000;
   static constexpr std::size_t kMaxSpokenSamples = 19 * 24000;
@@ -95,6 +102,8 @@ class LiveVoice final {
 
   // The latest question left the robot late. Send less of the next one.
   bool slow_upload() const { return slow_upload_; }
+  // The latest answer arrived more slowly than it was spoken.
+  bool slow_answer() const { return slow_answer_; }
 
   // Sound goes on and on, and the service has heard no voice in it.
   bool hears_only_noise(std::size_t recorded_samples) {
@@ -223,6 +232,8 @@ class LiveVoice final {
     Source source(*this);
     const auto played = speaker_.play_source24k(source, now_ms);
     TurnTrace::set(TurnTrace::Part::tts_ms, static_cast<uint32_t>(source.gap_ms));
+    if (source.gap_ms >= kSlowAnswerMs) slow_answer_ = true;
+    else if (!source.gap_ms && source.length >= 3 * 24000) slow_answer_ = false;
     const bool complete = played.complete && played.finished_ms >= now_ms;
     if (!session_.played(complete ? played.finished_ms : now_ms, epoch, complete)) return give_up();
     finish_conversation(played.finished_ms, source.interrupted ? source.spoken() : 100);
@@ -340,6 +351,13 @@ class LiveVoice final {
       in_gap = false;
       (void)voice.talk_.read(block);
       length += block.size();
+      const bool loud = std::ranges::any_of(block, [](int16_t v) { return std::abs(int{v}) > kQuietPeak; });
+      quiet = loud ? 0 : quiet + 1;
+      if (!last && quiet >= kQuietBlocks && ready < kLowSamples && (gap_ms || voice.slow_answer_)) {
+        in_gap = true;
+        gap_from = news_at = now;
+        refill = kPhraseSamples;
+      }
       return Block::sound;
     }
     // About how much of the words that arrived has been heard, in percent.
@@ -350,6 +368,7 @@ class LiveVoice final {
     LiveVoice& voice;
     std::size_t length = 0, refill = kStartSamples, waiting = 0;
     uint64_t began = 0, gap_from = 0, news_at = 0, gap_ms = 0;
+    unsigned quiet = 0;
     bool complete = false, in_gap = false, cut = false, interrupted = false;
   };
 
@@ -405,6 +424,7 @@ class LiveVoice final {
   const std::atomic_bool& time_;
   Ports ports_;
   std::size_t sent_ = 0;
+  bool slow_answer_ = false;
   uint64_t open_from_ = 0;
   bool renewed_ = false; // This question has already had a second connection.
   bool charged_ = false;

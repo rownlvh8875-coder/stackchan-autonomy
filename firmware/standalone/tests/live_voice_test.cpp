@@ -50,6 +50,7 @@ struct WordDecoder final : LiveDecoder {
       else if (word.starts_with("heard:")) out.heard = value;
       else if (word.starts_with("said:")) out.said = value;
       else if (word.starts_with("pcm:")) pcm.resize(std::stoul(value), 1000);
+      else if (word.starts_with("rest:")) pcm.resize(pcm.size() + std::stoul(value), 0);
       else if (word.starts_with("timer:")) out.calls.push_back({"c1", "set_timer", "", std::stod(value), 0, 0});
       else if (word.starts_with("note:")) out.calls.push_back({"c2", "remember", value, 0, 0, 0});
       else if (word == "weather") out.calls.push_back({"c3", "get_weather", "서울", 0, 37.57, 126.98});
@@ -306,7 +307,24 @@ void gaps_and_long_answers() {
   r.speaker.sound = 0;
   answer_with(r, {"heard:이야기|said:옛날에|pcm:7200"});
   assert(r.ask() && r.speaker.sound == 7200 + 24 * 2400 && pauses <= 3);
+  // It now knows that the link is slow and waits between two phrases, not within one.
+  assert(r.voice.slow_answer());
+  pieces = 0;
+  std::size_t waits = 0, before = r.speaker.sound = 0;
+  r.speaker.on_block = [&](std::size_t sound) {
+    const bool gap = sound == std::exchange(before, sound);
+    if (gap) assert(sound % 12000 == 0);
+    waits += gap;
+    const std::lock_guard<std::mutex> lock(r.link.mutex);
+    if (gap && r.link.incoming.empty() && pieces < 6) r.link.incoming.push_back(++pieces == 6 ? "pcm:12000|rest:2400|done" : "pcm:12000|rest:2400");
+  };
+  answer_with(r, {"heard:이야기|said:옛날에|pcm:12000|rest:2400"});
+  assert(r.ask() && r.speaker.sound == 7 * 12000 && waits > 0);
   r.speaker.on_block = {};
+  r.speaker.sound = 0;
+  // A long answer without any wait ends that.
+  answer_with(r, {"heard:이야기|said:옛날에|pcm:72000|done"});
+  assert(r.ask() && r.speaker.sound == 72000 && !r.voice.slow_answer());
   // Too long: cut at the limit, and the rest never reaches the next answer.
   r.speaker.sound = 0;
   std::vector<std::string> endless{"heard:길게", "said:끝없는 이야기"};

@@ -405,7 +405,7 @@ class GptAgent final {
   // --- Speech-to-speech service. The model hears the question itself, asks for
   // local actions as function calls and speaks the answer. ---
   std::optional<std::string> live_setup(std::string_view model, std::string_view voice, uint64_t now_ms,
-                                        uint64_t unix_seconds) {
+                                        uint64_t unix_seconds, bool slow_link = false) {
     if (!history_.empty() && (now_ms < last_ms_ || now_ms - last_ms_ >= agent::kLiveIdleMs))
       forget_history();
     std::string text =
@@ -415,8 +415,11 @@ class GptAgent final {
         "마무리하지 않는다. 두 번 이어서 물었으면 이번에는 묻지 말고 네 생각을 말한다. 의견을 물으면 하나를 골라 이유를 "
         "말한다. 틀린 말에는 맞장구치지 않고 부드럽게 바로잡는다.\n"
         "사실을 묻거나 부탁하는 말에는 그 답만 한다. 더 물어보라거나 도울 일이 있는지는 말하지 않는다.\n"
-        "보통 한두 문장으로 짧게 말한다. 이야기나 설명을 부탁받으면 네 문장, 120자까지 말한다. 목록, 링크, 이모지를 "
-        "쓰지 않는다. 말투의 예는 다음과 같다. 그대로 따라 하지 말고 매번 다르게 말한다.\n"
+        + std::string(slow_link ?
+            // The voice arrives more slowly than it is spoken, and a long answer is cut off.
+            "지금은 연결이 느리다. 한 문장으로 아주 짧게 말하고, 이야기나 설명을 부탁받아도 두 문장, 60자를 넘기지 않는다. " :
+            "보통 한두 문장으로 짧게 말한다. 이야기나 설명을 부탁받으면 네 문장, 120자까지 말한다. ") +
+        "목록, 링크, 이모지를 쓰지 않는다. 말투의 예는 다음과 같다. 그대로 따라 하지 말고 매번 다르게 말한다.\n"
         "오늘 진짜 힘들었어. → 에고, 무슨 일이 있었어요?\n"
         "발표를 세 번이나 했거든. → 세 번이나요? 목이 다 쉬었겠네요. 제일 떨린 건 어느 쪽이었어요?\n"
         "나 시험 붙었어! → 우와, 진짜요? 축하해요! 누구한테 제일 먼저 말했어요?\n"
