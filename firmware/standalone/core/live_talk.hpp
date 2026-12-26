@@ -117,6 +117,12 @@ class LiveTalk final {
     setup_ = std::move(setup);
     open_wanted_ = true;
   }
+  // Half the data for a weak link, from the next connection on. The service refuses
+  // a change within one. It understands both, tried on 2026-12-26.
+  void prefer_small(bool wanted) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    small_wanted_ = wanted;
+  }
   // Returns at once. The network task closes the connection.
   void close() {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -265,6 +271,8 @@ class LiveTalk final {
     {
       const std::lock_guard<std::mutex> lock(mutex_);
       setup.swap(setup_);
+      small_ = small_wanted_;
+      last_sample_ = 0;
     }
     const bool ready = link_.open() && link_.send(setup);
     wipe(setup);
@@ -300,13 +308,25 @@ class LiveTalk final {
     }
     if (start && !link_.send(livewire::kActivityStart)) return std::nullopt;
     if (samples) {
-      livewire::audio_message(outgoing_, std::span(pcm).first(samples));
+      if (small_) samples = halve(std::span(pcm).first(samples));
+      livewire::audio_message(outgoing_, std::span(pcm).first(samples), small_);
       const bool sent = link_.send(outgoing_);
       wipe(outgoing_);
       if (!sent) return std::nullopt;
     }
     if (end && !link_.send(livewire::kActivityEnd)) return std::nullopt;
     return start || samples || end;
+  }
+
+  // In place, with a short low-pass filter.
+  std::size_t halve(std::span<int16_t> pcm) {
+    for (std::size_t i = 0; i + 1 < pcm.size(); i += 2) {
+      const int next = pcm[i + 1];
+      const int value = (last_sample_ + 2 * pcm[i] + next) / 4;
+      last_sample_ = next;
+      pcm[i / 2] = static_cast<int16_t>(value);
+    }
+    return pcm.size() / 2;
   }
 
   bool take_message() {
@@ -398,6 +418,8 @@ class LiveTalk final {
   std::vector<uint8_t> message_;
   std::vector<int16_t> pcm_;
   std::string outgoing_;
+  bool small_ = false;
+  int last_sample_ = 0;
   // Owner task only.
   StreamingPcm24To16 resampler_;
 
@@ -405,6 +427,7 @@ class LiveTalk final {
   Phase phase_ = Phase::closed;
   Turn turn_ = Turn::none;
   std::string setup_, text_, heard_, said_;
+  bool small_wanted_ = false;
   bool open_wanted_ = false, close_wanted_ = false;
   bool start_wanted_ = false, end_wanted_ = false, called_ = false, going_away_ = false, alive_ = false;
   // An answer was talked over, and its end has not arrived. A question goes on.

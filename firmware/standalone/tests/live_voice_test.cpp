@@ -660,6 +660,25 @@ void limits() {
   assert(damaged.restore_budget_for_setup(false) && !damaged.use_live_limits() && damaged.fatal());
 }
 
+void weak_link() {
+  Robot r; // From the next connection on, half the data.
+  answer_with(r, {"heard:안녕|said:안녕하세요.|pcm:12000|done"});
+  assert(r.ask() && r.link.count("rate=16000") > 0 && r.link.count("rate=8000") == 0 && !r.voice.slow_upload());
+  r.talk.prefer_small(true);
+  assert(r.ask() && r.link.count("rate=8000") == 0);
+  r.talk.close();
+  while (r.talk.phase() != LiveTalk::Phase::closed) std::this_thread::sleep_for(1ms);
+  std::size_t whole = 0, half = 0;
+  for (const auto& s : r.link.sent) if (s.find("rate=16000") != s.npos) whole = std::max(whole, s.size());
+  assert(r.ask());
+  for (const auto& s : r.link.sent) if (s.find("rate=8000") != s.npos) half = std::max(half, s.size());
+  assert(half > 1500 && half < whole * 6 / 10);
+  Robot late; // A question that was still on its way long after its end.
+  late.link.slow_open = 300ms;
+  answer_with(late, {"heard:안녕|said:안녕하세요.|pcm:12000|done"});
+  assert(late.ask() && late.voice.slow_upload());
+}
+
 void wire() {
   std::string out;
   const int16_t pcm[]{1, -2, 300};
@@ -678,7 +697,7 @@ void wire() {
 int main(int argc, char** argv) {
   const std::string_view only = argc > 1 ? argv[1] : "";
   const std::pair<std::string_view, void (*)()> cases[]{
-      {"wire", wire}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
+      {"wire", wire}, {"weak_link", weak_link}, {"limits", limits}, {"plain_answer", plain_answer}, {"question_before_connection", question_before_connection},
       {"functions", functions}, {"gaps_and_long_answers", gaps_and_long_answers}, {"failures", failures}, {"turn_taking", turn_taking}, {"faces", faces}, {"long_talk", long_talk}, {"looking", looking}, {"interrupted", interrupted}, {"only_noise", only_noise}, {"speaking_first", speaking_first}};
   int ran = 0;
   for (const auto& [name, run] : cases)

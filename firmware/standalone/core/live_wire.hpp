@@ -59,9 +59,10 @@ inline void append_base64(std::string& out, std::span<const uint8_t> bytes) {
 }
 
 // 16 kHz mono PCM16, little endian like the robot itself.
-inline void audio_message(std::string& out, std::span<const int16_t> pcm16k) {
-  out.assign(R"({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":")");
-  append_base64(out, {reinterpret_cast<const uint8_t*>(pcm16k.data()), pcm16k.size() * sizeof(int16_t)});
+inline void audio_message(std::string& out, std::span<const int16_t> pcm, bool half_rate = false) {
+  out.assign(half_rate ? R"({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=8000","data":")"
+                       : R"({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":")");
+  append_base64(out, {reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(int16_t)});
   out += R"("}}})";
 }
 

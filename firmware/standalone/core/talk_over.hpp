@@ -71,7 +71,7 @@ class TalkOver final {
     power_.fill(0);
     tail_.fill(0);
     evidence_ = most_ = 0;
-    most_rest_ = most_far_ = rest_power_ = far_power_ = 0;
+    most_rest_ = most_far_ = rest_power_ = far_power_ = loudest_ = 0;
     filled_ = 0;
     since_ = 0;
   }
@@ -105,7 +105,9 @@ class TalkOver final {
     const bool sounding = *std::max_element(played.begin(), played.end()) > kSounding;
     const bool learning = learned_ < settings_.warm_up;
     if (sounding && learning) ++learned_;
-    rest_power_ += (power(rest_) - rest_power_) / 8;
+    const float now = power(rest_);
+    rest_power_ += (now - rest_power_) / 8;
+    loudest_ = std::max(now, loudest_ * 0.88F); // Syllables are far apart.
     far_power_ += (power(far_) - far_power_) / 8;
     unsigned standing_out = 0;
     for (std::size_t b = 0; b < kBands; ++b) {
@@ -129,7 +131,7 @@ class TalkOver final {
       before_ = lowest_;
       lowest_.fill(kLoudest);
     }
-    const bool voice = standing_out >= settings_.bands && rest_power_ >= nearest_ * nearest_;
+    const bool voice = standing_out >= settings_.bands && loudest_ >= nearest_ * nearest_;
     if (!motors_) evidence_ = voice ? evidence_ + (standing_out > settings_.bands ? 2 : 1) : std::max(0, evidence_ - 1);
     if (learning || since_ < kFirstBlocks) evidence_ = 0;
     if (evidence_ > most_) {
@@ -163,7 +165,7 @@ class TalkOver final {
   static constexpr float kSounding = 2000.0F; // Mean power of a band, in units of samples squared.
   static constexpr unsigned kNoiseBlocks = 100, kFirstBlocks = 40, kEarlyBlocks = 100;
   static constexpr int kEarlyCaution = 15;
-  static constexpr float kNearly = 0.7F, kQuietest = 60.0F, kLoudVoice = 1500.0F;
+  static constexpr float kNearly = 0.55F, kQuietest = 60.0F, kLoudVoice = 1500.0F;
   static constexpr float kFades = 1.0F - 1.0F / static_cast<float>(kParts);
 
   void halve(Input& in, std::span<const int16_t, kBlock> fresh, std::span<float, kHop> out) const {
@@ -312,7 +314,7 @@ class TalkOver final {
   std::array<float, kBands> left_{}, tail_{}, usual_{}, lowest_{}, before_{}, trust_{};
   float nearest_ = 170.0F;
   bool motors_ = false;
-  float rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
+  float loudest_ = 0, rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;

@@ -31,6 +31,7 @@ class LiveVoice final {
   // Now and then the service takes a question and never reacts. Ask once more.
   static constexpr uint64_t kSilentMs = 5000;
   static constexpr uint64_t kNoiseMs = 2500;
+  static constexpr uint64_t kSlowUploadMs = 700;
   static constexpr std::size_t kNoiseSamples = 5 * 24000;
   // On a weak link, a few longer pauses are easier to follow than many short ones.
   static constexpr std::size_t kMostRefillSamples = 2 * 24000;
@@ -84,6 +85,9 @@ class LiveVoice final {
     sent_ += fresh.size();
   }
 
+  // The latest question left the robot late. Send less of the next one.
+  bool slow_upload() const { return slow_upload_; }
+
   // Sound goes on and on, and the service has heard no voice in it.
   bool hears_only_noise(std::size_t recorded_samples) {
     if (charged_ && recorded_samples >= kNoiseSamples && talk_.only_noise()) noise_ = true;
@@ -129,6 +133,7 @@ class LiveVoice final {
         !session_.transcribed(now_ms, epoch, true)) return give_up();
     if (!std::exchange(asked_, false)) talk_.end_question();
     agent_.live_question();
+    slow_upload_ = false;
     const uint64_t asked = now_ms;
     uint64_t silent_from = now_ms;
     bool repeated = false;
@@ -138,6 +143,7 @@ class LiveVoice final {
       // Nor is a weak link that still carries the question away.
       if (talk_.phase() != LiveTalk::Phase::open || talk_.sending()) {
         silent_from = now_ms;
+        slow_upload_ = now_ms - asked >= kSlowUploadMs;
         TurnTrace::set(TurnTrace::Part::sent, static_cast<uint32_t>(now_ms - asked));
       }
       if (!allowed() || (!link_lost() && live_readiness && !live_readiness())) {
@@ -364,6 +370,7 @@ class LiveVoice final {
   std::size_t sent_ = 0;
   bool charged_ = false;
   bool noise_ = false;
+  bool slow_upload_ = false;
   bool asked_ = false; // The service has been told that the question is over.
 };
 

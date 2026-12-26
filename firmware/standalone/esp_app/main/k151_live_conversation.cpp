@@ -3,6 +3,7 @@
 
 #include <ctime>
 #include <esp_timer.h>
+#include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <utility>
@@ -39,6 +40,9 @@ bool K151LiveConversation::start(std::string model) {
 
 void K151LiveConversation::question_opened(uint64_t now_ms, uint64_t unix_seconds) {
   if (talk_.usable()) return;
+  int signal = 0; // dBm. Below this, uploads fell behind the voice.
+  const bool weak = esp_wifi_sta_get_rssi(&signal) == ESP_OK && signal <= -72;
+  talk_.prefer_small(weak || voice_.slow_upload());
   if (auto setup = agent_.live_setup(model_, kVoice, now_ms, unix_seconds)) talk_.open(std::move(*setup));
 }
 
