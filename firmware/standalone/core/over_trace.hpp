@@ -14,9 +14,11 @@ class OverTrace final {
   // Answers so far, whether the microphone opened, blocks of 10 ms heard, the
   // block in which somebody talked over the robot or 0, how close it came and
   // how much was needed, the mean level of microphone and loudspeaker signal,
-  // and the echo of the eight bands in dB plus 100.
-  enum class Part : uint8_t { answer, open, blocks, fired, most, enough, mic, speaker, slowest_us, left };
-  static constexpr std::size_t kParts = static_cast<std::size_t>(Part::left) + 8;
+  // the slowest block in microseconds, and what is left of the echo in the eight
+  // bands against the loudspeaker's signal, in dB plus 100. The last two are the
+  // levels left in the microphone and of the loudspeaker when it came closest.
+  enum class Part : uint8_t { answer, open, blocks, fired, most, enough, mic, speaker, slowest_us, left, rest = left + 8, far };
+  static constexpr std::size_t kParts = static_cast<std::size_t>(Part::far) + 1;
   static void set(Part part, uint32_t value, std::size_t offset = 0) {
     values_[static_cast<std::size_t>(part) + offset].store(value);
   }

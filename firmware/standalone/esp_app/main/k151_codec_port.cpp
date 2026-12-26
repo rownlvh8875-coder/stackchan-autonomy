@@ -1017,6 +1017,8 @@ void K151CodecPort::close_ear() {
   OverTrace::set(Part::most, static_cast<uint32_t>(talk_over_->most()));
   OverTrace::set(Part::enough, static_cast<uint32_t>(talk_over_->enough()));
   OverTrace::set(Part::mic, level(ear_mic_power_));
+  OverTrace::set(Part::rest, static_cast<uint32_t>(talk_over_->level()));
+  OverTrace::set(Part::far, static_cast<uint32_t>(talk_over_->speaker_level()));
   OverTrace::set(Part::speaker, level(ear_speaker_power_));
   for (size_t band = 0; band < TalkOver::kBands; ++band)
     OverTrace::set(Part::left, static_cast<uint32_t>(std::max(0.0F, 100.5F + 10 * std::log10(talk_over_->left()[band]))), band);
