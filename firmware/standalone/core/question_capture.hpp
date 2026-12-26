@@ -28,9 +28,15 @@ class QuestionCapture final {
   // questions in half, so wait a full second. Keep 200 ms of it for soft endings.
   static constexpr size_t kPatientEndFrames = 50;
   static constexpr size_t kKeptEndFrames = 10;
+  // With a listener that understands the words, the pause may be this short or long.
+  static constexpr size_t kShortestEndFrames = 30, kLongestEndFrames = 75; // 600 ms, 1.5 s
   static constexpr uint32_t kDefaultMinRms = 300;
   // Below the session's 8 s recording deadline, with room for scheduling.
   static constexpr size_t kLongQuestionSamples = 370 * kFrame;
+  // Sound that is sent while it is spoken has no size limit of its own. Let people
+  // finish a longer story.
+  static constexpr size_t kStorySamples = 750 * kFrame; // 15 s
+  static constexpr size_t kMaxStorySamples = 800 * kFrame;
   // Conversation mode only. A click or one loud syllable must not close the
   // question: wait for this much voice, or this much recording in total.
   static constexpr size_t kMinVoicedFrames = 15; // 300 ms
@@ -43,11 +49,11 @@ class QuestionCapture final {
   static constexpr size_t kLeadSamples = 25 * kFrame; // 500 ms
   enum class Start { immediate, after_quiet };
   using Buffer = std::unique_ptr<int16_t[], void (*)(int16_t*)>;
-  // Return exactly kMaxSamples with their matching deleter, or an empty buffer.
-  using Allocator = Buffer (*)() noexcept;
+  // Return exactly this many samples with their matching deleter, or an empty buffer.
+  using Allocator = Buffer (*)(size_t samples) noexcept;
 
-  static Buffer allocate_host_pcm() noexcept {
-    return {new (std::nothrow) int16_t[kMaxSamples],
+  static Buffer allocate_host_pcm(size_t samples) noexcept {
+    return {new (std::nothrow) int16_t[samples],
             [](int16_t* pcm) { delete[] pcm; }};
   }
 
@@ -61,7 +67,7 @@ class QuestionCapture final {
 
   bool prepare() {
     if (state_ == CaptureResult::rejected || min_rms_ == 0) return false;
-    if (!samples_ && allocate_) samples_ = allocate_();
+    if (!samples_ && allocate_) samples_ = allocate_(story_ ? kMaxStorySamples : kMaxSamples);
     return static_cast<bool>(samples_);
   }
 
@@ -69,6 +75,20 @@ class QuestionCapture final {
   // of treating a long question as a fault. The session deadline bounds the
   // wait before speech, so those frames do not count against the question.
   void answer_long_questions(bool enabled) { answer_long_ = enabled; }
+  // Conversation mode, before arming.
+  void allow_stories(bool enabled) {
+    reset();
+    story_ = enabled;
+  }
+  // Conversation mode: how long a pause ends this question. Back to the patient
+  // default with every new question. `words` means that this is no mere click.
+  void end_after(size_t quiet_frames, bool words) {
+    end_frames_ = std::clamp(quiet_frames, kShortestEndFrames, kLongestEndFrames);
+    words_ = words;
+  }
+  // Frames since the last voice, and voiced frames in a row, once speech has begun.
+  size_t pause_frames() const { return started_ ? consecutive_silence_ : 0; }
+  size_t voice_run() const { return started_ ? voice_run_ : 0; }
 
   CaptureResult push(std::span<const int16_t> pcm, bool stop,
                      bool speaker_active) {
@@ -78,7 +98,7 @@ class QuestionCapture final {
     if (state_ == CaptureResult::ready || state_ == CaptureResult::rejected)
       return state_;
     if (pcm.size() != kFrame || min_rms_ == 0) return reject();
-    if ((started_ || !answer_long_) && ++frames_seen_ > kMaxFrames) return reject();
+    if ((started_ || !answer_long_) && ++frames_seen_ > (story_ ? kMaxStorySamples / kFrame : kMaxFrames)) return reject();
     uint64_t sum_sq = 0;
     for (const int16_t value : pcm) {
       const int64_t sample = value;
@@ -112,7 +132,7 @@ class QuestionCapture final {
       keep_lead(pcm);
       return CaptureResult::listening;
     }
-    if (used_ > kMaxSamples - pcm.size() || !prepare()) return reject();
+    if (used_ > (story_ ? kMaxStorySamples : kMaxSamples) - pcm.size() || !prepare()) return reject();
     std::copy(pcm.begin(), pcm.end(), samples_.get() + used_);
     used_ += pcm.size();
     if (!started_) {
@@ -125,23 +145,30 @@ class QuestionCapture final {
     if (voiced) {
       consecutive_silence_ = 0;
       ++voiced_frames_;
-    } else if (++consecutive_silence_ >= (answer_long_ ? kPatientEndFrames : kEndFrames) &&
-               (!answer_long_ || voiced_frames_ >= kMinVoicedFrames ||
+      ++voice_run_;
+      return finish_long();
+    }
+    voice_run_ = 0;
+    if (++consecutive_silence_ >= (answer_long_ ? end_frames_ : kEndFrames) &&
+               (!answer_long_ || words_ || voiced_frames_ >= kMinVoicedFrames ||
                 used_ >= kMaxSparseSamples)) {
       const size_t tail =
-          (answer_long_ ? kPatientEndFrames - kKeptEndFrames : kEndFrames) * kFrame;
+          (answer_long_ ? consecutive_silence_ - kKeptEndFrames : kEndFrames) * kFrame;
       wipe_pcm(used_samples().last(tail));
       used_ -= tail;
       if (used_ == 0) return reject();
       state_ = CaptureResult::ready;
     }
-    if (answer_long_ && used_ >= kLongQuestionSamples) state_ = CaptureResult::ready;
-    return state_;
+    return finish_long();
   }
 
   std::span<const int16_t> audio() const {
     return state_ == CaptureResult::ready ?
         std::span<const int16_t>(samples_.get(), used_) : std::span<const int16_t>{};
+  }
+  // Everything kept since the first syllable, also while the question goes on.
+  std::span<const int16_t> recorded() const {
+    return started_ ? std::span<const int16_t>(samples_.get(), used_) : std::span<const int16_t>{};
   }
   CaptureResult status() const { return state_; }
   Start start_policy() const { return start_; }
@@ -153,7 +180,9 @@ class QuestionCapture final {
     wipe_pcm(used_samples());
     samples_.reset();
     used_ = frames_seen_ = quiet_frames_ = consecutive_voice_ = consecutive_silence_ = 0;
-    voiced_frames_ = 0;
+    voiced_frames_ = voice_run_ = 0;
+    end_frames_ = kPatientEndFrames;
+    words_ = false;
     noise_ = 0;
     speech_power_ = static_cast<uint64_t>(min_rms_) * min_rms_;
     started_ = false;
@@ -167,6 +196,10 @@ class QuestionCapture final {
   CaptureResult reject() {
     reset();
     state_ = CaptureResult::rejected;
+    return state_;
+  }
+  CaptureResult finish_long() {
+    if (answer_long_ && used_ >= (story_ ? kStorySamples : kLongQuestionSamples)) state_ = CaptureResult::ready;
     return state_;
   }
   void keep_lead(std::span<const int16_t> pcm) {
@@ -196,8 +229,12 @@ class QuestionCapture final {
   size_t consecutive_voice_ = 0;
   size_t consecutive_silence_ = 0;
   size_t voiced_frames_ = 0;
+  size_t voice_run_ = 0;
+  size_t end_frames_ = kPatientEndFrames;
   bool started_ = false;
+  bool words_ = false;
   bool answer_long_ = false;
+  bool story_ = false;
   CaptureResult state_;
 };
 

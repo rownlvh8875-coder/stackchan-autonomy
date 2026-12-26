@@ -436,4 +436,53 @@ bool K151RealtimeSpeechExchange::fail() {
  state_ = State::failed;
  return false;
 }
+
+bool K151LiveDecoder::decode(std::span<const uint8_t> json, LiveMessage& out,
+                             std::vector<int16_t>& pcm24k) {
+ out = {};
+ if (!bounded_structure(json)) return false;
+ const auto root = parse(json);
+ if (!cJSON_IsObject(root.get()) || get(root.get(), "error")) return false;
+ out.setup_complete = get(root.get(), "setupComplete") != nullptr;
+ out.going_away = get(root.get(), "goAway") != nullptr;
+ if (const auto* content = get(root.get(), "serverContent")) {
+  out.turn_complete = cJSON_IsTrue(get(content, "turnComplete"));
+  out.heard = string_value(get(get(content, "inputTranscription"), "text"));
+  out.said = string_value(get(get(content, "outputTranscription"), "text"));
+  const cJSON* part = nullptr;
+  cJSON_ArrayForEach(part, get(get(content, "modelTurn"), "parts")) {
+   const auto* sound = get(part, "inlineData");
+   if (!sound) continue;
+   std::vector<uint8_t> bytes;
+   if (string_value(get(sound, "mimeType")) != "audio/pcm;rate=24000" ||
+       !append_base64(string_value(get(sound, "data")), bytes) || bytes.size() % 2) {
+    wipe_audio_bytes(bytes);
+    return false;
+   }
+   const auto old = pcm24k.size();
+   pcm24k.resize(old + bytes.size() / 2);
+   std::memcpy(pcm24k.data() + old, bytes.data(), bytes.size());
+   wipe_audio_bytes(bytes);
+  }
+ }
+ const cJSON* item = nullptr;
+ cJSON_ArrayForEach(item, get(get(root.get(), "toolCall"), "functionCalls")) {
+  LiveCall call;
+  call.id = string_value(get(item, "id"));
+  call.name = string_value(get(item, "name"));
+  if (call.id.empty() || call.id.size() > 128 || !httpwire::identifier(call.name) || out.calls.size() >= 4)
+   return false;
+  const auto* args = get(item, "args");
+  const auto number = [&](const char* key, double& value) {
+   if (const auto* found = get(args, key); cJSON_IsNumber(found)) value = found->valuedouble;
+  };
+  for (const char* key : {"text", "place"})
+   if (const auto text = string_value(get(args, key)); !text.empty()) call.text = text;
+  for (const char* key : {"number", "seconds", "level"}) number(key, call.number);
+  number("latitude", call.latitude);
+  number("longitude", call.longitude);
+  out.calls.push_back(std::move(call));
+ }
+ return true;
+}
 }  // namespace stackchan::standalone

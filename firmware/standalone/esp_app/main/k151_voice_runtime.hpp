@@ -2,12 +2,14 @@
 #pragma once
 
 #include "guarded_voice_speaker.hpp"
+#include "k151_live_conversation.hpp"
 #include "k151_mic_reader.hpp"
 #include "k151_pcm_speaker_sink.hpp"
 #include "k151_voice_api_adapter.hpp"
 #include "k151_voice_status.hpp"
 #include "k151_phrase_wake.hpp"
 #include "native_voice_loop.hpp"
+#include <memory>
 #include <optional>
 
 namespace stackchan::standalone {
@@ -55,6 +57,9 @@ class K151VoiceRuntime final {
   bool publish_status(K151VoiceStatus status) const;
   bool start_voice();
   bool release_ports();
+  bool start_live();
+  bool heap_ready() const;
+  bool psram_ready() const;
 
   PersistentGuard& ledger_;
   K151WifiTimePort& network_;
@@ -80,6 +85,7 @@ class K151VoiceRuntime final {
   VoiceTurnCoordinator turn_;
   NativeWakeController wake_;
   NativeVoiceLoop loop_;
+  std::unique_ptr<K151LiveConversation> live_; // Only when the settings choose it.
   VoiceModelConfig models_;
   std::span<const uint8_t> model_pack_;
   bool follow_up_open_ = false;

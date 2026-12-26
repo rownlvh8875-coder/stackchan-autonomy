@@ -62,12 +62,12 @@ class _Bss(ctypes.Structure):
     ]
 
 
-def load_openai_key(path: Path) -> str | None:
+def load_openai_key(path: Path, name: str = "OPENAI_API_KEY") -> str | None:
     try:
         from dotenv import dotenv_values
 
         with path.open(encoding="utf-8-sig") as config:
-            key = dotenv_values(stream=config, interpolate=False).get("OPENAI_API_KEY")
+            key = dotenv_values(stream=config, interpolate=False).get(name)
         if key is not None:
             validate_api_key(key)
         return key

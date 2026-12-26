@@ -48,7 +48,8 @@ void long_questions() {
 } // namespace
 
 int main(int argc, char** argv) {
-  assert(argc == 2);
+  assert(argc == 2 || argc == 3);
+  const auto model = argc == 3 ? SpeechModel::gemini_live : SpeechModel::realtime_mini;
   std::ifstream in(argv[1], std::ios::binary);
   const std::vector<uint8_t> good((std::istreambuf_iterator<char>(in)), {});
   assert(good.size() == provision::kSectorBytes);
@@ -71,7 +72,7 @@ int main(int argc, char** argv) {
     const std::string_view name = "우리집 2.4G";
     assert(std::ranges::equal(secrets.ssid(), std::span(reinterpret_cast<const uint8_t*>(name.data()), name.size())));
     assert(secrets.passphrase() == "synthetic pass" && secrets.api_key() == "synthetic-test-key-0001");
-    assert(secrets.speech_model() == SpeechModel::realtime_mini);
+    assert(secrets.speech_model() == model);
     assert(setup.tick(1'000'000'000)); // Ready settings do not expire while running.
     assert(setup.restore_provisioned(port, settings, 2000) == ProvisionLoad::damaged);
   };

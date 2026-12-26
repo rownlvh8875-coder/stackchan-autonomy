@@ -93,7 +93,7 @@ FILES = SimpleNamespace(
 def _args(tmp_path, wifi=lambda: ("집".encode(), SECRET)):
     env = tmp_path / ".env"
     env.write_text(f"OPENAI_API_KEY={KEY}\n", encoding="utf-8")
-    return SimpleNamespace(reuse_openai_env=env, wifi=wifi)
+    return SimpleNamespace(reuse_openai_env=env, wifi=wifi, live_model=None)
 
 
 def test_installed_settings_need_their_own_approval(tmp_path):
@@ -118,6 +118,23 @@ def test_installed_settings_need_their_own_approval(tmp_path):
         assert SECRET not in str(caught.value) and KEY not in str(caught.value)
     with pytest.raises(ValueError):
         continuous_operator._settings(_args(tmp_path, wifi=lambda: None), FILES, CONSENT)
+
+
+def test_free_google_service_uses_its_own_key_and_approval(tmp_path):
+    pytest.importorskip("dotenv")
+    args = _args(tmp_path)
+    args.live_model = "gemini-4-live"
+    google = "synthetic-google-key-01"
+    agreed = CONSENT | {"google_free_tier_data_use": True}
+    with pytest.raises(ValueError):  # No Google key yet. The other key is never used instead.
+        continuous_operator._settings(args, FILES, agreed)
+    with args.reuse_openai_env.open("a", encoding="utf-8") as env:
+        env.write(f"GEMINI_API_KEY={google}\n")
+    sector = continuous_operator._settings(args, FILES, agreed)
+    assert sector[6] == 2 and google.encode() in sector and KEY.encode() not in sector
+    for refused in (CONSENT, CONSENT | {"google_free_tier_data_use": "yes"}):
+        with pytest.raises(ValueError):
+            continuous_operator._settings(args, FILES, refused)
 
 
 def test_settings_write_touches_only_the_last_slot_sector(capsys):

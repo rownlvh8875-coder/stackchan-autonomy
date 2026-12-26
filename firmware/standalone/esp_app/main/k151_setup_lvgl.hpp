@@ -95,6 +95,7 @@ class K151SetupLvgl final {
   bool voice_approved_ = false;
   std::optional<K151VoiceStatus> voice_status_;
   uint32_t displayed_wait_seconds_ = 0;
+  RobotFace displayed_face_ = RobotFace::neutral;
   std::optional<UnlockScreen> unlock_screen_;
   OwnerCodeInput unlock_input_;
   std::array<lv_obj_t*, 37> unlock_labels_{};

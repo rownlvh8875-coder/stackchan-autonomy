@@ -3,6 +3,7 @@
 // This layer contains no ESP-IDF, network, USB, erase or motor operations.
 #pragma once
 
+#include "live_usage.hpp"
 #include "wake_features.hpp"
 
 #include <algorithm>
@@ -137,11 +138,13 @@ class PersistentGuard {
     if (mismatch || (wake_epoch && !profile_ && !builtin) || fatal_ ||
         !paid_owner_consent || !budget_ || permit_active_ || paid_trial_spent() ||
         (reboot_trial_ && (!builtin || trial_stopped_))) return false;
-    const bool ok = budget_->reserve(epoch, trusted_clock, [this](std::span<const uint8_t> wire) {
+    const bool ok = live_usage_ ? live_usage_->reserve(epoch, trusted_clock, [this](std::span<const uint8_t> wire) {
+      return verified_commit(kLiveUsageKey, wire);
+    }) : budget_->reserve(epoch, trusted_clock, [this](std::span<const uint8_t> wire) {
       if (reboot_trial_) return write_trial_budget(claimed_phase(), trial_used_ + 1, wire);
       return verified_commit(kBudgetKey, wire);
     }, turns_per_minute_);
-    if (budget_->faulted()) fatal_ = true;
+    if (budget_->faulted() || (live_usage_ && live_usage_->faulted())) fatal_ = true;
     if (ok && !fatal_) {
       paid_trial_spent_ = limit_to_one_paid_turn_;
       if (reboot_trial_) ++trial_used_;
@@ -158,6 +161,16 @@ class PersistentGuard {
     turns_per_minute_ = turns;
     return true;
   }
+  // The settings chose the free speech-to-speech service and its limits. The paid
+  // record is neither read for them nor changed. A damaged record stops the robot.
+  bool use_live_limits() {
+    if (fatal_ || !budget_ || limit_to_one_paid_turn_ || reboot_trial_ || permit_active_) return false;
+    const auto saved = store_.read(kLiveUsageKey, LiveUsage::kBytes);
+    if (saved.code == ReadCode::missing) live_usage_ = LiveUsage{};
+    else if (saved.code == ReadCode::found) live_usage_ = LiveUsage::restore(saved.bytes);
+    if (!live_usage_) fatal_ = true;
+    return live_usage_.has_value();
+  }
   bool has_profile() const { return profile_.has_value(); }
   bool has_budget() const { return budget_.has_value(); }
   bool fatal() const { return fatal_; }
@@ -166,6 +179,7 @@ class PersistentGuard {
     if (fatal_ || !budget_ || trial_stopped_ || permit_active_ || builtin_wake_epoch_)
       return std::nullopt;
     if (limit_to_one_paid_turn_ || reboot_trial_) return 0;
+    if (live_usage_) return live_usage_->wait_seconds(now);
     return budget_->wait_seconds(now, turns_per_minute_);
   }
   // Independent of the rolling ledger window and not cleared by cancellation.
@@ -189,6 +203,7 @@ class PersistentGuard {
     return reboot_prepared_;
   }
   size_t reserved_conversations() const { return budget_ ? budget_->count() : 0; }
+  size_t live_questions() const { return live_usage_ ? live_usage_->used() : 0; }
   // Consume the permit BEFORE each outbound API send. Even if the HTTP
   // request times out, the same step cannot be authorized twice.
   bool authorize_step(PaidStage step, bool paid_owner_consent, bool trusted_clock) {
@@ -312,12 +327,14 @@ class PersistentGuard {
   }
   static constexpr std::string_view kProfileKey = "wake_profile";
   static constexpr std::string_view kBudgetKey = "budget";
+  static constexpr std::string_view kLiveUsageKey = "live_usage";
   AtomicKv& store_;
   size_t turns_per_minute_ = 2;
   const bool limit_to_one_paid_turn_ = false;
   const std::optional<RebootTrialScope> reboot_trial_;
   std::optional<std::vector<uint8_t>> profile_;
   std::optional<BudgetLedger> budget_;
+  std::optional<LiveUsage> live_usage_;
   bool fatal_ = false;
   bool paid_trial_spent_ = false;
   uint8_t trial_used_ = 0;

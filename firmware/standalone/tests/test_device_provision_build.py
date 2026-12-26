@@ -54,6 +54,8 @@ def test_robot_reads_installer_record(tmp_path):
         timeout=120,
     )
     subprocess.run([str(binary), str(record)], check=True, timeout=30)
+    record.write_bytes(settings.build_sector(**VALUES | {"speech_model": "gemini-4-live"}))
+    subprocess.run([str(binary), str(record), "live"], check=True, timeout=30)
 
 
 def test_record_is_the_last_sector_of_the_slot():

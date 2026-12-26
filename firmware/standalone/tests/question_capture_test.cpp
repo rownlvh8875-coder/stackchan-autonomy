@@ -69,6 +69,39 @@ int main() {
     for (size_t i = 1; i < QuestionCapture::kPatientEndFrames; ++i)
       assert(cap.push(murmur, false, false) == CaptureResult::speech_started);
     assert(cap.push(murmur, false, false) == CaptureResult::ready);
+    { // Understood words change how long a pause may be, for this question only.
+      const auto pause = [&](QuestionCapture& c, int voiced, size_t frames, bool words) {
+        for (int i = 0; i < voiced; ++i) (void)c.push(soft, false, false);
+        size_t quiet = 0;
+        do {
+          if (quiet == 25) c.end_after(frames, words);
+          ++quiet;
+        } while (c.push(murmur, false, false) == CaptureResult::speech_started);
+        assert(c.status() == CaptureResult::ready && c.pause_frames() == quiet);
+        assert(c.audio().size() >= (static_cast<size_t>(voiced) + QuestionCapture::kKeptEndFrames) * QuestionCapture::kFrame);
+        return quiet;
+      };
+      QuestionCapture c;
+      open(c, murmur);
+      assert(pause(c, 20, 30, true) == 30);
+      open(c, murmur);
+      assert(pause(c, 20, 70, true) == 70);
+      open(c, murmur);
+      assert(pause(c, 5, 40, true) == 40); // A short yes.
+      open(c, murmur);
+      assert(pause(c, 20, 0, true) == QuestionCapture::kShortestEndFrames);
+      open(c, murmur);
+      for (int i = 0; i < 20; ++i) (void)c.push(soft, false, false);
+      assert(c.voice_run() == 17 && c.pause_frames() == 0);
+      // A longer story fits when the sound is sent while it is spoken.
+      for (const bool story : {false, true}) {
+        c.allow_stories(story);
+        open(c, murmur);
+        size_t frames = 0;
+        do ++frames; while (c.push(soft, false, false) != CaptureResult::ready);
+        assert(frames * QuestionCapture::kFrame == (story ? QuestionCapture::kStorySamples : QuestionCapture::kLongQuestionSamples));
+      }
+    }
     // Only a click: closed after three seconds, so the turn cannot hang.
     open(cap, murmur);
     for (int i = 0; i < 3; ++i) (void)cap.push(soft, false, false);

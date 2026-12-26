@@ -37,7 +37,8 @@ class SavedOwnerCredentials final {
   static constexpr std::array<uint8_t, 4> kMagic{'K', 'C', 'R', '1'};
   // The encrypted legacy payload used only six bits of the SSID length byte.
   // 00xxxxxx is legacy without a choice. 01xxxxxx is the model-bearing format
-  // with the reviewed model selected. Other prefixes are reserved and rejected.
+  // with the reviewed model selected, 10xxxxxx the one with the Google service.
+  // Any other prefix is rejected.
   static constexpr unsigned kModelShift = 6;
   static constexpr uint8_t kSsidLengthMask = 0x3f;
 

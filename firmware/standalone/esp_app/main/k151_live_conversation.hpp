@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+// The speech-to-speech service wired to the robot. Exists only when the owner's
+// settings choose it; otherwise the three-step path stays as it is.
+#pragma once
+
+#include "gpt_agent.hpp"
+#include "k151_live_link.hpp"
+#include "k151_live_task.hpp"
+#include "k151_voice_decode.hpp"
+#include "live_voice.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <functional>
+#include <string>
+
+namespace stackchan::standalone {
+
+class K151LiveConversation final {
+ public:
+  K151LiveConversation(Session& session, PersistentGuard& ledger, GptAgent& agent, VoiceSpeakerPort& speaker,
+                       const K151WifiTimePort& network, const std::atomic_bool& owner,
+                       const std::atomic_bool& consent, const std::atomic_bool& stop,
+                       const std::atomic_bool& trusted_time, std::function<void()> face_changed);
+  ~K151LiveConversation();
+  bool start(std::string model);
+  // Connect as soon as the robot listens, while the owner is still speaking.
+  void question_opened(uint64_t now_ms, uint64_t unix_seconds);
+  // Between conversations nothing stays connected.
+  void rest() { if (talk_.usable()) talk_.close(); }
+  bool connected() const { return talk_.phase() != LiveTalk::Phase::closed; }
+  bool model_check() const { return link_.model_check(); }
+  LiveVoice& voice() { return voice_; }
+  // False if the network task did not end. This object must then stay alive.
+  bool shutdown();
+
+ private:
+  GptAgent& agent_;
+  K151LiveLink link_;
+  K151LiveDecoder decoder_;
+  LiveTalk talk_;
+  LiveVoice voice_;
+  K151LiveTask task_;
+  std::string model_;
+};
+
+} // namespace stackchan::standalone

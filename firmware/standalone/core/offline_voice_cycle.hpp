@@ -3,6 +3,7 @@
 // implementation and MUST NOT be mistaken for a production OpenAI HTTP client.
 #pragma once
 
+#include "pcm_chunk_guard.hpp"
 #include "persistent_store.hpp"
 #include "speech_model.hpp"
 #include "turn_trace.hpp"
@@ -97,6 +98,8 @@ class VoiceSpeakerPort {
   virtual ~VoiceSpeakerPort() = default;
   virtual VoicePlaybackResult play_pcm24k(
       std::span<const int16_t> pcm, uint64_t started_ms) = 0;
+  // Sound that is still arriving. Only the speech-to-speech path uses it.
+  virtual VoicePlaybackResult play_source24k(PcmSource&, uint64_t) { return {}; }
 };
 
 struct VoiceModelConfig {
