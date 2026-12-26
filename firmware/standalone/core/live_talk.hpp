@@ -208,6 +208,11 @@ class LiveTalk final {
     const std::lock_guard<std::mutex> lock(mutex_);
     return alive_;
   }
+  // Whether a part of the finished question still waits for the network.
+  bool sending() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return turn_ == Turn::waiting && end_wanted_;
+  }
   std::string heard() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return heard_;

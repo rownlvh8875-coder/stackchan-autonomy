@@ -184,6 +184,9 @@ class K151CodecPort final {
   int ear_volume_ = -1;
   bool input_formatted_ = false, ear_open_ = false, talked_over_ = false;
   unsigned ear_blocks_ = 0, mistaken_ = 0;
+  uint32_t ear_read_ = 0, ear_end_ = 0;
+  bool ear_waiting_ = false; // For the loudspeaker's part of the block in ear_mic_.
+  std::array<int16_t, TalkOver::kBlock> ear_mic_{};
   uint64_t ear_mic_power_ = 0, ear_speaker_power_ = 0, ear_busy_us_ = 0;
   K151MicWakeStage prepare_stage_ = K151MicWakeStage::admission;
 #ifdef STACKCHAN_K151_AEC_REFERENCE_PROBE

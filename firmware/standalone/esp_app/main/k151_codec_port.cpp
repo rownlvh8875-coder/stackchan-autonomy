@@ -49,9 +49,7 @@ static_assert(k151::kProbeAddresses[k151::index(k151::Device::mic_es7210)] ==
 static_assert(k151::kProbeAddresses[k151::index(k151::Device::amp_aw88298)] ==
               (AW88298_CODEC_DEFAULT_ADDR >> 1));
 constexpr int kInputGain = 30;
-// Beside the loudspeaker 30 dB is too much, and the converter forgets the gain of
-// the loudspeaker's own signal (its third input) at every start.
-constexpr int kEarMicGain = 18, kEarSpeakerGain = 24;
+constexpr int kEarMicGain = 18; // Beside the loudspeaker 30 dB is too much.
 constexpr int kI2cPort = 1;
 constexpr int kBoardReadTimeoutMs = 30;
 constexpr int64_t kStandbySwitchLimitUs = 10'000;
@@ -71,7 +69,27 @@ DRAM_ATTR DmaTxTail tx_tail;
 DRAM_ATTR portMUX_TYPE tx_tail_lock = portMUX_INITIALIZER_UNLOCKED;
 std::atomic_flag tx_tail_owned = ATOMIC_FLAG_INIT;
 
+// What the loudspeaker has just played, and when each microphone block ended. The
+// second slot of this frame carries the second microphone, not the loudspeaker's
+// signal, so the sound is taken from the output's own buffers. Both channels run
+// from one clock and interrupt the same core.
+struct EarClock {
+  static constexpr uint32_t kPlayed = 8, kEnds = 16;
+  std::atomic_bool on{false};
+  std::atomic<uint32_t> sent{0}, received{0}, dropped{0};
+  std::array<std::array<int16_t, kMaxFrames>, kPlayed> played{};
+  std::array<uint32_t, kEnds> ends{}; // Blocks sent when this one was complete.
+};
+DRAM_ATTR EarClock ear_clock;
+
 bool IRAM_ATTR observe_codec_tx_tail(i2s_chan_handle_t, i2s_event_data_t* event, void* user) {
+  if (ear_clock.on.load(std::memory_order_relaxed)) {
+    const auto n = ear_clock.sent.load(std::memory_order_relaxed);
+    auto* block = &ear_clock.played[0] + n % EarClock::kPlayed;
+    if (event && event->dma_buf && event->size == sizeof(*block)) __builtin_memcpy(block, event->dma_buf, sizeof(*block));
+    else __builtin_memset(block, 0, sizeof(*block));
+    ear_clock.sent.store(n + 1, std::memory_order_release);
+  }
   auto& tail = *static_cast<DmaTxTail*>(user);
   portENTER_CRITICAL_ISR(&tx_tail_lock);
   tail.on_sent(event ? event->dma_buf : nullptr, event ? event->size : 0);
@@ -81,10 +99,18 @@ bool IRAM_ATTR observe_codec_tx_tail(i2s_chan_handle_t, i2s_event_data_t* event,
 
 // The recognizer needs unbroken sound. This only counts what was lost.
 DRAM_ATTR std::atomic<uint32_t> lost_blocks{0};
-DRAM_ATTR std::atomic_bool ear_only{false}; // Losing some of that sound does no harm.
 #ifndef STACKCHAN_K151_AEC_REFERENCE_PROBE
 bool IRAM_ATTR count_lost_block(i2s_chan_handle_t, i2s_event_data_t*, void*) {
-  if (!ear_only.load(std::memory_order_relaxed)) lost_blocks.fetch_add(1, std::memory_order_relaxed);
+  // Losing some sound while the robot speaks does no harm.
+  auto& lost = ear_clock.on.load(std::memory_order_relaxed) ? ear_clock.dropped : lost_blocks;
+  lost.fetch_add(1, std::memory_order_relaxed);
+  return false;
+}
+bool IRAM_ATTR note_microphone_block(i2s_chan_handle_t, i2s_event_data_t*, void*) {
+  if (!ear_clock.on.load(std::memory_order_relaxed)) return false;
+  const auto n = ear_clock.received.load(std::memory_order_relaxed);
+  ear_clock.ends[n % EarClock::kEnds] = ear_clock.sent.load(std::memory_order_relaxed);
+  ear_clock.received.store(n + 1, std::memory_order_release);
   return false;
 }
 #endif
@@ -362,6 +388,7 @@ bool K151CodecPort::prepare_i2s() {
 #else
   if (!microphone_only()) {
     i2s_event_callbacks_t callbacks{};
+    callbacks.on_recv = note_microphone_block;
     callbacks.on_recv_q_ovf = count_lost_block;
     (void)i2s_channel_register_event_callback(rx_, &callbacks, nullptr);
   }
@@ -910,11 +937,12 @@ void K151CodecPort::open_ear() {
   ear_mic_power_ = ear_speaker_power_ = ear_busy_us_ = 0;
   if (!channel_is_idle(rx_)) return;
   ear_open_ = true;
-  ear_only = true;
+  ear_read_ = 0;
+  ear_waiting_ = false;
+  ear_clock.sent = ear_clock.received = ear_clock.dropped = 0;
+  ear_clock.on = true;
   if (in_codec_->enable(in_codec_, true) != ESP_CODEC_DEV_OK ||
       in_codec_->set_mic_channel_gain(in_codec_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), kEarMicGain) !=
-          ESP_CODEC_DEV_OK ||
-      in_codec_->set_mic_channel_gain(in_codec_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), kEarSpeakerGain) !=
           ESP_CODEC_DEV_OK ||
       i2s_channel_enable(rx_) != ESP_OK)
     return close_ear();
@@ -925,21 +953,33 @@ void K151CodecPort::open_ear() {
 void K151CodecPort::hear_along() {
   if (!ear_open_) return;
   static_assert(kMaxFrames == TalkOver::kBlock);
-  std::array<int16_t, kMaxFrames * 2> both;
-  std::array<int16_t, kMaxFrames> mic, speaker;
-  ScopedPcmWipe clear_both{both}, clear_mic{mic};
-  for (int block = 0; block < static_cast<int>(DmaTxTail::kDescriptorCount); ++block) {
-    size_t bytes = 0;
-    if (i2s_channel_read(rx_, both.data(), sizeof(both), &bytes, 0) != ESP_OK || bytes != sizeof(both)) break;
-    if (++ear_blocks_ <= kSettleBlocks) continue;
+  std::array<int16_t, kMaxFrames> speaker;
+  ScopedPcmWipe clear{speaker};
+  for (int round = 0; round < 2 * static_cast<int>(DmaTxTail::kDescriptorCount); ++round) {
+    if (!ear_waiting_) {
+      std::array<int16_t, kMaxFrames * 2> both;
+      ScopedPcmWipe clear_both{both};
+      size_t bytes = 0;
+      if (i2s_channel_read(rx_, both.data(), sizeof(both), &bytes, 0) != ESP_OK || bytes != sizeof(both)) break;
+      const auto number = ear_read_++ + ear_clock.dropped.load();
+      if (++ear_blocks_ <= kSettleBlocks) continue;
+      if (ear_clock.received.load() - number > EarClock::kEnds) continue; // Long ago.
+      for (size_t i = 0; i < kMaxFrames; ++i) ear_mic_[i] = both[2 * i];
+      ear_end_ = ear_clock.ends[number % EarClock::kEnds];
+      ear_waiting_ = true;
+    }
+    // The block that was still playing when the microphone block ended. It reaches
+    // up to 10 ms further, so an echo is never earlier than its cause.
+    if (static_cast<int32_t>(ear_clock.sent.load(std::memory_order_acquire) - ear_end_) <= 0) break;
+    speaker = ear_clock.played[ear_end_ % EarClock::kPlayed];
+    ear_waiting_ = false;
+    if (ear_clock.sent.load(std::memory_order_acquire) - ear_end_ >= EarClock::kPlayed) continue; // Overwritten.
     for (size_t i = 0; i < kMaxFrames; ++i) {
-      mic[i] = both[2 * i];
-      speaker[i] = both[2 * i + 1];
-      ear_mic_power_ += static_cast<uint64_t>(int32_t{mic[i]} * mic[i]);
+      ear_mic_power_ += static_cast<uint64_t>(int32_t{ear_mic_[i]} * ear_mic_[i]);
       ear_speaker_power_ += static_cast<uint64_t>(int32_t{speaker[i]} * speaker[i]);
     }
     const auto from = esp_timer_get_time();
-    if (hear_talk_over_(*talk_over_, mic, speaker) && !std::exchange(talked_over_, true))
+    if (hear_talk_over_(*talk_over_, ear_mic_, speaker) && !std::exchange(talked_over_, true))
       OverTrace::set(OverTrace::Part::fired, ear_blocks_);
     const auto took = static_cast<uint32_t>(esp_timer_get_time() - from);
     if (took > OverTrace::get(OverTrace::Part::slowest_us)) OverTrace::set(OverTrace::Part::slowest_us, took);
@@ -954,8 +994,9 @@ void K151CodecPort::close_ear() {
   using Part = OverTrace::Part;
   // A channel that does not stop is found again, as a fault, before the next use.
   (void)disable_owned_channel(rx_);
-  ear_only = false;
+  ear_clock.on = false;
   if (in_codec_) (void)in_codec_->enable(in_codec_, false);
+  wipe_pcm(ear_mic_);
   const auto level = [&](uint64_t power) {
     const auto blocks = ear_blocks_ > kSettleBlocks ? ear_blocks_ - kSettleBlocks : 1U;
     return static_cast<uint32_t>(std::sqrt(static_cast<float>(power / (uint64_t{blocks} * kMaxFrames))));

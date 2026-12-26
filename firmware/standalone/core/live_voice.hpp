@@ -123,7 +123,11 @@ class LiveVoice final {
     for (;;) {
       now_ms = ports_.now_ms();
       // A slow connection is not a silent service. The question waits for it.
-      if (talk_.phase() != LiveTalk::Phase::open) silent_from = now_ms;
+      // Nor is a weak link that still carries the question away.
+      if (talk_.phase() != LiveTalk::Phase::open || talk_.sending()) {
+        silent_from = now_ms;
+        TurnTrace::set(TurnTrace::Part::sent, static_cast<uint32_t>(now_ms - asked));
+      }
       if (!allowed() || (!link_lost() && live_readiness && !live_readiness())) {
         session_.stop();
         return give_up();
