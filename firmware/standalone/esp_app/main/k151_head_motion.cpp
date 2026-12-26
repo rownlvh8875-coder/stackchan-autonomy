@@ -83,6 +83,7 @@ bool K151HeadMotion::start(i2c_master_bus_handle_t bus) {
 
 bool K151HeadMotion::stop() {
   if (!task_.stop()) return false;
+  head::Quiet::turning = false;
   if (line_open_) {
     if (driver_) driver_->relax();
     (void)uart_wait_tx_done(kLine, pdMS_TO_TICKS(10));
@@ -126,8 +127,11 @@ bool K151HeadMotion::step() {
     mood_ = mood;
     mood_since_ms_ = now;
   }
-  const auto pose = head::wanted(mood, static_cast<RobotFace>(wanted >> 8U), now, now - mood_since_ms_);
+  const bool hold = head::Quiet::hold.load() && (mood == face::Mood::listening || mood == face::Mood::calm);
+  const auto pose = hold ? driver_->target()
+                         : head::wanted(mood, static_cast<RobotFace>(wanted >> 8U), now, now - mood_since_ms_);
   driver_->tick(pose, head::pace(mood));
+  head::Quiet::turning = driver_->turning();
   using Part = TurnTrace::Part;
   TurnTrace::set(Part::head_state, static_cast<uint32_t>(driver_->state()));
   if (mood != face::Mood::thinking && mood != face::Mood::speaking) return !driver_->failed();

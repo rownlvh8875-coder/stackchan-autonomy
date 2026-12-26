@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 
@@ -107,6 +108,12 @@ class Follower {
   }
 
   Axis yaw_, pitch_;
+};
+
+// The motors can be heard, so the ears and the head must know of each other.
+struct Quiet {
+  static inline std::atomic_bool turning{false}; // Set by the head.
+  static inline std::atomic_bool hold{false};    // Somebody interrupted: listen first, move later.
 };
 
 struct Pace { int speed, acceleration; }; // Tenths of a degree per second (squared).

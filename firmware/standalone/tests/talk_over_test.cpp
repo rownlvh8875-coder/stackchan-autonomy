@@ -103,6 +103,18 @@ int main() {
   }
   std::cout << noticed << " of " << tried << " noticed\n";
   assert(noticed == tried);
+  // While the head turns nobody can interrupt, and then again.
+  TalkOver head;
+  assert(run(head, {}, 21) == -1);
+  head.motors(true);
+  assert(run(head, {.user = 1}, 1) == -1 && head.most() == 0);
+  head.motors(false);
+  assert(run(head, {.user = 1}, 1) >= 0);
+  // Someone much farther away than the one who asked does not count.
+  TalkOver near;
+  assert(run(near, {}, 21) == -1);
+  near.expect(6000);
+  assert(run(near, {.user = 0.25F}, 1) == -1);
   // Before it knows the loudspeaker it decides nothing, and doubt makes it slower.
   TalkOver fresh;
   assert(run(fresh, {.user = 1, .from = 0.05F}, 3) != -2);

@@ -3,6 +3,7 @@
 
 #include "alarm_chime.hpp"
 #include "end_trace.hpp"
+#include "head_motion.hpp"
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_camera.hpp"
 #include "k151_mic_wake_memory.hpp"
@@ -151,8 +152,15 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
     talk_first_.tried(now, unix_seconds);
     return publish_status(K151VoiceStatus::playing) && live_->voice().speak_first(now, unix_seconds);
   };
-  extras.talked_over = [this] { return live_ && codec_.talked_over(); };
-  extras.went_on = [this](bool meant) { codec_.interruption_meant(meant); };
+  extras.talked_over = [this] {
+    const bool over = live_ && codec_.talked_over();
+    head::Quiet::hold = over;
+    return over;
+  };
+  extras.went_on = [this](bool meant) {
+    head::Quiet::hold = false;
+    codec_.interruption_meant(meant);
+  };
   return loop_.configure(std::move(extras));
 }
 

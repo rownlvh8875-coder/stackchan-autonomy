@@ -21,6 +21,7 @@ class QuestionCapture final {
   static constexpr size_t kFrame = 480; // 20ms at 24kHz mono PCM16
   static constexpr size_t kMaxSamples = 192000; // 8s, same as voice API
   static constexpr size_t kMaxFrames = kMaxSamples / kFrame;
+  static constexpr size_t kSettleFrames = 5; // 100 ms, only for Start::going_on.
   static constexpr size_t kStartFrames = 3; // 60ms continuous energy
   static constexpr size_t kEndFrames = 25; // 500ms below the energy threshold
   static constexpr size_t kInitialQuietFrames = kEndFrames;
@@ -114,7 +115,9 @@ class QuestionCapture final {
     }
     const uint64_t power = sum_sq / kFrame;
     // Beside a loud voice, a television or people farther away are the new silence.
-    const bool voiced = power >= std::max(speech_power_, voice_power_ / kFarther);
+    // The microphone has only just been switched on. That sound is kept but starts nothing.
+    const bool settling = settling_ && settling_-- > 0;
+    const bool voiced = !settling && power >= std::max(speech_power_, voice_power_ / kFarther);
     if (voiced && answer_long_ && state_ != CaptureResult::awaiting_quiet)
       voice_power_ = voice_power_ ? voice_power_ - voice_power_ / 16 + power / 16 : power;
     if (state_ == CaptureResult::awaiting_quiet) {
@@ -198,6 +201,7 @@ class QuestionCapture final {
     speech_power_ = start_ == Start::going_on ? usual_power_ : static_cast<uint64_t>(min_rms_) * min_rms_;
     started_ = false;
     voice_power_ = 0;
+    settling_ = start_ == Start::going_on ? kSettleFrames : 0;
     state_ = initial_state();
   }
  private:
@@ -236,7 +240,7 @@ class QuestionCapture final {
   Allocator allocate_;
   Start start_;
   Buffer samples_{nullptr, nullptr};
-  size_t used_ = 0;
+  size_t used_ = 0, settling_ = 0;
   size_t frames_seen_ = 0;
   size_t quiet_frames_ = 0;
   size_t consecutive_voice_ = 0;

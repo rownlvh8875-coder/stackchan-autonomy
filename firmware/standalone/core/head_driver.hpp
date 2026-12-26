@@ -29,6 +29,8 @@ class Driver {
   Driver(ServoPort& port, int yaw_zero, int pitch_zero) : port_(port), zero_{yaw_zero, pitch_zero} {}
   State state() const { return state_; }
   bool failed() const { return state_ > State::moving; }
+  bool turning() const { return state_ == State::moving && !follower_.resting(); }
+  Pose target() const { return target_; }
   int highest_load() const { return highest_load_; }
   int lowest_voltage() const { return lowest_voltage_; }
   std::array<int, 2> seen() const { return seen_; }

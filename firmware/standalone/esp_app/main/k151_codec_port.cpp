@@ -5,6 +5,7 @@
 // Nothing invokes hardware operations from app_main.
 #include "k151_codec_port.hpp"
 #include "end_trace.hpp"
+#include "head_motion.hpp"
 #include "over_trace.hpp"
 #include "turn_trace.hpp"
 #include "k151_board_bus.hpp"
@@ -994,6 +995,7 @@ void K151CodecPort::hear_along() {
       ear_mic_power_ += static_cast<uint64_t>(int32_t{ear_mic_[i]} * ear_mic_[i]);
       ear_speaker_power_ += static_cast<uint64_t>(int32_t{speaker[i]} * speaker[i]);
     }
+    talk_over_->motors(head::Quiet::turning.load());
     const auto from = esp_timer_get_time();
     if (hear_talk_over_(*talk_over_, ear_mic_, speaker) && !std::exchange(talked_over_, true))
       OverTrace::set(OverTrace::Part::fired, ear_blocks_);

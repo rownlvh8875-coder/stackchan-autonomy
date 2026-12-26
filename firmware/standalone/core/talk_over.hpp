@@ -85,6 +85,9 @@ class TalkOver final {
   // farther away do not stop the robot.
   void expect(float level) { nearest_ = std::clamp(level * kNearly, kQuietest, kLoudVoice); }
 
+  // The head turns, and its motors are as loud as a voice. Nothing counts meanwhile.
+  void motors(bool turning) { motors_ = turning; }
+
   // One block of the microphone and of the loudspeaker's own signal at the same
   // time. True once somebody has talked over the robot long enough.
   bool hear(std::span<const int16_t, kBlock> mic, std::span<const int16_t, kBlock> speaker) {
@@ -126,8 +129,8 @@ class TalkOver final {
       before_ = lowest_;
       lowest_.fill(kLoudest);
     }
-    if (standing_out >= settings_.bands && rest_power_ >= nearest_ * nearest_) evidence_ += standing_out > settings_.bands ? 2 : 1;
-    else evidence_ = std::max(0, evidence_ - 1);
+    const bool voice = standing_out >= settings_.bands && rest_power_ >= nearest_ * nearest_;
+    if (!motors_) evidence_ = voice ? evidence_ + (standing_out > settings_.bands ? 2 : 1) : std::max(0, evidence_ - 1);
     if (learning || since_ < kFirstBlocks) evidence_ = 0;
     if (evidence_ > most_) {
       most_ = evidence_;
@@ -308,6 +311,7 @@ class TalkOver final {
   std::array<float, kBins> power_{}, usual_power_{};
   std::array<float, kBands> left_{}, tail_{}, usual_{}, lowest_{}, before_{}, trust_{};
   float nearest_ = 170.0F;
+  bool motors_ = false;
   float rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
