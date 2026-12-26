@@ -2,14 +2,14 @@
 
 import argparse
 import base64
-import io
 import os
 import secrets
 import socket
 import struct
 import subprocess
 import time
-import wave
+from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import lan_diag as diag
@@ -76,9 +76,13 @@ def prepare():
     keys()
 
 
-def synthesize(text):
+def validate(text):
     if not 1 <= len(text.strip()) <= 120 or not text.isprintable():
         raise ValueError("짧은 한국어 질문 한 문장을 입력하세요.")
+
+
+def synthesize(text):
+    validate(text)
     result = subprocess.run(
         [
             "powershell.exe",
@@ -96,7 +100,13 @@ def synthesize(text):
     pcm = base64.b64decode(result.stdout.strip(), validate=True)
     if not 4800 <= len(pcm) <= MAX_QUESTION * 2 or len(pcm) % 2 or not any(pcm):
         raise ValueError("질문은 음성으로 0.1초 이상 8초 이내여야 합니다.")
-    return pcm + bytes((-len(pcm)) % 480)
+    # Trim only the synthetic tail. Preserve the onset and 160 ms after the
+    # last non-quiet frame, even for weak final consonants.
+    pcm += bytes((-len(pcm)) % 480)
+    end = len(pcm)
+    while end > 4800 and max(map(abs, memoryview(pcm)[end - 480 : end].cast("h"))) < 24:
+        end -= 480
+    return pcm[: end + 16 * 480]
 
 
 def exact(sock, count, deadline):
@@ -162,17 +172,41 @@ class Result:
     first_ms: int
     used: int
     reconnected: bool = False
+    arrival_ms: int = 0
 
 
-def exchange(sock, pair, pcm, echo, *, spacing=0.0):
-    if not 4800 <= len(pcm) <= MAX_QUESTION * 2 or len(pcm) % 480:
+@dataclass
+class Spoken:
+    text: str
+    on_audio: Callable[[bytes], None] | None = None
+    pcm: bytes = b""
+
+    def materialize(self):
+        if not self.pcm:
+            self.pcm = synthesize(self.text)
+        return self.pcm
+
+
+def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
+    spoken = pcm if isinstance(pcm, Spoken) else None
+    if spoken is not None:
+        if echo:
+            raise ValueError("왕복 검사에는 합성된 음성이 필요합니다.")
+        validate(spoken.text)
+    elif not 4800 <= len(pcm) <= MAX_QUESTION * 2 or len(pcm) % 480:
         raise ValueError("질문 길이 오류")
     # A timeout before the last frame cannot have submitted a complete question.
     try:
-        ch = Channel(sock, pair)
-        ch.send(struct.pack("!cII", b"E" if echo else b"Q", int(time.time()), len(pcm) // 2))
+        ch = channel or Channel(sock, pair)
+        if channel is None:
+            mode = b"S" if spoken else b"E" if echo else b"Q"
+            ch.send(struct.pack("!cII", mode, int(time.time()), 0 if spoken else len(pcm) // 2))
         if ch.receive(time.monotonic() + 5) != b"R":
             raise ValueError("인증된 준비 응답이 없습니다.")
+        if spoken:
+            # The robot now opens its isolated session concurrently with SAPI.
+            pcm = spoken.materialize()
+            ch.send(struct.pack("!I", len(pcm) // 2))
         # Avoid bursting an entire utterance into the ESP32 TCP receive window.
         last = (len(pcm) - 1) // MAX_FRAME * MAX_FRAME
         for start in range(0, last, MAX_FRAME):
@@ -183,7 +217,9 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0):
         raise NotSubmitted("질문을 보내기 전에 무선 연결이 끊어졌습니다.") from exc
     # A failed sendall of the last block is ambiguous. Never replay on that path.
     ch.send(pcm[last:])
-    deadline = time.monotonic() + 48
+    sent = time.monotonic()
+    arrival = None
+    deadline = sent + 48
     audio = bytearray()
     while True:
         frame = ch.receive(deadline)
@@ -191,6 +227,10 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0):
             audio.extend(frame[1:])
             if len(audio) > MAX_ANSWER * 2:
                 raise ValueError("답변이 너무 깁니다.")
+            if arrival is None:
+                arrival = round((time.monotonic() - sent) * 1000)
+            if spoken and spoken.on_audio:
+                spoken.on_audio(frame[1:])
             continue
         if frame[:1] != b"F" or len(frame) < 17:
             raise ValueError("완료 응답을 확인할 수 없습니다.")
@@ -203,7 +243,12 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0):
             raise ValueError("답변 음성을 확인할 수 없습니다.")
         heard = frame[17 : 17 + a].decode("utf-8")
         said = frame[17 + a :].decode("utf-8")
-        return Result(heard, said, bytes(audio), ms, used)
+        return Result(heard, said, bytes(audio), ms, used, arrival_ms=arrival or 0)
+
+
+def ask_text(text, on_audio=None):
+    validate(text)
+    return ask(Spoken(text, on_audio))
 
 
 def ask(pcm, echo=False):
@@ -219,6 +264,26 @@ def ask(pcm, echo=False):
 
 
 def attempt(pcm, echo, pair, lan, *, spacing):
+    with connect(lan) as sock:
+        return exchange(sock, pair, pcm, echo, spacing=spacing)
+
+
+def ask_series(texts):
+    """A single bounded test conversation. Never resume a failed series automatically."""
+    if isinstance(texts, str) or not 2 <= len(texts) <= 8:
+        raise ValueError("연속 시험은 2~8문항만 가능합니다.")
+    for text in texts:
+        validate(text)
+    pair = keys()
+    with connect(diag.wifi()) as sock:
+        channel = Channel(sock, pair)
+        channel.send(struct.pack("!cII", b"B", int(time.time()), len(texts)))
+        for text in texts:
+            yield exchange(sock, pair, Spoken(text), False, spacing=0.012, channel=channel)
+
+
+@contextmanager
+def connect(lan):
     target = None
     if diag.PEER.is_file():
         try:
@@ -249,25 +314,13 @@ def attempt(pcm, echo, pair, lan, *, spacing):
             sock.connect((diag.peer(lan, host), PORT))
         except OSError as exc:
             raise NotSubmitted("로봇에 음성 연결을 열지 못했습니다.") from exc
-        return exchange(sock, pair, pcm, echo, spacing=spacing)
+        yield sock
 
 
 def playable(now, seconds):
     tm = time.gmtime(now + 9 * 3600)
     sec = tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec
     return 9 * 3600 <= sec and sec + seconds + 2 < 21 * 3600
-
-
-def play(pcm):
-    import winsound
-
-    stream = io.BytesIO()
-    with wave.open(stream, "wb") as writer:
-        writer.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-        writer.writeframes(pcm)
-    if not playable(time.time(), len(pcm) / (2 * RATE)):
-        raise ValueError("한국시간 09시부터 21시까지만 재생합니다. 답변은 화면에서 확인하세요.")
-    winsound.PlaySound(stream.getvalue(), winsound.SND_MEMORY | winsound.SND_NODEFAULT)
 
 
 def show(text):
@@ -287,8 +340,19 @@ def main():
             text = "무선 연결 확인입니다."
         else:
             text = input("자비스에게 보낼 짧은 질문을 입력하세요. ").strip()
-        pcm = synthesize(text)
-        result = ask(pcm, args.mode == "echo")
+        if args.mode == "echo":
+            pcm = synthesize(text)
+            result = ask(pcm, True)
+        elif args.play and playable(time.time(), 75):
+            # Only individually authenticated PCM frames enter the playback queue.
+            from lan_play import Playback
+
+            with Playback(RATE) as speaker:
+                result = ask_text(text, speaker.push)
+        else:
+            if args.play:
+                print("이 시간에는 화면으로만 답변을 확인합니다.")
+            result = ask_text(text)
         if result.reconnected:
             print("질문이 처리되기 전에 연결을 한 번 다시 열었습니다.")
         if args.mode == "echo":
@@ -299,10 +363,7 @@ def main():
         print(
             f"답변 음성 {len(result.pcm) / (RATE * 2):.2f}초  첫 음성까지 {result.first_ms}ms  최근 사용량 {result.used}/1000"
         )
-        if args.play and playable(time.time(), len(result.pcm) / (RATE * 2)):
-            play(result.pcm)
-        elif args.play:
-            print("야간에는 화면으로만 답변을 확인합니다.")
+        print(f"질문 전송 완료부터 노트북에 첫 음성이 도착할 때까지 {result.arrival_ms}ms")
     except (InvalidTag, UnicodeError):
         parser.exit(2, "응답 인증 또는 형식 검사가 실패했습니다.\n")
     except (OSError, subprocess.SubprocessError, EOFError):

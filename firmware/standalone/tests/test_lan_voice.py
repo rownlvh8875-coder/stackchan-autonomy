@@ -77,8 +77,18 @@ class Device:
         if self.rx == 1:
             self.binding = data[2:14]
             kind, _, self.count = struct.unpack("!cII", plain)
-            assert kind == (b"E" if self.mode == "echo" else b"Q")
+            if self.mode in ("S", "B"):
+                assert kind == self.mode.encode()
+                assert self.count == (0 if self.mode == "S" else 2)
+                self.left = self.count or 1
+                self.count = 0
+            else:
+                assert kind == (b"E" if self.mode == "echo" else b"Q")
             self.send(b"X\x02" if self.mode == "limit" else b"R")
+            return
+        if self.mode in ("S", "B") and not self.count:
+            self.count = struct.unpack("!I", plain)[0]
+            assert self.count == 7200
             return
         if self.mode == "refused":
             if not self.received:
@@ -107,6 +117,13 @@ class Device:
                 + question
                 + answer
             )
+
+        if self.mode in ("S", "B"):
+            self.left -= 1
+            if self.left:
+                self.count = 0
+                self.received.clear()
+                self.send(b"R")
 
 
 @pytest.mark.parametrize("mode", ["ok", "echo", "limit", "cut", "wrong_session", "bad_length"])
@@ -163,3 +180,61 @@ def test_retry_before_charge_only(client, monkeypatch, mode):
         with pytest.raises((client.InvalidTag, ValueError, OSError)):
             client.ask(pcm)
         assert len(trials) == (2 if mode == "again" else 1)
+
+
+def test_synthesis_after_authenticated_ready(client, monkeypatch):
+    dev = Device(client, "S")
+    pcm = b"ab" * 7200
+    chunks = []
+
+    def synthesize(text):
+        assert text == "질문" and dev.tx == 1 and dev.rx == 1
+        return pcm
+
+    monkeypatch.setattr(client, "synthesize", synthesize)
+    result = client.exchange(dev, dev.pair, client.Spoken("질문", chunks.append), False)
+    assert b"".join(chunks) == result.pcm == pcm and dev.left == 0
+
+
+def test_bounded_series(client, monkeypatch):
+    from contextlib import nullcontext
+
+    dev = Device(client, "B")
+    monkeypatch.setattr(client, "keys", lambda: dev.pair)
+    monkeypatch.setattr(client.diag, "wifi", lambda: None)
+    monkeypatch.setattr(client, "connect", lambda _: nullcontext(dev))
+    monkeypatch.setattr(client, "synthesize", lambda text: text.encode("ascii") * 7200)
+    assert [r.pcm for r in client.ask_series(["ab", "cd"])] == [b"ab" * 7200, b"cd" * 7200]
+    assert dev.left == 0 and not dev.data
+    for bad in [[], ["one"], ["x"] * 9]:
+        with pytest.raises(ValueError):
+            list(client.ask_series(bad))
+
+
+def test_playback_stream(client):
+    import ctypes as ct
+
+    import lan_play
+
+    class Driver:
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):
+            def invoke(*args):
+                self.calls.append(name)
+                if name == "waveOutWrite":
+                    ct.cast(args[1], ct.POINTER(lan_play.Header)).contents.flags = 1
+                return 0
+
+            return invoke
+
+    d = Driver()
+    with lan_play.Playback(24000, d) as speaker:
+        speaker.push(bytes(2400))
+        assert not speaker.started
+        speaker.push(bytes(3600))
+        assert speaker.started
+        speaker.push(bytes(2400))
+    assert d.calls.count("waveOutWrite") == 2 and d.calls.count("waveOutUnprepareHeader") == 2
+    assert d.calls[-1] == "waveOutClose"

@@ -13,15 +13,30 @@ inline void put(uint8_t* dst, uint32_t value) {
   for (int i = 3; i >= 0; --i, value >>= 8) dst[i] = uint8_t(value);
 }
 struct Request {
-  bool echo = false;
-  size_t samples = 0;
+  bool echo = false, synthesizing = false;
+  size_t samples = 0, turns = 1;
   bool parse(std::span<const uint8_t> data, int64_t now) {
-    if (data.size() != 9 || (data[0] != 'E' && data[0] != 'Q')) return false;
+    if (data.size() != 9 || (data[0] != 'E' && data[0] != 'Q' && data[0] != 'S' && data[0] != 'B')) return false;
     const int64_t age = now - get32(data.data()+1);
     if (now <= 0 || age < -12 || age > 12) return false;
     echo = data[0] == 'E';
-    samples = get32(data.data()+5);
-    return samples >= 2400 && samples <= max_question && samples % 240 == 0;
+    // S requests overlap local synthesis with opening a new isolated connection.
+    // A single authenticated 4-byte length follows the ready acknowledgement.
+    // B is an explicit series on this one authenticated channel. Each turn
+    // still needs its own length, complete PCM, readiness and durable charge.
+    turns = data[0] == 'B' ? get32(data.data()+5) : 1;
+    if (data[0] == 'B' && (turns < 2 || turns > 8)) return false;
+    synthesizing = data[0] == 'S' || data[0] == 'B';
+    samples = data[0] == 'B' ? 0 : get32(data.data()+5);
+    return synthesizing ? samples == 0 : valid_length(samples);
+  }
+  bool length(std::span<const uint8_t> data) {
+    if (!synthesizing || samples || data.size() != 4 || !valid_length(get32(data.data()))) return false;
+    samples = get32(data.data());
+    return true;
+  }
+  static bool valid_length(size_t count) {
+    return count >= 2400 && count <= max_question && count % 240 == 0;
   }
 };
 

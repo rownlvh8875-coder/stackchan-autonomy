@@ -121,19 +121,25 @@ bool import_key(const uint8_t* bytes, psa_key_usage_t use, psa_key_id_t& out) {
   return result == PSA_SUCCESS;
 }
 
-Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed) {
-  if (!allowed() || !live.wireless_idle() || ms() >= peer.until) return Error::busy;
+Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool()>& allowed) {
   const auto budget = [&] { return ledger.standby_wait_seconds(std::time(nullptr)) == 0U; };
-  if (!peer.req.echo && !budget()) return Error::limit;
+  peer.until = ms()+10000;
+  peer.buf->plain[0]='R';
+  if (!peer.write(1)) return Error::offline;
+  if (peer.req.synthesizing) {
+    const timeval synthesis{5,0}, normal{2,0};
+    if (setsockopt(peer.fd,SOL_SOCKET,SO_RCVTIMEO,&synthesis,sizeof(synthesis)) != 0 ||
+        peer.receive()!=4 || !peer.req.length(std::span(peer.buf->plain).first<4>()) ||
+        setsockopt(peer.fd,SOL_SOCKET,SO_RCVTIMEO,&normal,sizeof(normal)) != 0)
+      return Error::input;
+    peer.until = ms()+10000;
+  }
   const auto count = peer.req.samples;
   std::unique_ptr<int16_t, decltype(&heap_caps_free)> storage(
       static_cast<int16_t*>(heap_caps_calloc(count,sizeof(int16_t),caps)), &heap_caps_free);
   if (!storage) return Error::resources;
   std::span<int16_t> pcm(storage.get(),count);
   ScopedPcmWipe wipe{pcm};
-  peer.until = ms()+10000;
-  peer.buf->plain[0]='R';
-  if (!peer.write(1)) return Error::offline;
   auto* bytes = reinterpret_cast<uint8_t*>(pcm.data());
   for (size_t offset=0; offset<pcm.size_bytes();) {
     if (!allowed()) return Error::offline;
@@ -143,6 +149,7 @@ Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::f
     offset += n;
   }
   if (!allowed() || ms() >= peer.until) return Error::offline;
+  const auto start = ms();
   peer.used = ledger.live_questions();
   if (peer.req.echo) {
     for (size_t i=0;i<count;) {
@@ -154,24 +161,53 @@ Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::f
   }
   if (std::none_of(pcm.begin(),pcm.end(),[](int16_t v){ return v > 64 || v < -64; }))
     return Error::input;
-  auto setup = isolated_setup(live.wireless_model());
-  if (setup.empty() || !allowed() || !budget()) return Error::limit;
-  // Same persisted free-tier counter as local speech. One attempt, no retry.
-  const auto start = ms();
+  // The response clock starts at receipt of the complete authenticated question.
+  // An already failed connection is skipped. The free-tier charge still precedes
+  // the first audio and is never retried after it may have reached the service.
+  if (!link || !link->usable()) return Error::offline;
+  if (!budget() || !allowed()) return Error::limit;
   if (!ledger.charge_live(std::time(nullptr), allowed(), allowed())) return Error::limit;
   peer.used = ledger.live_questions();
   if (!allowed()) return Error::offline;
   peer.until = start+44000;
-  auto& talk = live.wireless_talk();
-  talk.prefer_small(false);
-  talk.open(std::move(setup));
+  auto& talk = *link;
   talk.begin_question();
   talk.hear(pcm);
   talk.end_question();
   wipe_pcm(pcm);
-  const auto result = answer(talk,peer,start,ms,[]{ vTaskDelay(pdMS_TO_TICKS(10)); },allowed);
-  talk.close();
-  return result;
+  return answer(talk,peer,start,ms,[]{ vTaskDelay(pdMS_TO_TICKS(5)); },allowed);
+}
+
+Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed) {
+  if (!allowed() || !live.wireless_idle() || ms() >= peer.until) return Error::busy;
+  const auto budget = [&] { return ledger.standby_wait_seconds(std::time(nullptr)) == 0U; };
+  if (!peer.req.echo && !budget()) return Error::limit;
+  // Open only after the paired hello and the same owner/time/budget checks as
+  // an ordinary question. No audio, message history or tools are sent here.
+  // Always close on transport failure, cancellation, exhausted budget or success.
+  struct SessionScope {
+    LiveTalk* talk = nullptr;
+    ~SessionScope() { if (talk) talk->close(); }
+  } session;
+  if (!peer.req.echo) {
+    auto setup = isolated_setup(live.wireless_model());
+    if (setup.empty() || !allowed() || !budget()) return Error::limit;
+    session.talk = &live.wireless_talk();
+    session.talk->prefer_small(false);
+    session.talk->open(std::move(setup));
+  }
+  const auto began = ms();
+  for (size_t i=0; i<peer.req.turns; ++i) {
+    if (!allowed() || ms()-began >= 120000) return Error::offline;
+    if (i) {
+      if (!session.talk || !session.talk->usable()) return Error::offline;
+      if (!budget()) return Error::limit;
+      peer.req.samples = 0;
+    }
+    const auto result = one_turn(session.talk,ledger,allowed);
+    if (result != Error::ok) return result;
+  }
+  return Error::ok;
 }
 } // namespace
 

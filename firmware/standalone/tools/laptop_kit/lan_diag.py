@@ -100,10 +100,13 @@ def interface(text):
 
 def wifi():
     command = (
-        "Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -and "
-        "$_.NdisPhysicalMedium -in 1,9 } | ForEach-Object { Get-NetIPAddress "
-        "-InterfaceIndex $_.ifIndex -AddressFamily IPv4 -AddressState Preferred "
-        "| ForEach-Object { $_.IPAddress + '/' + $_.PrefixLength } }"
+        "[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | "
+        "Where-Object { $_.OperationalStatus -eq 'Up' -and "
+        "$_.NetworkInterfaceType -eq 'Wireless80211' } | ForEach-Object { "
+        "$_.GetIPProperties().UnicastAddresses | Where-Object { "
+        "$_.Address.AddressFamily -eq 'InterNetwork' -and "
+        "$_.DuplicateAddressDetectionState -eq 'Preferred' } | ForEach-Object { "
+        "$_.Address.IPAddressToString + '/' + $_.IPv4Mask.IPAddressToString } }"
     )
     rows = (
         subprocess.run(

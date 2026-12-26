@@ -56,6 +56,26 @@ int main() {
     assert(!request.parse(data,1000));
   }
   put(data.data()+5,2400);
+  data[0]='S';
+  assert(!request.parse(data,1000)); // Late length must be initially zero.
+  put(data.data()+5,0);
+  assert(request.parse(data,1000) && request.synthesizing && !request.echo);
+  std::array<uint8_t,4> size{};
+  assert(!request.length(size));
+  put(size.data(),24000);
+  assert(request.length(size) && request.samples == 24000);
+  assert(!request.length(size));
+  put(data.data()+5,24000);
+  data[0]='Q';
+  assert(request.parse(data,1000) && !request.synthesizing && !request.length(size));
+  data[0]='B';
+  for (unsigned n : {0u,1u,9u,0xffffffffu}) {
+    put(data.data()+5,n);
+    assert(!request.parse(data,1000));
+  }
+  put(data.data()+5,8);
+  assert(request.parse(data,1000) && request.turns==8 && request.synthesizing);
+  assert(request.length(size));
   data[0]='Z';
   assert(!request.parse(data,1000));
   assert(!request.parse(std::span(data).first<7>(),1000));
