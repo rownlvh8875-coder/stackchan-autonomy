@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The separate K151 conversation build. The default HOLD uses app_main.cpp.
 #include "k151_camera.hpp"
+#include "k151_lan_diag.hpp"
 #include "k151_conversation_owner.hpp"
 #include "k151_conversation_policy.hpp"
 #include "k151_owner_credential_cipher.hpp"
@@ -206,6 +207,11 @@ class RunReport final {
       log_at_ = now;
       char line[768];
       if (const auto len = live_log.format(line)) (void)usb_serial_jtag_write_bytes(line, len, 0);
+#ifdef STACKCHAN_K151_LAN_DIAG
+      // Optional direct address for the local laptop if the AP blocks discovery.
+      const int size = std::snprintf(line, sizeof(line), "\nK151_LAN_V1 %u\n", unsigned(lan::station_ip()));
+      if (size > 0 && size < int(sizeof(line))) (void)usb_serial_jtag_write_bytes(line, size, 0);
+#endif
     }
   }
   int64_t log_at_ = 0;

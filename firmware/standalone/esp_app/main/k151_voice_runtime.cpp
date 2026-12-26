@@ -6,6 +6,7 @@
 #include "head_motion.hpp"
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_camera.hpp"
+#include "k151_lan_diag.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
 #include "k151_talk_over.hpp"
@@ -118,6 +119,9 @@ bool K151VoiceRuntime::live_ready() const {
 
 bool K151VoiceRuntime::publish_status(K151VoiceStatus status) const {
   if (!authorized() || (show_status_ && !show_status_(status)) || !authorized()) return false;
+#ifdef STACKCHAN_K151_LAN_DIAG
+  lan::status(status);
+#endif
   last_status_ = status;
   return true;
 }
@@ -206,6 +210,9 @@ bool K151VoiceRuntime::start_live() {
   if (log_store_) {
     live_log.load(*log_store_);
     live_log_ready = true;
+#ifdef STACKCHAN_K151_LAN_DIAG
+    lan::start(network_.admission_flag(), stop_);
+#endif
   }
   turn_.use_live(&live_->voice());
   (void)codec_.listen_while_speaking(k151_hear_talk_over); // Without it, answers cannot be interrupted.
@@ -248,6 +255,12 @@ NativeVoiceStep K151VoiceRuntime::poll() {
           live_->rest();
           if (log_store_ && authorized()) live_log.flush(*log_store_);
         }
+#ifdef STACKCHAN_K151_LAN_DIAG
+        if (step == NativeVoiceStep::answered || step == NativeVoiceStep::turn_failed ||
+            (step == NativeVoiceStep::listening && last_status_ != K151VoiceStatus::listening) ||
+            (step == NativeVoiceStep::budget_wait && last_status_ != K151VoiceStatus::budget_wait))
+          lan::snapshot();
+#endif
       }
       if ((api_.model_check() || (live_ && live_->model_check())) && authorized()) {
         (void)loop_.cancel();
@@ -301,6 +314,9 @@ bool K151VoiceRuntime::finish_trial() {
 
 bool K151VoiceRuntime::release_ports() {
   phase_ = Phase::stopped;
+#ifdef STACKCHAN_K151_LAN_DIAG
+  lan::stop();
+#endif
   if (live_) live_log_ready = false;
   model_pack_ = {};
   // A network step that never ends still uses this object. Leave it to the restart.

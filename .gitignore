@@ -24,3 +24,7 @@ build/
 *.wake-corpus.json
 # Model packs are rebuilt from the pinned library.
 /firmware/standalone/esp_app/phrases.bin
+
+# Never commit a device pairing secret or a private diagnostic address cache.
+k151-lan.key
+k151-lan.peer

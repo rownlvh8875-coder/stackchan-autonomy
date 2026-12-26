@@ -134,7 +134,7 @@ class LiveLog {
 };
 
 // RunReport and K151VoiceRuntime run on the same owner task. No store pointer
-// escapes the runtime. Only the installed Live mode exposes this USB record.
+// escapes the runtime. The optional paired reader receives a numerical copy.
 inline LiveLog live_log;
 inline bool live_log_ready = false;
 
