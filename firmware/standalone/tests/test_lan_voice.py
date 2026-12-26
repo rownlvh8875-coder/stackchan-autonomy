@@ -203,9 +203,19 @@ def test_bounded_series(client, monkeypatch):
     monkeypatch.setattr(client, "keys", lambda: dev.pair)
     monkeypatch.setattr(client.diag, "wifi", lambda: None)
     monkeypatch.setattr(client, "connect", lambda _: nullcontext(dev))
-    monkeypatch.setattr(client, "synthesize", lambda text: text.encode("ascii") * 7200)
+    import threading
+
+    calls = []
+    owner = threading.get_ident()
+
+    def local_tts(text):
+        calls.append((text, threading.get_ident() == owner))
+        return text.encode("ascii") * 7200
+
+    monkeypatch.setattr(client, "synthesize", local_tts)
     assert [r.pcm for r in client.ask_series(["ab", "cd"])] == [b"ab" * 7200, b"cd" * 7200]
     assert dev.left == 0 and not dev.data
+    assert calls == [("ab", True), ("cd", False)]
     for bad in [[], ["one"], ["x"] * 9]:
         with pytest.raises(ValueError):
             list(client.ask_series(bad))

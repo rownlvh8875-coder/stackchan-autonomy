@@ -9,6 +9,7 @@ import struct
 import subprocess
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -269,17 +270,29 @@ def attempt(pcm, echo, pair, lan, *, spacing):
 
 
 def ask_series(texts):
-    """A single bounded test conversation. Never resume a failed series automatically."""
+    """One bounded test series. Prepare only the next known prompt, locally."""
     if isinstance(texts, str) or not 2 <= len(texts) <= 8:
         raise ValueError("연속 시험은 2~8문항만 가능합니다.")
+    texts = tuple(texts)
     for text in texts:
         validate(text)
     pair = keys()
-    with connect(diag.wifi()) as sock:
+    with ThreadPoolExecutor(max_workers=1) as pool, connect(diag.wifi()) as sock:
         channel = Channel(sock, pair)
         channel.send(struct.pack("!cII", b"B", int(time.time()), len(texts)))
-        for text in texts:
-            yield exchange(sock, pair, Spoken(text), False, spacing=0.012, channel=channel)
+        pending = None
+
+        def prepare_next(_):
+            nonlocal pending
+            if pending is None and following is not None:
+                pending = pool.submit(synthesize, following)
+
+        for i, text in enumerate(texts):
+            pcm = pending.result() if pending is not None else b""
+            pending = None
+            following = texts[i + 1] if i + 1 < len(texts) else None
+            spoken = Spoken(text, prepare_next, pcm)
+            yield exchange(sock, pair, spoken, False, spacing=0.012, channel=channel)
 
 
 @contextmanager
