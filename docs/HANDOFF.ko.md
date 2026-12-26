@@ -6,18 +6,16 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 로봇에 설치된 판 | `8d020b6` (`claude/companion`). 그 뒤 커밋은 문서와 노트북 도구뿐이다 |
+| 로봇에 설치된 판 | `8d020b6`. 그 뒤 `main`까지의 커밋은 문서와 노트북 도구뿐이다 |
 | 대화 방식 | Gemini Live `gemini-4-live`, 무료 등급. [GPT 방식](GPT_AGENT.ko.md)도 그대로 있고 설치할 때 고른다 |
 | 로봇 위치 | 노트북에서 떼어 공유기 옆에서 써 보는 중. 거기서의 결과는 아직 모른다 |
 | 마지막 시험 | 신호가 약한 자리(-75~-78dBm)에서 질문 7번 모두 답하지 못했다. 10여 분 전 거의 같은 판은 6번 모두 답했다 |
 
 기능 설명과 측정값은 [GEMINI_LIVE.ko.md](GEMINI_LIVE.ko.md)에 있다.
 
-### 가지와 PR
+### 가지
 
-모두 초안이고 아래 위에 차례로 쌓여 있다. `main`에는 합치지 않았다.
-
-`fix/scps-first-frame-diagnostics` ← `claude/gpt-agent`(#7) ← `claude/gemini-live`(#8) ← **`claude/companion`(#9, 최신)**
+2026-12-26에 #7(GPT 에이전트), #8(Gemini Live), #9(동반자 기능)를 `main`에 합쳤다. 새 작업은 `main`에서 가지를 만들어 시작한다.
 
 ## 남은 일
 
@@ -30,7 +28,6 @@
 3. **약한 신호에서 답이 아예 없는 경우.** 아래 "약한 와이파이" 참고. 2~5초짜리 질문(8kHz, 초당 약 21KB)이 15초 안에 나가지 못했다.
 4. **스스로 기억하기**를 실물에서 확인한다. 소유자의 메모에 시험 내용이 남으므로 먼저 묻는다.
 5. 끼어든 말의 앞부분은 구글로 가지 않는다. 멈출 때 말이 이미 끝나 있으면 새 질문을 놓친다(5번 중 3번).
-6. 문제가 없으면 PR을 차례로 합칠지 소유자에게 묻는다.
 
 ## 코드 지도
 
@@ -56,7 +53,7 @@
 Windows 노트북의 저장소 `.local/agent/`에서 돈다. 처음 준비와 필요한 파일은 [설치 도구 설명](../firmware/standalone/tools/laptop_kit/README.ko.md)에 있다.
 
 ```sh
-bash deploy.sh origin/claude/companion  # 빌드할 커밋의 소스를 제자리에 놓는다
+bash deploy.sh origin/main           # 빌드할 커밋의 소스를 제자리에 놓는다
 python check.py install:quiet,over   # 묻고, 빌드하고, 설치하고, 시험한다. 약 10분 + 시험 5분
 python check.py talk:look            # 설치 없이 시험만
 python show_talk.py                  # 결과를 읽기 좋게

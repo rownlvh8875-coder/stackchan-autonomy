@@ -1,12 +1,12 @@
-# K151 Standalone GPT: portable safety core (reconstruction)
+# K151 standalone firmware
 
-**One standalone K151 voice turn verified. Always-on installation on hold.**
+**Installed and in use since 2026-12-25.** The robot hears **자비스** by itself and talks
+through one Gemini Live connection, without a laptop. Start with the
+[handoff guide](../../docs/HANDOFF.ko.md): current state, code map, build, install and tests.
+Measured behaviour and limits are in [GEMINI_LIVE](../../docs/GEMINI_LIVE.ko.md).
 
-The standalone voice path listens for **자비스** with the pinned ESP-SR phrase
-recognizer; the built-in wake words did not hear a Korean pronunciation. An
-earlier K151 trial with the built-in **Hi StackChan** model completed a GPT voice turn with USB disconnected and
-restored factory OTA1 and pre-trial NVS afterward.
-[Current status and release conditions](../../docs/K151_STATUS.ko.md)
+The rest of this page is the record of November 2026. Statements such as "on hold" or "not
+implemented" describe that time.
 
 This directory is a fresh reconstruction of **portable** mechanisms from the
 approved 2026-11-18 standalone design, not a recovery of the prior Codex
