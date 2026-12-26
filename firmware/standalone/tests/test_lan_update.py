@@ -161,7 +161,7 @@ def test_activation_requires_verified_complete_transfer(client, monkeypatch, fau
 
 
 @pytest.mark.parametrize(
-    "fault", ["none", "old_boot", "wrong_slot", "reboot", "not_trial", "not_saved"]
+    "fault", ["none", "old_boot", "wrong_slot", "reboot", "not_trial", "not_saved", "bad_echo"]
 )
 @pytest.mark.parametrize("slot", [0, 1])
 def test_commit_only_after_a_stable_verified_trial(client, monkeypatch, fault, slot):
@@ -202,6 +202,13 @@ def test_commit_only_after_a_stable_verified_trial(client, monkeypatch, fault, s
     def transfer(channel, image, target):
         assert target == 1 - slot
 
+    def echo_check(pcm, *, echo):
+        from types import SimpleNamespace
+
+        assert echo and len(pcm) == 4800 and operations == [b"I"]
+        return SimpleNamespace(pcm=b"" if fault == "bad_echo" else pcm)
+
+    monkeypatch.setattr(u.voice, "ask", echo_check)
     monkeypatch.setattr(u, "session", open_session)
     monkeypatch.setattr(u, "transfer", transfer)
     monkeypatch.setattr(u, "expect", lambda *args: None)
@@ -211,3 +218,29 @@ def test_commit_only_after_a_stable_verified_trial(client, monkeypatch, fault, s
         with pytest.raises(ValueError):
             u.install(head, old)
     assert operations == ([b"I", b"C"] if fault in ("none", "not_saved") else [b"I"])
+
+
+@pytest.mark.parametrize("previous", ["192.168.1.77", "10.0.0.8", None])
+def test_authenticated_address_after_boot(client, monkeypatch, previous):
+    from unittest.mock import MagicMock
+
+    u = client
+    peer = u.HERE / "saved-address"
+    if previous:
+        peer.write_text(previous, "ascii")
+    monkeypatch.setattr(u.diag, "PEER", peer)
+    monkeypatch.setattr(u.diag, "keys", lambda: None)
+    monkeypatch.setattr(u.socket, "socket", MagicMock())
+    monkeypatch.setattr(u.time, "sleep", lambda _: None)
+    targets = []
+
+    def read_once(sock, keys, lan, host, seconds):
+        targets.append(host)
+        if host:
+            raise TimeoutError
+        return "192.168.1.55", {"state": 2}
+
+    monkeypatch.setattr(u.diag, "read_once", read_once)
+    assert u.ready(u.diag.interface("192.168.1.5/24"), u.time.monotonic() + 1) == {"state": 2}
+    assert targets == ([previous, None] if previous == "192.168.1.77" else [None])
+    assert peer.read_text("ascii") == "192.168.1.55"

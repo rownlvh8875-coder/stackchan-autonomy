@@ -195,15 +195,24 @@ def ready(lan, deadline):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind((str(lan.ip), 0))
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
-        host = diag.peer(lan, diag.PEER.read_text("ascii").strip())
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        try:
+            host = diag.peer(lan, diag.PEER.read_text("ascii").strip())
+        except (FileNotFoundError, ValueError):
+            host = None
         pair = diag.keys()
         while time.monotonic() < deadline:
             try:
-                _, row = diag.read_once(sock, pair, lan, host, 1.2)
+                source, row = diag.read_once(sock, pair, lan, host, 1.2)
+                # DHCP may have changed after the restart. Only use the address
+                # returned by the existing authenticated diagnostic exchange.
+                if host != source:
+                    host = diag.peer(lan, source)
+                    diag.PEER.write_text(host, "ascii")
                 if row["state"] == 2:
                     return row
             except (TimeoutError, ConnectionResetError):
-                pass
+                host = None
             time.sleep(1)
     raise TimeoutError("호출 대기 확인 실패")
 
@@ -231,7 +240,14 @@ def install(head, current):
     time.sleep(1)
     if status(target) != (1 - slot, True):
         raise ValueError("시험 부팅 위치가 다릅니다.")
-    time.sleep(6)
+    # The trial must also be able to exchange voice packets. Echo is local
+    # only and never opens a model session or plays the diagnostic samples.
+    time.sleep(1)
+    sample = secrets.token_bytes(4800)
+    if voice.ask(sample, echo=True).pcm != sample:
+        raise ValueError("시험 부팅 음성 통신 검사 실패")
+    print("시험 부팅에서 무선 음성 경로 왕복 확인 완료", flush=True)
+    time.sleep(5)
     check = ready(lan, deadline)
     if check["boot"] != row["boot"] or check["version"] != target:
         raise ValueError("시험 부팅이 유지되지 않습니다.")
