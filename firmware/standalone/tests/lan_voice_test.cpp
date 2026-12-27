@@ -36,28 +36,6 @@ struct Sink {
 };
 
 int main() {
-  // The packet boundary almost never coincides with the 10 ms filter boundary.
-  for (size_t length : {size_t{2400}, size_t{48'240}, max_question}) {
-    std::vector<int16_t> original(length), buffer(length), expected(length*2/3);
-    for (size_t i=0;i<length;++i) original[i]=int16_t((i*997)%60000-30000);
-    StreamingPcm24To16 reference;
-    for (size_t i=0;i<length;i+=240)
-      assert(reference.process(std::span(original).subspan(i,240),std::span(expected).subspan(i*2/3,160)));
-    LocalQuestion input(buffer);
-    assert(!input.advance(length+1));
-    for (size_t i=0;i<length;) {
-      assert(input.complete().empty());
-      const auto n=std::min(max_frame/2,length-i);
-      std::copy_n(original.begin()+i,n,buffer.begin()+i);
-      i+=n;
-      assert(input.advance(i));
-    }
-    assert(std::ranges::equal(input.complete(),expected));
-  }
-  std::vector<int16_t> silent(2400,64);
-  LocalQuestion quiet(silent);
-  assert(quiet.advance(2400) && quiet.complete().empty());
-  assert(!quiet.advance(2399));
   const auto json = isolated_setup("gemini-live");
   assert(json.starts_with("{\"setup\":") && json.ends_with("}}}}"));
   assert(json.find("functionDeclarations")==std::string::npos);

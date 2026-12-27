@@ -63,38 +63,6 @@ struct Request {
   }
 };
 
-// Convert only complete, authenticated 10 ms blocks, in place, as LAN packets
-// arrive. No reference to LiveTalk: partial questions cannot reach the service.
-class LocalQuestion {
- public:
-  explicit LocalQuestion(std::span<int16_t> buffer) : pcm_(buffer) {}
-  bool advance(size_t received) {
-    if (received < received_ || received > pcm_.size()) return false;
-    received_ = received;
-    std::array<int16_t,160> out{};
-    ScopedPcmWipe clear{out};
-    while (received - read_ >= 240) {
-      const auto input = pcm_.subspan(read_,240);
-      if (!voiced_) voiced_ = std::any_of(input.begin(),input.end(),
-                                          [](int16_t v){ return v > 64 || v < -64; });
-      if (!converter_.process(input,out)) return false;
-      std::copy(out.begin(),out.end(),pcm_.begin()+written_);
-      read_ += 240;
-      written_ += out.size();
-    }
-    return true;
-  }
-  std::span<const int16_t> complete() const {
-    if (!voiced_ || read_ != pcm_.size() || !Request::valid_length(read_)) return {};
-    return pcm_.first(written_);
-  }
- private:
-  std::span<int16_t> pcm_;
-  StreamingPcm24To16 converter_;
-  size_t received_ = 0, read_ = 0, written_ = 0;
-  bool voiced_ = false;
-};
-
 inline std::string isolated_setup(std::string_view model) {
   return livewire::setup(model, "Puck",
       std::string("너는 자비스야. 들은 질문에 정확하고 친근하게 한국어 한두 문장으로 짧게 대답해. "

@@ -156,19 +156,16 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
   if (!storage) return Error::resources;
   std::span<int16_t> pcm(storage.get(),count);
   ScopedPcmWipe wipe{pcm};
-  LocalQuestion question(pcm);
   auto* bytes = reinterpret_cast<uint8_t*>(pcm.data());
-  uint64_t start = 0;
   for (size_t offset=0; offset<pcm.size_bytes();) {
     if (!allowed()) return Error::offline;
     const auto n = peer.receive();
     if (n != std::min(max_frame,pcm.size_bytes()-offset)) return Error::input;
     std::memcpy(bytes+offset,peer.buf->plain.data(),n);
     offset += n;
-    if (offset==pcm.size_bytes()) start=ms();
-    if (!peer.req.echo && !question.advance(offset/sizeof(int16_t))) return Error::input;
   }
   if (!allowed() || ms() >= peer.until) return Error::offline;
+  const auto start = ms();
   peer.used = ledger.live_questions();
   if (peer.req.echo) {
     for (size_t i=0;i<count;) {
@@ -178,8 +175,8 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
     }
     return peer.finish(count,0,{},{}) ? Error::ok : Error::offline;
   }
-  const auto recorded=question.complete();
-  if (recorded.empty()) return Error::input;
+  if (std::none_of(pcm.begin(),pcm.end(),[](int16_t v){ return v > 64 || v < -64; }))
+    return Error::input;
   // The response clock starts at receipt of the complete authenticated question.
   // An already failed connection is skipped. The free-tier charge still precedes
   // the first audio and is never retried after it may have reached the service.
@@ -191,7 +188,9 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
   if (!allowed()) return Error::offline;
   peer.until = start+44000;
   auto& talk = *link;
-  if (!talk.submit_recording(recorded)) return Error::offline;
+  talk.begin_question();
+  talk.hear(pcm);
+  talk.end_question();
   wipe_pcm(pcm);
   return answer(talk,peer,start,ms,[]{ vTaskDelay(pdMS_TO_TICKS(5)); },allowed);
 }
