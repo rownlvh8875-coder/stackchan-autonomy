@@ -141,6 +141,17 @@ int main() {
   bool detected = false;
   for (int n = 0; n < 10; ++n) detected |= faint.hear(vowel, silent);
   assert(detected);
+  // With a masked formant only the second half of the vowel clears
+  // both bands. The fundamental alone still cannot trigger a stop.
+  auto masked = silent;
+  for (std::size_t i = 0; i < masked.size(); ++i)
+    masked[i] = whole(248 * std::sin(2 * kPi * 200 * i / kRate));
+  faint.begin();
+  for (int n = 0; n < 150; ++n) assert(!faint.hear(silent, silent));
+  for (int n = 0; n < 8; ++n) assert(!faint.hear(masked, silent));
+  detected = false;
+  for (int n = 0; n < 8; ++n) detected |= faint.hear(vowel, silent);
+  assert(detected);
   // A short broadband click in the pause between words is not speech.
   TalkOver click(TalkOver::Settings{.warm_up = 0});
   click.begin();

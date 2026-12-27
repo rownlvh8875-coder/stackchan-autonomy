@@ -177,7 +177,7 @@ class TalkOver final {
     else voice_frames_ = (voice_frames_ << 1) | unsigned(voice);
     if (!settled || learning || motors_) {
       strong_frames_ = broad_frames_ = 0;
-      partial_frames_ = separated_frames_ = pitched_frames_ = 0;
+      partial_frames_ = separated_frames_ = pitched_frames_ = supported_frames_ = 0;
     } else {
       const bool clear = (distinct || bass) && now >= nearest_ * nearest_;
       strong_frames_ = (strong_frames_ << 1) | unsigned(clear);
@@ -188,11 +188,16 @@ class TalkOver final {
       const bool nearby = now >= nearest_ * nearest_;
       partial_frames_ = (partial_frames_ << 1) | unsigned(nearby && partial >= settings_.bands);
       separated_frames_ = (separated_frames_ << 1) | unsigned(nearby && separated >= settings_.bands);
-      pitched_frames_ = (pitched_frames_ << 1) | unsigned(nearby && soft_bass && upper_hint);
+      // A formant can be masked for part of a quiet vowel. Require
+      // simultaneous low/high evidence, but not for the entire vowel.
+      pitched_frames_ = (pitched_frames_ << 1) | unsigned(nearby && soft_bass);
+      supported_frames_ = (supported_frames_ << 1) | unsigned(nearby && soft_bass && upper_hint);
     }
+    const int extra = (enough_ - settings_.enough) / 2;
     const bool syllable = (std::popcount(strong_frames_) >= 14 &&
-                           std::popcount(broad_frames_) >= 5 + (enough_ - settings_.enough) / 2) ||
-                          std::popcount(pitched_frames_) >= 12 + (enough_ - settings_.enough) / 2;
+                           std::popcount(broad_frames_) >= 5 + extra) ||
+                          (std::popcount(pitched_frames_) >= 12 + extra &&
+                           std::popcount(supported_frames_) >= 6 + extra);
     // Require a clear core and at least 90 ms of support, and wait
     // at least 100 ms from onset. A short click cannot qualify alone.
     const bool quiet = (partial_frames_ >> 10) && std::popcount(partial_frames_) >= 9 &&
@@ -417,7 +422,8 @@ class TalkOver final {
   float loudest_ = 0, rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
   uint32_t strong_frames_ = 0, broad_frames_ = 0, voice_frames_ = 0;
-  uint32_t partial_frames_ = 0, separated_frames_ = 0, pitched_frames_ = 0;
+  uint32_t partial_frames_ = 0, separated_frames_ = 0;
+  uint32_t pitched_frames_ = 0, supported_frames_ = 0;
   float bass_ratio_ = 0.01F, bass_tail_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;
