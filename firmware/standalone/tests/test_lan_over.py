@@ -52,16 +52,19 @@ def test_strict_scoring(over):
             over.decode(broken, 1)
 
 
-@pytest.mark.parametrize("case, question, reply, correct", [
-    (2, "하기 3은?", "5 곱하기 3은 15예요.", 0),
-    (2, "2 더하기 3은?", "15예요.", 0),
-    (2, "2 더하기 3은?", "5 곱하기 3은 15예요.", 0),
-    (2, "이 더하기 삼은?", "5예요.", 1),
-    (4, "몇 시간이야?", "72시간이에요.", 0),
-    (4, "사흘은?", "72시간이에요.", 1),
-    (5, "위성은 뭐야?", "달처럼 자연적으로 생겨요.", 0),
-    (5, "지구의 위성은?", "달이에요.", 1),
-])
+@pytest.mark.parametrize(
+    "case, question, reply, correct",
+    [
+        (2, "하기 3은?", "5 곱하기 3은 15예요.", 0),
+        (2, "2 더하기 3은?", "15예요.", 0),
+        (2, "2 더하기 3은?", "5 곱하기 3은 15예요.", 0),
+        (2, "이 더하기 삼은?", "5예요.", 1),
+        (4, "몇 시간이야?", "72시간이에요.", 0),
+        (4, "사흘은?", "72시간이에요.", 1),
+        (5, "위성은 뭐야?", "달처럼 자연적으로 생겨요.", 0),
+        (5, "지구의 위성은?", "달이에요.", 1),
+    ],
+)
 def test_truncated_or_unrelated_answers(over, case, question, reply, correct):
     assert over.decode(frame(over, question, reply, case=case), case)[0]["correct"] == correct
 

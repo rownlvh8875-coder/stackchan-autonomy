@@ -71,6 +71,21 @@ int main() {
     assert(trial.remaining(611).data()==tts.data()+2400);
     tts.fill(0);
     assert(trial.remaining(611).empty());
+    OverInput aligned{tts,1};
+    std::fill_n(tts.begin(),720,300); // Below the floor after attenuation.
+    std::fill(tts.begin()+720,tts.end(),1600);
+    aligned.align_onset();
+    assert(aligned.synthetic.data()==tts.data()+720);
+    assert(!aligned.mix(mic,speaker,800));
+    speaker.fill(0);
+    assert(!aligned.mix(mic,speaker,810) && !aligned.started);
+    speaker.fill(1000);
+    assert(aligned.mix(mic,speaker,820) && aligned.overlap==1);
+    assert(aligned.remaining(840).data()==tts.data()+720+480);
+    tts.fill(0);
+    OverInput quiet{tts,1};
+    quiet.align_onset();
+    assert(quiet.synthetic.empty());
   }
   std::array<uint8_t,9> data{'Q'};
   put(data.data()+1,1000);

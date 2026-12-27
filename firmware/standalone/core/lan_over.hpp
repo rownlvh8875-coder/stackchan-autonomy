@@ -23,18 +23,30 @@ struct OverInput {
   unsigned blocks = 0, overlap = 0;
   bool started_playing = false;
 
+  static bool audible(std::span<const int16_t> samples, int gain_divisor) {
+    return std::any_of(samples.begin(),samples.end(),[gain_divisor](int16_t s) {
+      return s/gain_divisor > 96 || s/gain_divisor < -96;
+    });
+  }
+  // Align the *voiced* onset to playback. A TTS pre-roll of 120 ms
+  // could put the entire first syllable inside the speaker's next pause.
+  // Run once outside the real-time path. The discarded prefix cannot
+  // become part of the follow-up, even when the speaker drains early.
+  void align_onset() {
+    if (started || consumed) return;
+    while (synthetic.size() >= block && !audible(synthetic.first(block),4))
+      synthetic = synthetic.subspan(block);
+  }
+
   // Never start in silence. Count only voiced blocks against actual playback.
   bool mix(std::span<int16_t,block> local, std::span<const int16_t,block> reference, uint64_t now) {
-    const auto loud = [](auto x) {
-      return std::any_of(x.begin(),x.end(),[](int16_t s){ return s > 96 || s < -96; });
-    };
-    const bool sounding = loud(reference);
+    const bool sounding = audible(reference,1);
     started_playing |= sounding;
     if (!started_playing || ++blocks <= delay || (!started && !sounding) ||
         synthetic.size()-consumed < block) return false;
     if (!started) started = now;
     auto part = synthetic.subspan(consumed,block);
-    if (sounding && loud(part)) ++overlap;
+    if (sounding && audible(part,4)) ++overlap;
     for (size_t i=0;i<block;++i)
       local[i] = static_cast<int16_t>(std::clamp(int(local[i])+int(part[i])/4,-32768,32767));
     consumed += block;

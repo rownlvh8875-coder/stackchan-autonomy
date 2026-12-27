@@ -72,7 +72,7 @@ class TalkOver final {
     power_.fill(0);
     tail_.fill(0);
     evidence_ = most_ = 0;
-    strong_frames_ = broad_frames_ = 0;
+    strong_frames_ = broad_frames_ = voice_frames_ = 0;
     bass_tail_ = 0;
     // What fitted the end of the last answer very closely may be some samples off now.
     // The filter would take its own echo for somebody else's voice and stop learning.
@@ -165,16 +165,22 @@ class TalkOver final {
     // there can corroborate a single visible formant, but never suffice
     // alone. Track its echo separately, including the decay of each word.
     const bool bass = bass_voice(learning);
+    // A brief transient in a gap can otherwise score six points per
+    // block and trip the ordinary path in just 50 ms. Count real blocks
+    // here, not weighted points. Between consonants the existing voice
+    // gate retains a decaying syllable peak for softer speakers.
+    if (learning || motors_ || since_ < kFirstBlocks) voice_frames_ = 0;
+    else voice_frames_ = (voice_frames_ << 1) | unsigned(voice);
     if (!settled || learning || motors_) {
       strong_frames_ = broad_frames_ = 0;
     } else {
-      const bool clear = (distinct || (bass && standing_out)) && now >= nearest_ * nearest_;
+      const bool clear = (distinct || bass) && now >= nearest_ * nearest_;
       strong_frames_ = (strong_frames_ << 1) | unsigned(clear);
       broad_frames_ = (broad_frames_ << 1) | unsigned(clear && ((bass && upper) || distinct >= settings_.bands));
-      if (clear && std::popcount(strong_frames_) >= 12 &&
-          std::popcount(broad_frames_) >= 5 + (enough_ - settings_.enough) / 2)
-        evidence_ = std::max(evidence_, enough_);
     }
+    const bool syllable = std::popcount(strong_frames_) >= 14 &&
+                          std::popcount(broad_frames_) >= 5 + (enough_ - settings_.enough) / 2;
+    if (syllable) evidence_ = std::max(evidence_, enough_);
     if (evidence_ > most_) {
       most_ = evidence_;
       most_rest_ = rest_power_;
@@ -187,7 +193,11 @@ class TalkOver final {
     constexpr unsigned settle = kEarlyBlocks + 2 * kEarlyCaution;
     if (since_ < settle) ++since_;
     const int caution = std::min(kEarlyCaution, static_cast<int>((settle-since_+1)/2));
-    return evidence_ >= enough_ + caution;
+    // Quieter speakers sometimes surface only in two separate gaps.
+    // A current hit and another at least 100 ms earlier also rule out
+    // a single short impulse without demanding nine consecutive hits.
+    const bool sustained = std::popcount(voice_frames_) >= 9 || (voice && (voice_frames_ >> 10));
+    return evidence_ >= enough_ + caution && (syllable || sustained);
   }
 
   // Numbers for tuning: how close it came during this answer.
@@ -388,7 +398,7 @@ class TalkOver final {
   bool motors_ = false;
   float loudest_ = 0, rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
-  uint32_t strong_frames_ = 0, broad_frames_ = 0;
+  uint32_t strong_frames_ = 0, broad_frames_ = 0, voice_frames_ = 0;
   float bass_ratio_ = 0.01F, bass_tail_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;

@@ -17,7 +17,14 @@ CASES = (
     (MOON, "아니 그거 말고, 사흘은 몇 시간이야?", r"(?<!\d)72(?!\d)|일흔두|칠십이"),
     (STORY, "아니 그거 말고, 지구의 자연 위성은 뭐야?", r"달(?:이|입|예|[.,!?]|$)"),
 )
-INTENT = ("", r"수도", r"(?:2|이)(?:더하기|플러스|\+)(?:3|삼)", r"잠깐|그만|멈", r"사흘|삼일|3일", r"지구")
+INTENT = (
+    "",
+    r"수도",
+    r"(?:2|이)(?:더하기|플러스|\+)(?:3|삼)",
+    r"잠깐|그만|멈",
+    r"사흘|삼일|3일",
+    r"지구",
+)
 KEYS = (
     "case natural stopped first_ms left_ms fired blocks evidence needed overlap "
     "stop_ms tail_ms answered reply_ms self_stop error used"

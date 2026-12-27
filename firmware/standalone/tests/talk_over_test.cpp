@@ -123,6 +123,14 @@ int main() {
     bass[i] = whole(1500.0F * std::sin(2 * kPi * 200 * i / kRate));
   for (int n = 0; n < 300; ++n)
     assert(!hum.hear(n < 150 ? silent : bass, silent));
+  // A short broadband click in the pause between words is not speech.
+  TalkOver click(TalkOver::Settings{.warm_up = 0});
+  click.begin();
+  auto burst = silent;
+  std::mt19937 rng(77);
+  for (auto& sample : burst) sample = static_cast<int16_t>(int(rng() % 4001) - 2000);
+  for (int n = 0; n < 240; ++n)
+    assert(!click.hear(n >= 160 && n < 166 ? burst : silent, silent));
   // While the head turns nobody can interrupt, and then again.
   TalkOver head;
   assert(run(head, {}, 21) == -1);

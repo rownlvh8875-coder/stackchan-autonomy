@@ -325,6 +325,8 @@ Error over_test(K151LiveConversation& live, PersistentGuard& ledger,
   };
   struct Close { LiveTalk& link; ~Close(){link.close();} } guard{talk};
   OverInput trial{data.subspan(first), id>=4 ? 210U : 160U};
+  trial.align_onset();
+  if (id && trial.synthetic.empty()) return Error::input;
   Played a,b;
   if (const auto e=open(data.first(first));e!=Error::ok) return e;
   if (const auto e=play(1,id ? &trial : nullptr,a);e!=Error::ok) return e;
