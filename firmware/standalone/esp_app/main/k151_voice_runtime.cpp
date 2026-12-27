@@ -159,7 +159,7 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
     return publish_status(K151VoiceStatus::playing) && live_->voice().speak_first(now, unix_seconds);
   };
   extras.talked_over = [this] {
-    const bool over = live_ && codec_.talked_over();
+    const bool over = live_ && live_->voice().interrupted() && codec_.talked_over();
     head::Quiet::hold = over;
     return over;
   };

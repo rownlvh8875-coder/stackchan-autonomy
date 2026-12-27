@@ -75,6 +75,7 @@ class LiveVoice final {
   // The owner has just started to speak. The durable budget is charged before the
   // first sound leaves. False ends the session, as in the three-step path.
   bool question_started(uint64_t epoch, uint64_t unix_seconds) {
+    interrupted_ = false;
     sent_ = 0;
     looked_ = charged_ = asked_ = noise_ = renewed_ = false;
     open_from_ = ports_.now_ms();
@@ -140,6 +141,9 @@ class LiveVoice final {
 
   // The owner consumes one result per completed attempt, including timeouts.
   std::optional<LiveResult> take_result() { return std::exchange(result_, std::nullopt); }
+  // A detector hit on the final block is not necessarily an interrupted
+  // answer. Publish the cut only after this playback's guarded completion.
+  bool interrupted() const { return interrupted_; }
 
   bool answer(uint64_t epoch, uint64_t now_ms, std::span<const int16_t> recorded,
               const std::function<bool()>& live_readiness) {
@@ -260,6 +264,7 @@ class LiveVoice final {
     else if (!source.gap_ms && source.length >= 3 * 24000) slow_answer_ = false;
     const bool complete = played.complete && played.finished_ms >= now_ms;
     if (!session_.played(complete ? played.finished_ms : now_ms, epoch, complete)) return give_up();
+    interrupted_ = complete && source.interrupted;
     stats.end = source.interrupted ? LiveEnd::interrupted : source.cut ? LiveEnd::truncated : LiveEnd::finished;
     if (source.cut && !source.interrupted) {
       ledger_.cancel_permit();
@@ -273,6 +278,7 @@ class LiveVoice final {
   // question of the free limits. False when nothing was said; nothing is broken then.
   static constexpr uint64_t kFirstWaitMs = 6000;
   bool speak_first(uint64_t now_ms, uint64_t unix_seconds) {
+    interrupted_ = false;
     if (!allowed() || link_lost() || !ports_.connect ||
         !ledger_.charge_live(unix_seconds, time_.load(), consent_.load())) return false;
     ports_.connect(now_ms);
@@ -293,6 +299,7 @@ class LiveVoice final {
     Source source(*this);
     const auto played = speaker_.play_source24k(source, now_ms);
     if (!played.complete) return give_up();
+    interrupted_ = source.interrupted;
     if (source.cut && !source.interrupted) agent_.live_truncated("(네가 먼저 말을 걸었다)", played.finished_ms);
     else agent_.live_spoke_first(talk_.said(), played.finished_ms, source.interrupted ? source.spoken() : 100);
     if (source.cut) talk_.close();
@@ -301,6 +308,7 @@ class LiveVoice final {
 
   // A cancelled or failed question must not be continued by the service.
   void cancel() {
+    interrupted_ = false;
     charged_ = asked_ = false;
     talk_.close();
   }
@@ -461,6 +469,7 @@ class LiveVoice final {
   std::size_t sent_ = 0;
   std::optional<LiveResult> result_;
   bool looked_ = false;
+  bool interrupted_ = false;
   bool slow_answer_ = false;
   uint64_t open_from_ = 0;
   bool renewed_ = false; // This question has already had a second connection.

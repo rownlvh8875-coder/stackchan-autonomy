@@ -122,6 +122,7 @@ struct ScriptedLink final : LiveLink {
 struct Speaker final : VoiceSpeakerPort {
   std::function<uint64_t()> now;
   std::size_t sound = 0, gaps = 0, plays = 0;
+  bool finish_ok = true;
   std::function<void(std::size_t)> on_block;
   VoicePlaybackResult play_pcm24k(std::span<const int16_t>, uint64_t) override { return {}; }
   VoicePlaybackResult play_source24k(PcmSource& source, uint64_t started) override {
@@ -135,7 +136,7 @@ struct Speaker final : VoiceSpeakerPort {
           std::this_thread::sleep_for(100us); // A hundred times faster than the loudspeaker.
           return true;
         }, [&]() -> std::optional<uint64_t> { return now(); });
-    return finished ? VoicePlaybackResult{true, *finished} : VoicePlaybackResult{};
+    return finished && finish_ok ? VoicePlaybackResult{true, *finished} : VoicePlaybackResult{};
   }
 };
 
@@ -661,18 +662,35 @@ void interrupted() {
   answer_with(r, {"heard:옛날이야기 해 줘|said:옛날 옛적에 산골 마을에 나무꾼이 살았어요.|pcm:96000"}); // More would follow.
   r.speaker.on_block = [&](std::size_t sound) { r.talked_over = sound >= 48000; };
   assert(r.ask() && r.speaker.sound == 48000 && r.agent.conversation_open() && std::abs(r.voice_level - 500) < 1);
+  assert(r.voice.interrupted());
   const auto stats = r.voice.take_result();
   assert(stats && stats->end == LiveEnd::interrupted && stats->played == 2000 && !r.voice.take_result());
   r.talked_over = false;
   r.speaker.on_block = nullptr;
   answer_with(r, {"heard:아니 날씨|said:맑아요.|pcm:12000|done"});
   assert(r.ask() && r.speaker.sound == 60000 && r.link.opens == 2); // The old answer is gone.
+  assert(!r.voice.interrupted());
   assert(r.link.count("옛날 옛적에 산골 마") == 1 && r.link.count("나무꾼이") == 0);
   assert(r.link.count("여기서 말이 끊겼다") == 1 && r.link.count("네 말을 끊고") == 1);
   // Only the question right after it is about an interruption.
   r.talk.close();
   while (r.talk.phase() != LiveTalk::Phase::closed) std::this_thread::sleep_for(1ms);
   assert(r.ask() && r.link.opens == 3 && r.link.count("네 말을 끊고") == 1);
+
+  // A hit in the last hardware block did not actually interrupt anything.
+  Robot last;
+  answer_with(last, {"heard:질문|said:답|pcm:12000|done"});
+  last.speaker.on_block = [&](std::size_t sound) { last.talked_over = sound >= 12000; };
+  assert(last.ask() && last.talked_over && !last.voice.interrupted());
+  const auto latest = last.voice.take_result();
+  assert(latest && latest->end == LiveEnd::finished);
+
+  // The stream ended early but the playback guard could not attest completion.
+  Robot failed;
+  answer_with(failed, {"heard:질문|said:답|pcm:24000|done"});
+  failed.speaker.on_block = [&](std::size_t sound) { failed.talked_over = sound >= 12000; };
+  failed.speaker.finish_ok = false;
+  assert(!failed.ask() && failed.speaker.sound == 12000 && !failed.voice.interrupted());
 }
 
 void speaking_first() {
