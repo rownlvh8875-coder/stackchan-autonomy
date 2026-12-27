@@ -52,6 +52,7 @@ struct Scene {
   float noise = 5;    // Steady noise of the room.
   float louder = 1;   // The echo from the fifth second on.
   int moved = 0;      // Samples by which the echo comes later or earlier.
+  float fundamental = 0; // Low note accompanying a quiet vowel.
 };
 int16_t whole(float v) { return static_cast<int16_t>(std::clamp(v, -32768.0F, 32767.0F)); }
 
@@ -72,7 +73,11 @@ int run(TalkOver& ear, const Scene& scene, unsigned seed) {
       for (const auto& [usual, gain] : paths)
         if (const auto late = static_cast<std::size_t>(static_cast<int>(usual) + scene.moved); n >= late) echo += gain * std::tanh(robot[n - late] / 2) * 2;
       if (n > 5 * kRate) echo *= scene.louder;
-      const float extra = scene.user > 0 && n >= start && n - start < other.size() ? scene.user * other[n - start] : 0;
+      float extra = 0;
+      if (scene.user > 0 && n >= start && n - start < other.size()) {
+        const float note = std::sin(2 * kPi * 190.0F * ((n - start) % kRate) / kRate);
+        extra = scene.user * (other[n - start] + scene.fundamental * note);
+      }
       mic[i] = whole(2000 * (echo + extra) + scene.noise * hiss(random));
       speaker[i] = whole(3000 * robot[n]);
     }
@@ -182,6 +187,19 @@ int main() {
   // Detect brief vowels even when adjacent consonants fall below the
   // ordinary two-band threshold. Keep a margin for library differences.
   assert(soft >= 9);
+  // A quiet vowel can retain its fundamental even when the speaker
+  // masks its formants for all but a few blocks of the first syllable.
+  unsigned early = 0;
+  for (unsigned seed = 81; seed <= 100; ++seed) {
+    TalkOver ear;
+    ear.expect(315);
+    assert(run(ear, {}, seed + 20) == -1);
+    const int ms = run(ear, {.user = 0.17F, .fundamental = 1.1F}, seed);
+    assert(ms != -2);
+    early += ms >= 100 && ms <= 200;
+  }
+  std::cout << early << " of 20 quiet vowels noticed within 200 ms\n";
+  assert(early >= 7);
   // A missing follow-up may be a network failure. One inconclusive stop
   // must not disable detection of a nearby voice between syllables.
   unsigned recovered = 0, prompt = 0;

@@ -74,6 +74,7 @@ class TalkOver final {
     evidence_ = most_ = 0;
     strong_frames_ = broad_frames_ = voice_frames_ = 0;
     partial_frames_ = separated_frames_ = 0;
+    pitched_frames_ = supported_frames_ = vowel_frames_ = audible_frames_ = 0;
     bass_tail_ = 0;
     // What fitted the end of the last answer very closely may be some samples off now.
     // The filter would take its own echo for somebody else's voice and stop learning.
@@ -116,7 +117,7 @@ class TalkOver final {
     rest_power_ += (now - rest_power_) / 8;
     loudest_ = std::max(now, loudest_ * 0.88F); // Syllables are far apart.
     far_power_ += (power(far_) - far_power_) / 8;
-    unsigned standing_out = 0, distinct = 0, partial = 0, separated = 0;
+    unsigned standing_out = 0, distinct = 0, partial = 0, separated = 0, audible = 0;
     bool upper = false, upper_hint = false;
     for (std::size_t b = 0; b < kBands; ++b) {
       tail_[b] = std::max(played[b], tail_[b] * settings_.tail);
@@ -127,6 +128,10 @@ class TalkOver final {
       const float threshold = std::max(0.05F * nearest_ * nearest_,
                                        settings_.margin * echo + noise + settings_.share * usual_[b]);
       if (heard[b] > threshold) ++standing_out;
+      // A second formant near the echo floor can support a vowel. It
+      // cannot on its own count as voice or cause an interruption.
+      if (heard[b] > std::max(0.05F * nearest_ * nearest_,
+                              echo + noise + settings_.share * usual_[b])) ++audible;
       if (b && heard[b] > threshold) upper = true;
       if (b && heard[b] > 0.5F * threshold) upper_hint = true;
       if (heard[b] > 3.0F * threshold) ++distinct;
@@ -178,6 +183,7 @@ class TalkOver final {
     if (!settled || learning || motors_) {
       strong_frames_ = broad_frames_ = 0;
       partial_frames_ = separated_frames_ = pitched_frames_ = supported_frames_ = 0;
+      vowel_frames_ = audible_frames_ = 0;
     } else {
       const bool clear = (distinct || bass) && now >= nearest_ * nearest_;
       strong_frames_ = (strong_frames_ << 1) | unsigned(clear);
@@ -192,6 +198,8 @@ class TalkOver final {
       // simultaneous low/high evidence, but not for the entire vowel.
       pitched_frames_ = (pitched_frames_ << 1) | unsigned(nearby && soft_bass);
       supported_frames_ = (supported_frames_ << 1) | unsigned(nearby && soft_bass && upper_hint);
+      vowel_frames_ = (vowel_frames_ << 1) | unsigned(nearby && soft_bass && standing_out);
+      audible_frames_ = (audible_frames_ << 1) | unsigned(nearby && audible >= settings_.bands);
     }
     const int extra = (enough_ - settings_.enough) / 2;
     const bool syllable = (std::popcount(strong_frames_) >= 14 &&
@@ -202,7 +210,12 @@ class TalkOver final {
     // at least 100 ms from onset. A short click cannot qualify alone.
     const bool quiet = (partial_frames_ >> 10) && std::popcount(partial_frames_) >= 9 &&
                        std::popcount(separated_frames_) >= 4 + (enough_ - settings_.enough) / 4;
-    if (syllable || quiet) evidence_ = std::max(evidence_, enough_);
+    // A low note together with a clear speech band at least four times,
+    // plus 100 ms of multi-band support. The first clear block must be
+    // at least 100 ms old. Brief impacts and a pure hum cannot suffice.
+    const bool vowel = (vowel_frames_ >> 10) && std::popcount(vowel_frames_) >= 4 + extra &&
+                       std::popcount(audible_frames_) >= 10 + extra;
+    if (syllable || quiet || vowel) evidence_ = std::max(evidence_, enough_);
     if (evidence_ > most_) {
       most_ = evidence_;
       most_rest_ = rest_power_;
@@ -219,7 +232,7 @@ class TalkOver final {
     // A current hit and another at least 100 ms earlier also rule out
     // a single short impulse without demanding nine consecutive hits.
     const bool sustained = std::popcount(voice_frames_) >= 9 || (voice && (voice_frames_ >> 10));
-    return evidence_ >= enough_ + caution && (syllable || sustained || quiet);
+    return evidence_ >= enough_ + caution && (syllable || sustained || quiet || vowel);
   }
 
   // Numbers for tuning: how close it came during this answer.
@@ -424,6 +437,7 @@ class TalkOver final {
   uint32_t strong_frames_ = 0, broad_frames_ = 0, voice_frames_ = 0;
   uint32_t partial_frames_ = 0, separated_frames_ = 0;
   uint32_t pitched_frames_ = 0, supported_frames_ = 0;
+  uint32_t vowel_frames_ = 0, audible_frames_ = 0;
   float bass_ratio_ = 0.01F, bass_tail_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;
