@@ -123,6 +123,24 @@ int main() {
     bass[i] = whole(1500.0F * std::sin(2 * kPi * 200 * i / kRate));
   for (int n = 0; n < 300; ++n)
     assert(!hum.hear(n < 150 ? silent : bass, silent));
+  // A quiet voiced sound needs both its fundamental and an audible
+  // upper formant. A brief pair of them is insufficient. Motor motion
+  // must also clear this evidence before the next syllable.
+  TalkOver faint(TalkOver::Settings{.warm_up = 0});
+  faint.begin();
+  auto vowel = silent;
+  for (std::size_t i = 0; i < vowel.size(); ++i)
+    vowel[i] = whole(220 * std::sin(2 * kPi * 200 * i / kRate) +
+                     140 * std::sin(2 * kPi * 1000 * i / kRate));
+  for (int n = 0; n < 150; ++n) assert(!faint.hear(silent, silent));
+  for (int n = 0; n < 7; ++n) assert(!faint.hear(vowel, silent));
+  faint.motors(true);
+  for (int n = 0; n < 20; ++n) assert(!faint.hear(vowel, silent));
+  faint.motors(false);
+  for (int n = 0; n < 8; ++n) assert(!faint.hear(vowel, silent));
+  bool detected = false;
+  for (int n = 0; n < 10; ++n) detected |= faint.hear(vowel, silent);
+  assert(detected);
   // A short broadband click in the pause between words is not speech.
   TalkOver click(TalkOver::Settings{.warm_up = 0});
   click.begin();

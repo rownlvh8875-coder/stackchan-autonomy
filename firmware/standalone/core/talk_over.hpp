@@ -117,7 +117,7 @@ class TalkOver final {
     loudest_ = std::max(now, loudest_ * 0.88F); // Syllables are far apart.
     far_power_ += (power(far_) - far_power_) / 8;
     unsigned standing_out = 0, distinct = 0, partial = 0, separated = 0;
-    bool upper = false;
+    bool upper = false, upper_hint = false;
     for (std::size_t b = 0; b < kBands; ++b) {
       tail_[b] = std::max(played[b], tail_[b] * settings_.tail);
       const float echo = left_[b] * tail_[b];
@@ -128,6 +128,7 @@ class TalkOver final {
                                        settings_.margin * echo + noise + settings_.share * usual_[b]);
       if (heard[b] > threshold) ++standing_out;
       if (b && heard[b] > threshold) upper = true;
+      if (b && heard[b] > 0.5F * threshold) upper_hint = true;
       if (heard[b] > 3.0F * threshold) ++distinct;
       if (heard[b] > 0.75F * threshold) ++partial;
       if (heard[b] > 2.0F * threshold) ++separated;
@@ -167,7 +168,7 @@ class TalkOver final {
     // The small speaker rolls off below 300 Hz. A voiced fundamental
     // there can corroborate a single visible formant, but never suffice
     // alone. Track its echo separately, including the decay of each word.
-    const bool bass = bass_voice(learning);
+    const auto [bass, soft_bass] = bass_voice(learning);
     // A brief transient in a gap can otherwise score six points per
     // block and trip the ordinary path in just 50 ms. Count real blocks
     // here, not weighted points. Between consonants the existing voice
@@ -176,7 +177,7 @@ class TalkOver final {
     else voice_frames_ = (voice_frames_ << 1) | unsigned(voice);
     if (!settled || learning || motors_) {
       strong_frames_ = broad_frames_ = 0;
-      partial_frames_ = separated_frames_ = 0;
+      partial_frames_ = separated_frames_ = pitched_frames_ = 0;
     } else {
       const bool clear = (distinct || bass) && now >= nearest_ * nearest_;
       strong_frames_ = (strong_frames_ << 1) | unsigned(clear);
@@ -187,9 +188,11 @@ class TalkOver final {
       const bool nearby = now >= nearest_ * nearest_;
       partial_frames_ = (partial_frames_ << 1) | unsigned(nearby && partial >= settings_.bands);
       separated_frames_ = (separated_frames_ << 1) | unsigned(nearby && separated >= settings_.bands);
+      pitched_frames_ = (pitched_frames_ << 1) | unsigned(nearby && soft_bass && upper_hint);
     }
-    const bool syllable = std::popcount(strong_frames_) >= 14 &&
-                          std::popcount(broad_frames_) >= 5 + (enough_ - settings_.enough) / 2;
+    const bool syllable = (std::popcount(strong_frames_) >= 14 &&
+                           std::popcount(broad_frames_) >= 5 + (enough_ - settings_.enough) / 2) ||
+                          std::popcount(pitched_frames_) >= 12 + (enough_ - settings_.enough) / 2;
     // Require a clear core and at least 90 ms of support, and wait
     // at least 100 ms from onset. A short click cannot qualify alone.
     const bool quiet = (partial_frames_ >> 10) && std::popcount(partial_frames_) >= 9 &&
@@ -376,9 +379,9 @@ class TalkOver final {
     }
   }
 
-  // Reuse measure()'s spectrum. Bins 2..5 are below the adaptive
-  // filter. A bass-heavy speaker or a changed volume needs a higher floor.
-  bool bass_voice(bool learning) {
+  // Measure the unfiltered bins below 300 Hz. A quiet low note can
+  // support a separate upper band, never trigger a stop on its own.
+  std::pair<bool, bool> bass_voice(bool learning) {
     float heard = 0, played = 0;
     for (size_t k = 2; k < kFirst; ++k) {
       const auto [r, f] = both(k);
@@ -391,12 +394,13 @@ class TalkOver final {
     bass_tail_ = std::max(played, bass_tail_ * 0.8F);
     const float expected = std::max(180.0F * 180.0F, nearest_ * nearest_);
     const bool above = heard > expected + 10 * bass_ratio_ * bass_tail_;
+    const bool soft = heard > expected * 0.5F + 4 * bass_ratio_ * bass_tail_;
     if (played > 10000 && played >= bass_tail_) {
       const float up = learning ? 1.3F : above ? 1.01F : settings_.learn_up;
       bass_ratio_ = std::clamp(bass_ratio_ * (heard > bass_ratio_ * played ? up : settings_.learn_down),
-                               0.0005F, 10.0F);
+                               0.0001F, 10.0F);
     }
-    return above;
+    return {above, soft};
   }
 
   Settings settings_;
@@ -413,7 +417,7 @@ class TalkOver final {
   float loudest_ = 0, rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
   uint32_t strong_frames_ = 0, broad_frames_ = 0, voice_frames_ = 0;
-  uint32_t partial_frames_ = 0, separated_frames_ = 0;
+  uint32_t partial_frames_ = 0, separated_frames_ = 0, pitched_frames_ = 0;
   float bass_ratio_ = 0.01F, bass_tail_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;

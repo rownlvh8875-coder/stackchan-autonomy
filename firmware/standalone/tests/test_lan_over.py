@@ -14,7 +14,7 @@ def over(monkeypatch):
     return importlib.import_module("lan_over")
 
 
-def frame(over, question="수도는?", reply="서울이에요.", **changes):
+def frame(over, question="대한민국 수도는?", reply="서울이에요.", **changes):
     heard, said = question.encode(), reply.encode()
     values = dict.fromkeys(over.KEYS, 0)
     values.update(
@@ -83,6 +83,8 @@ def test_first_syllables_are_measured_separately(over):
     assert not partial["onset"] and partial["intent"] and partial["correct"]
     lost = over.decode(frame(over, question="어디야?"), 1)[0]
     assert not lost["onset"] and not lost["intent"] and not lost["correct"]
+    ambiguous = over.decode(frame(over, question="수도는 어디야?"), 1)[0]
+    assert not ambiguous["intent"] and not ambiguous["correct"]
 
 
 def test_hours_before_synthesis(over, monkeypatch):
