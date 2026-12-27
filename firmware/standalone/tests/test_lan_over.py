@@ -69,6 +69,22 @@ def test_truncated_or_unrelated_answers(over, case, question, reply, correct):
     assert over.decode(frame(over, question, reply, case=case), case)[0]["correct"] == correct
 
 
+def test_quiet_talker_preserves_timing(over):
+    import struct
+
+    pcm = struct.pack("<7h", -32768, -131, -1, 0, 1, 131, 32767)
+    assert over.half_level(pcm) == struct.pack("<7h", -16384, -65, 0, 0, 0, 65, 16383)
+
+
+def test_first_syllables_are_measured_separately(over):
+    full = over.decode(frame(over, question="아니, 그거 말고 대한민국 수도는?"), 1)[0]
+    assert full["onset"] and full["intent"] and full["correct"]
+    partial = over.decode(frame(over), 1)[0]
+    assert not partial["onset"] and partial["intent"] and partial["correct"]
+    lost = over.decode(frame(over, question="어디야?"), 1)[0]
+    assert not lost["onset"] and not lost["intent"] and not lost["correct"]
+
+
 def test_hours_before_synthesis(over, monkeypatch):
     monkeypatch.setattr(over.voice, "playable", lambda *a: False)
     monkeypatch.setattr(over.voice, "synthesize", lambda text: pytest.fail("synthesized"))

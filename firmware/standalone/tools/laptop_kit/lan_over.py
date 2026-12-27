@@ -4,6 +4,7 @@ import argparse
 import re
 import struct
 import time
+from array import array
 
 import lan_voice as voice
 
@@ -42,6 +43,11 @@ def decode(data, number):
     body = data[REPORT.size :]
     question = body[:heard].decode("utf8")
     reply = body[heard:].decode("utf8")
+    # The preamble can be clipped even if enough remains for a correct
+    # answer. Report its recognition independently from intent and score.
+    compact = re.sub(r"[\s,.!?]+", "", question)
+    row["onset"] = int(number > 0 and compact.startswith("잠깐" if number == 3 else "아니"))
+    row["intent"] = int(number > 0 and bool(re.search(INTENT[number], compact)))
     row["correct"] = int(
         number > 0
         and row["stopped"] == row["answered"] == 1
@@ -52,19 +58,26 @@ def decode(data, number):
         and row["reply_ms"] >= 100
         and not row["self_stop"]
         and not row["error"]
-        and bool(re.search(INTENT[number], re.sub(r"\s+", "", question)))
+        and row["intent"]
         and not (number == 2 and re.search(r"곱하|곱셈|빼기|나누기|[×÷]", reply))
         and bool(re.search(CASES[number][2], re.sub(r"\s+", "", reply)))
     )
     return row, question, reply
 
 
-def run(number):
+def half_level(pcm):
+    """Attenuate only the test talker, preserving sample count and timing."""
+    return array("h", (int(sample / 2) for sample in memoryview(pcm).cast("h"))).tobytes()
+
+
+def run(number, *, soft=False):
     if number not in range(len(CASES)) or not voice.playable(time.time(), 120):
         raise ValueError("시험 번호 또는 한국시간 09~21시 재생 범위를 확인하세요.")
     prompt, change, _ = CASES[number]
     first = voice.synthesize(prompt)
     cut = voice.synthesize(change) if change else b""
+    if soft and cut:
+        cut = half_level(cut)
     pair = voice.keys()
     with voice.connect(voice.diag.wifi()) as sock:
         channel = voice.Channel(sock, pair)
@@ -82,6 +95,7 @@ def run(number):
             data = channel.receive(deadline)
             if data[:1] == b"J":
                 row, question, reply = decode(data, number)
+                row["soft"] = int(bool(cut) and soft)
                 if not played or (row["answered"] and played != 2):
                     raise ValueError("재생 확인 횟수가 다릅니다.")
                 return row, question, reply
@@ -99,9 +113,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", type=int, choices=range(len(CASES)))
     parser.add_argument("--robot-speaker", action="store_true", required=True)
+    parser.add_argument(
+        "--soft", action="store_true", help="끼어드는 합성 음성만 진폭을 절반으로 낮춤"
+    )
     args = parser.parse_args()
     try:
-        row, _, _ = run(args.case)
+        row, _, _ = run(args.case, soft=args.soft)
     except (OSError, ValueError, voice.InvalidTag, EOFError, voice.subprocess.SubprocessError):
         parser.exit(2, "시험이 완료되지 않았습니다. 자동 재시도하지 않습니다.\n")
     print(row)

@@ -150,7 +150,9 @@ int main() {
     soft += ms >= 0 && ms <= 1200;
   }
   std::cout << soft << " of 10 quiet voices noticed by 1.2 s\n";
-  assert(soft >= 6);
+  // Detect brief vowels even when adjacent consonants fall below the
+  // ordinary two-band threshold. Keep a margin for library differences.
+  assert(soft >= 9);
   // A missing follow-up may be a network failure. One inconclusive stop
   // must not disable detection of a nearby voice between syllables.
   unsigned recovered = 0, prompt = 0;
@@ -166,7 +168,7 @@ int main() {
     prompt += ms >= 0 && ms <= 1200;
   }
   std::cout << recovered << " of 24 quiet voices after one doubt, " << prompt << " by 1.2 s\n";
-  assert(recovered >= 21 && prompt >= 14);
+  assert(recovered >= 22 && prompt >= 16);
   for (unsigned seed = 31; seed <= 40; ++seed) {
     TalkOver ear;
     ear.expect(500);

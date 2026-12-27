@@ -73,6 +73,7 @@ class TalkOver final {
     tail_.fill(0);
     evidence_ = most_ = 0;
     strong_frames_ = broad_frames_ = voice_frames_ = 0;
+    partial_frames_ = separated_frames_ = 0;
     bass_tail_ = 0;
     // What fitted the end of the last answer very closely may be some samples off now.
     // The filter would take its own echo for somebody else's voice and stop learning.
@@ -115,7 +116,7 @@ class TalkOver final {
     rest_power_ += (now - rest_power_) / 8;
     loudest_ = std::max(now, loudest_ * 0.88F); // Syllables are far apart.
     far_power_ += (power(far_) - far_power_) / 8;
-    unsigned standing_out = 0, distinct = 0;
+    unsigned standing_out = 0, distinct = 0, partial = 0, separated = 0;
     bool upper = false;
     for (std::size_t b = 0; b < kBands; ++b) {
       tail_[b] = std::max(played[b], tail_[b] * settings_.tail);
@@ -128,6 +129,8 @@ class TalkOver final {
       if (heard[b] > threshold) ++standing_out;
       if (b && heard[b] > threshold) upper = true;
       if (heard[b] > 3.0F * threshold) ++distinct;
+      if (heard[b] > 0.75F * threshold) ++partial;
+      if (heard[b] > 2.0F * threshold) ++separated;
       lowest_[b] = std::min(lowest_[b], heard[b]);
       // Follow the usual rest, but another voice only slowly.
       if (played[b] > kSounding && tail_[b] <= played[b] * 1.01F) {
@@ -173,14 +176,25 @@ class TalkOver final {
     else voice_frames_ = (voice_frames_ << 1) | unsigned(voice);
     if (!settled || learning || motors_) {
       strong_frames_ = broad_frames_ = 0;
+      partial_frames_ = separated_frames_ = 0;
     } else {
       const bool clear = (distinct || bass) && now >= nearest_ * nearest_;
       strong_frames_ = (strong_frames_ << 1) | unsigned(clear);
       broad_frames_ = (broad_frames_ << 1) | unsigned(clear && ((bass && upper) || distinct >= settings_.bands));
+      // A quiet syllable can clear the echo in two bands for just the
+      // vowel. Count its shoulders only when the same block still has
+      // enough energy at the expected speaking distance.
+      const bool nearby = now >= nearest_ * nearest_;
+      partial_frames_ = (partial_frames_ << 1) | unsigned(nearby && partial >= settings_.bands);
+      separated_frames_ = (separated_frames_ << 1) | unsigned(nearby && separated >= settings_.bands);
     }
     const bool syllable = std::popcount(strong_frames_) >= 14 &&
                           std::popcount(broad_frames_) >= 5 + (enough_ - settings_.enough) / 2;
-    if (syllable) evidence_ = std::max(evidence_, enough_);
+    // Require a clear core and at least 90 ms of support, and wait
+    // at least 100 ms from onset. A short click cannot qualify alone.
+    const bool quiet = (partial_frames_ >> 10) && std::popcount(partial_frames_) >= 9 &&
+                       std::popcount(separated_frames_) >= 4 + (enough_ - settings_.enough) / 4;
+    if (syllable || quiet) evidence_ = std::max(evidence_, enough_);
     if (evidence_ > most_) {
       most_ = evidence_;
       most_rest_ = rest_power_;
@@ -197,7 +211,7 @@ class TalkOver final {
     // A current hit and another at least 100 ms earlier also rule out
     // a single short impulse without demanding nine consecutive hits.
     const bool sustained = std::popcount(voice_frames_) >= 9 || (voice && (voice_frames_ >> 10));
-    return evidence_ >= enough_ + caution && (syllable || sustained);
+    return evidence_ >= enough_ + caution && (syllable || sustained || quiet);
   }
 
   // Numbers for tuning: how close it came during this answer.
@@ -399,6 +413,7 @@ class TalkOver final {
   float loudest_ = 0, rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
   uint32_t strong_frames_ = 0, broad_frames_ = 0, voice_frames_ = 0;
+  uint32_t partial_frames_ = 0, separated_frames_ = 0;
   float bass_ratio_ = 0.01F, bass_tail_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;
