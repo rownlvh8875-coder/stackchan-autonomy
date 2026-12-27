@@ -696,6 +696,22 @@ void one_use_lead() {
   push(1, false);
   lead.seal(12);
   refuse(12);
+  // The first weak syllable predates the first clear vowel by 300 ms.
+  // Do not include an older, unrelated sound or lose the onset.
+  lead.begin();
+  for (int b = 1; b <= 80; ++b) push(b, b == 60);
+  lead.seal(12);
+  bool heard_first = false;
+  assert(lead.consume(12, [](size_t) {}, [&](auto block) {
+    assert(block.back() > 4 * 20);
+    heard_first |= block.back() == 4 * 30;
+    return true;
+  }) && heard_first && empty());
+  lead.begin();
+  push(1);
+  for (int b = 0; b < 25; ++b) push(1, false);
+  lead.seal(12);
+  refuse(12);
   lead.begin();
   for (int b = 1; b <= 150; ++b) push(b);
   lead.seal(12);

@@ -249,7 +249,10 @@ class TalkOver final {
         lead_->discontinuity();
         clean_blocks_ = 0;
       } else if (clean_blocks_ < 3) ++clean_blocks_;
-      else keep_voice(voice || distinct || (soft_bass && upper_hint));
+      // A cut may come from the masked vowel or quiet paths even if
+      // the two ordinary speech bands never clear the full threshold.
+      else keep_voice(voice || distinct || (soft_bass && (upper_hint || standing_out)) ||
+                      (partial >= settings_.bands && now >= nearest_ * nearest_));
     }
     // Quieter speakers sometimes surface only in two separate gaps.
     // A current hit and another at least 100 ms earlier also rule out

@@ -20,6 +20,9 @@ class InterruptionLead final {
   // Allow for the overlap-add window and filter delay inside the 1.2 s limit.
   static constexpr size_t kBlocks = kMaxMs / 10 - 2;
   static constexpr size_t kSamples = kHop * kBlocks;
+  // Match the detector's 320 ms evidence window plus a short unvoiced
+  // consonant. A masked vowel can be its first confident decision.
+  static constexpr size_t kOnsetBlocks = 37, kGapBlocks = 24;
 
   InterruptionLead() = default;
   InterruptionLead(const InterruptionLead&) = delete;
@@ -69,11 +72,11 @@ class InterruptionLead final {
     next_ = (next_ + 1) % kBlocks;
     used_ = std::min(kBlocks, used_ + 1);
     if (voice) {
-      if (!recent_) recent_ = std::min(used_, size_t{17});
+      if (!recent_) recent_ = std::min(used_, kOnsetBlocks);
       else recent_ = std::min(used_, recent_ + 1);
       gap_ = 0;
     } else if (recent_) {
-      recent_ = ++gap_ > 18 ? 0 : std::min(used_, recent_ + 1);
+      recent_ = ++gap_ > kGapBlocks ? 0 : std::min(used_, recent_ + 1);
     }
   }
 
