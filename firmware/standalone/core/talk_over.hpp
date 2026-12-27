@@ -112,13 +112,15 @@ class TalkOver final {
     rest_power_ += (now - rest_power_) / 8;
     loudest_ = std::max(now, loudest_ * 0.88F); // Syllables are far apart.
     far_power_ += (power(far_) - far_power_) / 8;
-    unsigned standing_out = 0;
+    unsigned standing_out = 0, distinct = 0;
     for (std::size_t b = 0; b < kBands; ++b) {
       tail_[b] = std::max(played[b], tail_[b] * settings_.tail);
       const float echo = left_[b] * tail_[b];
       if (sounding) usual_[b] += 0.01F * (echo - usual_[b]);
       const float noise = settings_.room * std::min(lowest_[b], before_[b]);
-      if (heard[b] > settings_.margin * echo + noise + settings_.share * usual_[b]) ++standing_out;
+      const float threshold = settings_.margin * echo + noise + settings_.share * usual_[b];
+      if (heard[b] > threshold) ++standing_out;
+      if (heard[b] > 3.0F * threshold) ++distinct;
       lowest_[b] = std::min(lowest_[b], heard[b]);
       // Follow the usual rest, but another voice only slowly.
       if (played[b] > kSounding && tail_[b] <= played[b] * 1.01F) {
@@ -145,7 +147,12 @@ class TalkOver final {
     // expected voice. Require energy in this block, not just a recent peak.
     const bool in_gap = settled &&
                         far_power_ < 36.0F * nearest_ * nearest_ && now >= nearest_ * nearest_;
-    const int gain = in_gap ? 6 : strong ? 3 : standing_out > settings_.bands ? 2 : 1;
+    // Voice energy can be clear in just two bands while the speaker masks
+    // the others. Reward sustained separation without lowering the floor.
+    const bool clear = settled && distinct >= settings_.bands &&
+                       now >= nearest_ * nearest_ && !motors_;
+    const int gain = in_gap ? 6 : strong || (clear && evidence_ >= 4) ? 3 :
+                     standing_out > settings_.bands || clear ? 2 : 1;
     if (motors_) evidence_ = 0;
     else evidence_ = voice ? evidence_ + gain : std::max(0, evidence_ - 1);
     if (learning || since_ < kFirstBlocks) evidence_ = 0;
@@ -156,8 +163,12 @@ class TalkOver final {
     }
     // The first moments of an answer are the hardest to judge: the filter still
     // finds its place.
-    if (since_ < kEarlyBlocks) ++since_;
-    return evidence_ >= enough_ + (since_ < kEarlyBlocks ? kEarlyCaution : 0);
+    // Ease out of start-up caution over 300 ms, rather than accepting a
+    // residual from the first second on a sudden threshold change.
+    constexpr unsigned settle = kEarlyBlocks + 2 * kEarlyCaution;
+    if (since_ < settle) ++since_;
+    const int caution = std::min(kEarlyCaution, static_cast<int>((settle-since_+1)/2));
+    return evidence_ >= enough_ + caution;
   }
 
   // Numbers for tuning: how close it came during this answer.
