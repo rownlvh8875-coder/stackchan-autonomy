@@ -128,10 +128,18 @@ bool import_key(const uint8_t* bytes, psa_key_usage_t use, psa_key_id_t& out) {
   return result == PSA_SUCCESS;
 }
 
+bool ready(LiveTalk& link, uint64_t earliest, const std::function<bool()>& allowed) {
+  return wait_ready(earliest, ms, []{vTaskDelay(pdMS_TO_TICKS(5));}, allowed,
+                    [&]{return link.usable();},
+                    [&]{return link.phase()==LiveTalk::Phase::open;});
+}
+
 Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool()>& allowed,
                uint64_t& next_at) {
   const auto budget = [&] { return ledger.standby_wait_seconds(std::time(nullptr)) == 0U; };
   peer.until = ms()+10000;
+  // R authorizes the paired laptop to fill the local buffer. On the first
+  // turn, overlap this transfer with the network task's isolated Live setup.
   peer.buf->plain[0]='R';
   if (!peer.write(1)) return Error::offline;
   if (peer.req.synthesizing) {
@@ -172,7 +180,7 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
   // The response clock starts at receipt of the complete authenticated question.
   // An already failed connection is skipped. The free-tier charge still precedes
   // the first audio and is never retried after it may have reached the service.
-  if (!link || !link->usable()) return Error::offline;
+  if (!link || !ready(*link,next_at,allowed)) return Error::offline;
   if (!budget() || !allowed()) return Error::limit;
   if (!ledger.charge_live(std::time(nullptr), allowed(), allowed())) return Error::limit;
   next_at = ms() + series_spacing_ms(peer.req.turns);
@@ -208,11 +216,8 @@ Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::f
   const auto began = ms();
   uint64_t next_at = 0;
   for (size_t i=0; i<peer.req.turns; ++i) {
-    if (session.talk) {
-      if (!wait_ready(next_at, ms, []{vTaskDelay(pdMS_TO_TICKS(10));}, allowed,
-                      [&]{return session.talk->usable();},
-                      [&]{return session.talk->phase()==LiveTalk::Phase::open;}))
-        return Error::offline;
+    if (session.talk && i) {
+      if (!ready(*session.talk,next_at,allowed)) return Error::offline;
       if (!budget()) return Error::limit;
     }
     if (!allowed() || ms()-began >= series_deadline_ms(peer.req.turns)) return Error::offline;
@@ -304,6 +309,9 @@ bool diagnostic_ready(int udp, unsigned station, unsigned mask, bool listening) 
   socklen_t len=sizeof(from);
   incoming.fd=accept(server,reinterpret_cast<sockaddr*>(&from),&len);
   if (incoming.fd < 0) return diagnostic;
+  const int immediate=1;
+  if (active==&peer)
+    (void)setsockopt(incoming.fd,IPPROTO_TCP,TCP_NODELAY,&immediate,sizeof(immediate));
   const timeval timeout{2,0};
   incoming.until=ms()+3000;
   if (from.sin_family==AF_INET && neighbor(ntohl(from.sin_addr.s_addr),station,mask) &&

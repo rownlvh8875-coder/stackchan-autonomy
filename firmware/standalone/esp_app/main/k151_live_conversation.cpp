@@ -47,7 +47,11 @@ K151LiveConversation::~K151LiveConversation() { (void)shutdown(); }
 bool K151LiveConversation::start(std::string model) {
   model_ = std::move(model);
   return talk_.prepare() &&
-         task_.start([](void* self) { return static_cast<LiveTalk*>(self)->work(); }, &talk_);
+         task_.start([](void* self) {
+           auto& service = *static_cast<K151LiveConversation*>(self);
+           service.link_.expire_ticket();
+           return service.talk_.work();
+         }, this);
 }
 
 void K151LiveConversation::question_opened(uint64_t now_ms, uint64_t unix_seconds) {

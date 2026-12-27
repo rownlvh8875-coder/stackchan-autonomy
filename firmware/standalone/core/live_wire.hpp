@@ -41,6 +41,9 @@ class LiveDecoder {
 };
 
 namespace livewire {
+inline constexpr char kDayUnits[] =
+    "기간을 말할 때 하루는 1일, 이틀은 2일, 사흘(사흘은, 사흘 동안)은 3일, 나흘은 4일, 닷새는 5일이다. "
+    "발음이 비슷한 '사흘'과 '사 일'을 구별한다.\n";
 inline constexpr std::string_view kActivityStart = R"({"realtimeInput":{"activityStart":{}}})";
 inline constexpr std::string_view kActivityEnd = R"({"realtimeInput":{"activityEnd":{}}})";
 inline constexpr std::size_t kMaxSetupBytes = 24 * 1024;

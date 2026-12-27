@@ -501,6 +501,7 @@ class GptAgent final {
         "사용자가 대화를 끝내자고 하면 짧게 인사하고 end_conversation을 부른다.\n"
         "움직이기, 전화, 기기 제어는 아직 할 수 없다. 했다고 말하지 않는다.\n"
         "한국 현재 시각: " + agent::korea_time(unix_seconds) + "\n";
+    text += livewire::kDayUnits;
     add_state(text, now_ms);
     if (!habits_.remember) text += "\n자동 저장은 꺼져 있다. 기존 메모를 바꿀 때도 명시적인 부탁이 필요하다.";
     if (!history_.empty())

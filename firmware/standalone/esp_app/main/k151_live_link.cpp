@@ -15,6 +15,9 @@
 #include <esp_timer.h>
 #include <esp_transport_ssl.h>
 #include <esp_transport_ws.h>
+#ifdef ESP_PLATFORM
+#include <lwip/sockets.h>
+#endif
 #include <utility>
 
 namespace stackchan::standalone {
@@ -34,19 +37,30 @@ bool ascii_key(std::string_view key) {
 } // namespace
 
 struct K151LiveLink::Socket {
-  esp_transport_handle_t tls = esp_transport_ssl_init();
+  // Reuse only the closed, fixed-host TLS transport. Every WebSocket, API
+  // header, decoder and conversation starts fresh, including after resumption.
+  explicit Socket(std::unique_ptr<Socket> previous)
+      : tls(previous ? std::exchange(previous->tls, nullptr) : esp_transport_ssl_init()),
+        expires(previous ? previous->expires : 0) {}
+  esp_transport_handle_t tls;
+  int64_t expires;
   esp_transport_handle_t ws = tls ? esp_transport_ws_init(tls) : nullptr;
   std::array<uint8_t, 1024> chunk{};
   std::string outgoing;
   std::size_t frame_left = 0;
   bool continuation = false;
   int64_t handed_over = 0; // When the latest message was passed on, or 0.
-  ~Socket() {
+  void disconnect() {
     wipe_audio_bytes(chunk);
     if (ws) {
       (void)esp_transport_close(ws);
       (void)esp_transport_destroy(ws);
+      ws = nullptr;
     }
+    std::string{}.swap(outgoing);
+  }
+  ~Socket() {
+    disconnect();
     if (tls) (void)esp_transport_destroy(tls);
   }
 };
@@ -60,27 +74,35 @@ bool K151LiveLink::allowed() const {
   return owner_.load() && consent_.load() && !stop_.load() && network_.live_network_ready();
 }
 
+void K151LiveLink::expire_ticket() {
+  if (saved_ && (esp_timer_get_time() >= saved_->expires || !owner_.load() ||
+                 !consent_.load() || stop_.load())) saved_.reset();
+}
+
 bool K151LiveLink::open() {
   close();
+  expire_ticket();
   EphemeralApiKey key;
   if (!allowed() || !network_.copy_api_key(key) || !ascii_key(key.view())) return false;
-  auto socket = std::make_unique<Socket>();
-  if (!socket->ws) return false;
-  esp_transport_ssl_crt_bundle_attach(socket->tls, esp_crt_bundle_attach);
-  // In a header, never in the address.
-  std::string header = "x-goog-api-key: ";
-  header.append(key.view()).append("\r\n");
-  esp_transport_ws_config_t config{};
-  config.ws_path = kPath;
-  config.headers = header.c_str();
-  config.propagate_control_frames = true;
-  const bool configured = esp_transport_ws_set_config(socket->ws, &config) == ESP_OK;
-  wipe_audio_bytes({reinterpret_cast<uint8_t*>(header.data()), header.size()});
-  if (!configured) return false;
   prepare_connection(kHost);
   int connected = -1;
+  std::unique_ptr<Socket> socket;
   for (int attempt = 0; attempt < kConnectAttempts && connected != 0 && allowed(); ++attempt) {
-    if (attempt > 0) (void)esp_transport_close(socket->ws);
+    // A failed resumption is discarded. A retry does a full, verified handshake.
+    socket.reset();
+    expire_ticket();
+    socket = std::make_unique<Socket>(std::move(saved_));
+    if (!socket->ws) return false;
+    esp_transport_ssl_crt_bundle_attach(socket->tls, esp_crt_bundle_attach);
+    std::string header = "x-goog-api-key: ";
+    header.append(key.view()).append("\r\n");
+    esp_transport_ws_config_t config{};
+    config.ws_path = kPath;
+    config.headers = header.c_str();
+    config.propagate_control_frames = true;
+    const bool configured = esp_transport_ws_set_config(socket->ws, &config) == ESP_OK;
+    wipe_audio_bytes({reinterpret_cast<uint8_t*>(header.data()), header.size()});
+    if (!configured) return false;
     const auto started = esp_timer_get_time();
     connected = esp_transport_connect(socket->ws, kHost, 443, kConnectTimeoutMs);
     TurnTrace::set(TurnTrace::Part::connect_ms, elapsed_ms_since(started));
@@ -90,11 +112,27 @@ bool K151LiveLink::open() {
     note_connection_error(esp_transport_get_error_handle(socket->tls));
     if (esp_transport_ws_get_upgrade_request_status(socket->ws) > 0) break;
   }
+  if (!socket) return false;
   const int status = esp_transport_ws_get_upgrade_request_status(socket->ws);
   TurnTrace::set(TurnTrace::Part::http, static_cast<uint32_t>(std::max(status, 0)));
   model_check_.store(model_access_denied(status));
   const bool cleared = esp_transport_ws_set_headers(socket->ws, nullptr) == ESP_OK;
   if (connected != 0 || status != 101 || !cleared || !allowed()) return false;
+#ifdef ESP_PLATFORM
+  // The WebSocket header and payload are separate writes. Do not make the
+  // short setup or end-of-speech message wait on the header's TCP ACK.
+  const int fd = esp_transport_get_socket(socket->tls);
+  const int immediate = 1;
+  if (fd >= 0) (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &immediate, sizeof(immediate));
+#endif
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+  // SAVE can succeed without a usable ticket. USE must also succeed. Keep
+  // a non-sliding five-minute lifetime measured from the full handshake.
+  if (!socket->expires &&
+      esp_transport_ssl_session_ticket_operation(socket->tls, ESP_TRANSPORT_SESSION_TICKET_SAVE) == ESP_OK &&
+      esp_transport_ssl_session_ticket_operation(socket->tls, ESP_TRANSPORT_SESSION_TICKET_USE) == ESP_OK)
+    socket->expires = esp_timer_get_time() + 300'000'000LL;
+#endif
   socket_ = std::move(socket);
   return true;
 }
@@ -166,7 +204,13 @@ LiveLink::Read K151LiveLink::read(std::vector<uint8_t>& message, unsigned wait_m
   return Read::lost;
 }
 
-void K151LiveLink::close() { socket_.reset(); }
+void K151LiveLink::close() {
+  if (socket_ && socket_->expires && allowed() && esp_timer_get_time() < socket_->expires) {
+    socket_->disconnect();
+    saved_ = std::move(socket_);
+  }
+  socket_.reset();
+}
 
 std::optional<std::string> K151LiveLink::look_up(const LiveCall& call) const {
   if (call.name != "get_weather") return std::nullopt;

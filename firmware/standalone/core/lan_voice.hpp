@@ -20,7 +20,7 @@ inline constexpr uint64_t series_deadline_ms(size_t turns) {
   return turns <= 8 ? 120000 : 240000;
 }
 
-// Only accept a question on a usable session with acknowledged setup.
+// Only forward a question on a usable session with acknowledged setup.
 // No unanswered wake-up prompts or audio are used to prime the service.
 template<class Clock, class Pause, class Allowed, class Usable, class Open>
 bool wait_ready(uint64_t earliest, Clock now, Pause pause, Allowed allowed, Usable usable, Open open) {
@@ -65,8 +65,9 @@ struct Request {
 
 inline std::string isolated_setup(std::string_view model) {
   return livewire::setup(model, "Puck",
-      "너는 자비스야. 들은 질문에 정확하고 친근하게 한국어 한두 문장으로 짧게 대답해. "
-      "기기를 조작하거나 메모를 변경할 수 없어. 동작을 했다고 말하지 마.", {});
+      std::string("너는 자비스야. 들은 질문에 정확하고 친근하게 한국어 한두 문장으로 짧게 대답해. "
+                  "기기를 조작하거나 메모를 변경할 수 없어. 동작을 했다고 말하지 마.\n") +
+      livewire::kDayUnits, {});
 }
 
 // Drain the answer while it arrives. Finish only after turnComplete AND the last

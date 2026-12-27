@@ -23,6 +23,11 @@ struct Frame {
   int declared = -1;
 };
 esp_transport tls, ws;
+int64_t clock_us = 1;
+int fresh = 0, upgrades = 0;
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+bool ticket_available = false;
+#endif
 esp_http_client http;
 std::vector<Frame> frames;
 std::size_t at = 0;
@@ -47,10 +52,17 @@ void reset(std::vector<Frame> next) {
 }
 
 extern "C" {
-int64_t esp_timer_get_time() { return 1; }
+int64_t esp_timer_get_time() { return clock_us; }
 esp_err_t esp_crt_bundle_attach(void*) { return ESP_OK; }
-esp_transport_handle_t esp_transport_ssl_init() { return &tls; }
-esp_transport_handle_t esp_transport_ws_init(esp_transport_handle_t parent) { assert(parent == &tls); return &ws; }
+esp_transport_handle_t esp_transport_ssl_init() { ++fresh; return &tls; }
+esp_transport_handle_t esp_transport_ws_init(esp_transport_handle_t parent) { assert(parent == &tls); ++upgrades; return &ws; }
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+esp_err_t esp_transport_ssl_session_ticket_operation(esp_transport_handle_t handle,
+                                                      esp_transport_session_ticket_operation_t op) {
+  assert(handle == &tls);
+  return op == ESP_TRANSPORT_SESSION_TICKET_SAVE || ticket_available ? ESP_OK : -1;
+}
+#endif
 void esp_transport_ssl_crt_bundle_attach(esp_transport_handle_t, esp_err_t (*)(void*)) {}
 esp_err_t esp_transport_ws_set_config(esp_transport_handle_t, const esp_transport_ws_config_t* config) {
   // The key is never part of the address.
@@ -235,4 +247,30 @@ int main() {
   decoder();
   setup_is_json();
   link();
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+  reset({});
+  K151WifiTimePort network;
+  K151LiveLink test(network, consent, owner, stop);
+  ticket_available = true;
+  fresh = upgrades = 0;
+  assert(test.open());
+  test.close();
+  assert(closes == 1 && destroys == 1 && !test.send("x"));
+  clock_us += 299'000'000;
+  assert(test.open() && fresh == 1 && upgrades == 2);
+  test.close();
+  clock_us += 1'000'000;
+  test.expire_ticket();
+  assert(destroys == 3); // Each WebSocket plus the expired TLS transport.
+  assert(test.open() && fresh == 2);
+  test.close();
+  lost_connects = connects + 1;
+  assert(test.open() && fresh == 3 && upgrades == 5);
+  test.close();
+  consent = false;
+  test.expire_ticket();
+  assert(!test.open());
+  consent = true;
+  assert(test.open() && fresh == 4);
+#endif
 }

@@ -10,7 +10,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_live_link_and_decoder(tmp_path):
+@pytest.mark.parametrize("tickets", [False, True])
+def test_live_link_and_decoder(tmp_path, tickets):
     compiler, header = shutil.which("g++"), Path("/usr/include/cjson/cJSON.h")
     if compiler is None or not header.is_file():
         pytest.skip("g++ and system libcjson-dev required")
@@ -29,6 +30,7 @@ def test_live_link_and_decoder(tmp_path):
     built = subprocess.run(
         [compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pedantic"]
         + ["-Wno-missing-field-initializers"]
+        + ["-DCONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=1"] * tickets
         + [part for folder in folders for part in ("-I", str(folder))]
         + [
             str(ROOT / "esp_app/main" / name)

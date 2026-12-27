@@ -208,8 +208,8 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
         if ch.receive(time.monotonic() + 10) != b"R":
             raise ValueError("인증된 준비 응답이 없습니다.")
         if spoken:
-            # Synthesis can finish while the robot waits for setupComplete.
-            # Never transmit the length or any PCM before authenticated readiness.
+            # R confirms local admission. The robot may still be opening Live.
+            # Only the robot forwards the complete question after setupComplete.
             pcm = spoken.materialize()
             ch.send(struct.pack("!I", len(pcm) // 2))
         # Avoid bursting an entire utterance into the ESP32 TCP receive window.

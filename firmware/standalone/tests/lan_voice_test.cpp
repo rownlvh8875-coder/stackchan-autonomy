@@ -39,6 +39,8 @@ int main() {
   const auto json = isolated_setup("gemini-live");
   assert(json.starts_with("{\"setup\":") && json.ends_with("}}}}"));
   assert(json.find("functionDeclarations")==std::string::npos);
+  assert(json.find("사흘")!=std::string::npos && json.find("3일")!=std::string::npos);
+  assert(json.find("나흘은 4일")!=std::string::npos);
   assert(json.find("outputAudioTranscription")!=std::string::npos);
   assert(livewire::setup("gemini-live","Puck","prompt","[]").ends_with("\"tools\":[{\"functionDeclarations\":[]}]}}"));
   Request request;

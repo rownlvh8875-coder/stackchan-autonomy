@@ -23,6 +23,7 @@ class K151LiveLink final : public LiveLink {
   bool send(std::string_view text) override;
   Read read(std::vector<uint8_t>& message, unsigned wait_ms) override;
   void close() override;
+  void expire_ticket(); // Network task only, also while idle.
   // Coordinates of a town only. Empty for every other call.
   std::optional<std::string> look_up(const LiveCall& call) const;
   // The service refused the key or the model.
@@ -36,6 +37,7 @@ class K151LiveLink final : public LiveLink {
   const std::atomic_bool& owner_;
   const std::atomic_bool& stop_;
   std::unique_ptr<Socket> socket_;
+  std::unique_ptr<Socket> saved_;
   std::atomic_bool model_check_{false};
 };
 

@@ -259,6 +259,8 @@ static void talks_first() {
   assert(has(*a.live_setup("gemini-4-live", "Puck", 6000, kNow), "너: 수영은 어땠어요?"));
   // On a slow link it speaks less.
   assert(has(*a.live_setup("gemini-4-live", "Puck", 6000, kNow), "120자까지"));
+  assert(has(*a.live_setup("gemini-4-live", "Puck", 6000, kNow), "사흘"));
+  assert(has(*a.live_setup("gemini-4-live", "Puck", 6000, kNow, true), "나흘은 4일"));
   assert(has(*a.live_setup("gemini-4-live", "Puck", 6000, kNow, true), "60자를 넘기지"));
   a.live_spoke_first("", 7000);
   assert(!a.conversation_open() && a.turns() == 1);
