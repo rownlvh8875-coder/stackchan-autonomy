@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 PORT = 45152
 KEY = diag.HERE / "private" / "k151-voice.key"
+LOCAL_TTS = diag.HERE / "local_tts.exe"
 RATE = 24000
 MAX_FRAME = 4096
 MAX_QUESTION = RATE * 8
@@ -84,14 +85,19 @@ def validate(text):
 
 def synthesize(text):
     validate(text)
+    # Either path uses System.Speech with the same voice, rate and PCM format.
+    # Never look for a helper on PATH or in the current working directory.
+    command = [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        base64.b64encode(SPEECH.encode("utf-16le")).decode("ascii"),
+    ]
+    if LOCAL_TTS.is_file():
+        command = [str(LOCAL_TTS)]
     result = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            base64.b64encode(SPEECH.encode("utf-16le")).decode("ascii"),
-        ],
+        command,
         input=base64.b64encode(text.encode("utf-8")) + b"\n",
         capture_output=True,
         timeout=25,
@@ -222,10 +228,10 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
         raise NotSubmitted("질문을 보내기 전에 무선 연결이 끊어졌습니다.") from exc
     # A failed sendall of the last block is ambiguous. Never replay on that path.
     ch.send(pcm[last:])
-    sent = time.monotonic()
+    sent = time.perf_counter()
     arrival = None
     total_first = 0
-    deadline = sent + 48
+    deadline = time.monotonic() + 48
     audio = bytearray()
     while True:
         frame = ch.receive(deadline)
@@ -234,7 +240,7 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
             if len(audio) > MAX_ANSWER * 2:
                 raise ValueError("답변이 너무 깁니다.")
             if arrival is None:
-                received = time.monotonic()
+                received = time.perf_counter()
                 arrival = round((received - sent) * 1000)
                 if spoken and spoken.started is not None:
                     total_first = round((received - spoken.started) * 1000)
@@ -258,8 +264,8 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
 
 
 def ask_text(text, on_audio=None):
+    started = time.perf_counter()
     validate(text)
-    started = time.monotonic()
     with ThreadPoolExecutor(max_workers=1) as pool:
         return ask(Spoken(text, on_audio, pending=pool.submit(synthesize, text), started=started))
 
@@ -283,12 +289,12 @@ def attempt(pcm, echo, pair, lan, *, spacing):
 
 def ask_series(texts):
     """One bounded test series. Prepare only the next known prompt, locally."""
+    started = time.perf_counter()
     if isinstance(texts, str) or not 2 <= len(texts) <= 20:
         raise ValueError("연속 시험은 2~20문항만 가능합니다.")
     texts = tuple(texts)
     for text in texts:
         validate(text)
-    started = time.monotonic()
     pair = keys()
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(synthesize, texts[0])
@@ -310,7 +316,7 @@ def _series(sock, pair, texts, pool, pending, started):
         pending = None
         following = texts[i + 1] if i + 1 < len(texts) else None
         yield exchange(sock, pair, spoken, False, spacing=0.006, channel=channel)
-        started = time.monotonic()
+        started = time.perf_counter()
 
 
 @contextmanager

@@ -183,6 +183,28 @@ def test_retry_before_charge_only(client, monkeypatch, mode):
         assert len(trials) == (2 if mode == "again" else 1)
 
 
+@pytest.mark.parametrize("helper", [True, False])
+def test_speech_engine_input_and_pcm(client, monkeypatch, tmp_path, helper):
+    import base64
+    from types import SimpleNamespace
+
+    tool = tmp_path / "local_tts.exe"
+    if helper:
+        tool.touch()
+    monkeypatch.setattr(client, "LOCAL_TTS", tool)
+    text = "그럼 사흘은 몇 시간이야?"
+    pcm = b"ab" * 7200
+
+    def run(command, *, input, **kwargs):
+        assert command[0] == (str(tool) if helper else "powershell.exe")
+        assert all(text not in arg for arg in command)
+        assert base64.b64decode(input).decode("utf8") == text
+        return SimpleNamespace(returncode=0, stdout=base64.b64encode(pcm))
+
+    monkeypatch.setattr(client.subprocess, "run", run)
+    assert client.synthesize(text) == pcm
+
+
 def test_synthesis_after_authenticated_ready(client, monkeypatch):
     dev = Device(client, "S")
     pcm = b"ab" * 7200
