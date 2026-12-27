@@ -170,6 +170,22 @@ class LiveTalk final {
     if (turn_ == Turn::hearing) turn_ = Turn::waiting;
     end_wanted_ = turn_ == Turn::waiting;
   }
+  // Complete, preconverted LAN question only, after admission and durable
+  // charge. Do not expose the start marker before the entire PCM is queued.
+  bool submit_recording(std::span<const int16_t> pcm16k) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (phase_ != Phase::open || close_wanted_ || small_ || pcm16k.empty() ||
+        pcm16k.size() % 160 || pcm16k.size() > kQuestionSamples ||
+        (turn_ != Turn::none && turn_ != Turn::done)) return false;
+    end_turn(Turn::waiting);
+    if (!question_.push(pcm16k)) {
+      turn_ = Turn::failed;
+      return false;
+    }
+    if (!batch_) batch_.reset(new (std::nothrow) int16_t[kBatchSamples]);
+    recorded_ = start_wanted_ = end_wanted_ = true;
+    return true;
+  }
   // The owner goes on after end_question(). The answer so far is forgotten, and
   // what was heard stays part of the question.
   void resume_question() {
@@ -300,8 +316,8 @@ class LiveTalk final {
 
   // Empty when the link failed; otherwise whether something was sent.
   std::optional<bool> send_next() {
-    std::array<int16_t, kSendSamples> pcm{};
-    ScopedPcmWipe clear{pcm};
+    std::array<int16_t, kSendSamples> local{};
+    std::span<int16_t> pcm = local;
     std::size_t samples = 0;
     std::string reply;
     bool start = false, end = false;
@@ -315,6 +331,7 @@ class LiveTalk final {
         reply.swap(text_);
       } else if (turn_ == Turn::hearing || turn_ == Turn::waiting) {
         start = std::exchange(start_wanted_, false);
+        if (recorded_ && batch_) pcm = {batch_.get(), kBatchSamples};
         if (!start && (question_.count() >= pcm.size() || end_wanted_)) samples = question_.pop(pcm);
         end = !start && end_wanted_ && question_.count() == 0;
         if (end) {
@@ -323,6 +340,7 @@ class LiveTalk final {
         }
       }
     }
+    ScopedPcmWipe clear{pcm.first(samples)};
     if (!reply.empty()) {
       const bool sent = link_.send(reply);
       wipe(reply);
@@ -437,6 +455,7 @@ class LiveTalk final {
     text_.clear();
     wipe_text();
     start_wanted_ = end_wanted_ = called_ = alive_ = false;
+    recorded_ = false;
     messages_ = 0;
     voiced_ = false;
   }
@@ -478,6 +497,11 @@ class LiveTalk final {
   Turn turn_ = Turn::none;
   std::string setup_, text_, heard_, said_;
   bool small_wanted_ = false;
+  // 300 ms fits one TLS record after encoding. Keep the 100 ms microphone
+  // path and the original stack size. Allocation failure uses that same size.
+  static constexpr size_t kBatchSamples = 3 * kSendSamples;
+  std::unique_ptr<int16_t[]> batch_;
+  bool recorded_ = false;
   bool open_wanted_ = false, close_wanted_ = false;
   bool start_wanted_ = false, end_wanted_ = false, called_ = false, going_away_ = false, alive_ = false;
   // An answer was talked over, and its end has not arrived. A question goes on.

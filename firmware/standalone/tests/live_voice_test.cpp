@@ -886,6 +886,26 @@ void weak_link() {
 }
 
 void wire() {
+  ScriptedLink link;
+  WordDecoder decoder;
+  LiveTalk talk(link,decoder);
+  std::vector<int16_t> recording(4800+160,42);
+  assert(talk.prepare() && !talk.submit_recording(recording));
+  talk.open(livewire::setup("model","Puck","prompt",""));
+  assert(talk.work() && !talk.submit_recording(recording));
+  assert(talk.work() && talk.phase()==LiveTalk::Phase::open);
+  assert(!talk.submit_recording({}) && !talk.submit_recording(std::span(recording).first(239)));
+  assert(talk.submit_recording(recording) && !talk.submit_recording(recording));
+  for (int i=0;i<3;++i) assert(talk.work());
+  assert(link.sent.size()==5 && link.sent[1]==livewire::kActivityStart &&
+         link.sent[4]==livewire::kActivityEnd);
+  std::string check;
+  livewire::audio_message(check,std::span(recording).first(4800));
+  assert(link.sent[2]==check);
+  livewire::audio_message(check,std::span(recording).last(160));
+  assert(link.sent[3]==check);
+  talk.close();
+  assert(!talk.submit_recording(recording));
   std::string out;
   const int16_t pcm[]{1, -2, 300};
   livewire::audio_message(out, pcm);
