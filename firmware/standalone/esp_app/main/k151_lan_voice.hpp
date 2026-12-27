@@ -9,6 +9,12 @@ void stop();
 bool diagnostic_ready(int udp, unsigned station, unsigned mask, bool listening);
 bool pending();
 void reject();
-void run(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed);
+struct OverPlayback {
+  VoiceSpeakerPort& speaker;
+  std::function<bool()> interrupted;
+  std::function<bool()> show_playing;
+};
+void run(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed,
+         OverPlayback output);
 }
 #endif

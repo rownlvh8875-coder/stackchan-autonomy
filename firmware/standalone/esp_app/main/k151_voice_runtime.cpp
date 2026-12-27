@@ -264,7 +264,8 @@ NativeVoiceStep K151VoiceRuntime::poll() {
             lan::voice::run(*live_, ledger_, [this] {
               return authorized() && !busy_.load() && audio_.state() == AudioState::idle &&
                      !audio_.stopped() && !ledger_.fatal() && network_.live_network_ready();
-            });
+            }, {speaker_, [this]{ return codec_.talked_over(); },
+                 [this]{ return publish_status(K151VoiceStatus::playing); }});
           }
         }
 #endif

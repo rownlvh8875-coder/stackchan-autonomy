@@ -1,0 +1,103 @@
+"""One paired K151 speaker interruption test. No laptop audio devices or recordings."""
+
+import argparse
+import re
+import struct
+import time
+
+import lan_voice as voice
+
+STORY = "옛날이야기 하나 해 줘."
+MOON = "달은 왜 모양이 바뀌는지 자세히 설명해 줘."
+CASES = (
+    (MOON, "", ""),
+    (STORY, "아니 그거 말고, 대한민국의 수도는 어디야?", r"서울"),
+    (MOON, "아니 그거 말고, 이 더하기 삼은 얼마야?", r"다섯|오예요|오입니다|5"),
+    (STORY, "잠깐만, 그만해.", r"알겠|그만|멈|중단|네[,.!]|그럴게"),
+    (MOON, "아니 그거 말고, 사흘은 몇 시간이야?", r"72|일흔두|칠십이"),
+    (STORY, "아니 그거 말고, 지구의 자연 위성은 뭐야?", r"달"),
+)
+KEYS = (
+    "case natural stopped first_ms left_ms fired blocks evidence needed overlap "
+    "stop_ms tail_ms answered reply_ms self_stop error used"
+).split()
+REPORT = struct.Struct("!c17IHH")
+
+
+def decode(data, number):
+    if len(data) < REPORT.size:
+        raise ValueError("불완전한 시험 결과입니다.")
+    tag, *values, heard, said = REPORT.unpack_from(data)
+    if tag != b"J" or values[0] != number or len(data) != REPORT.size + heard + said:
+        raise ValueError("시험 번호 또는 결과 길이가 다릅니다.")
+    row = dict(zip(KEYS, values, strict=True))
+    body = data[REPORT.size :]
+    question = body[:heard].decode("utf8")
+    reply = body[heard:].decode("utf8")
+    row["correct"] = int(
+        number > 0
+        and row["stopped"] == row["answered"] == 1
+        and row["fired"] > 0
+        and row["overlap"] >= 2
+        and row["left_ms"] >= 100
+        and row["tail_ms"] >= 100
+        and row["reply_ms"] >= 100
+        and not row["self_stop"]
+        and not row["error"]
+        and bool(re.search(CASES[number][2], re.sub(r"\s+", "", reply)))
+    )
+    return row, question, reply
+
+
+def run(number):
+    if number not in range(len(CASES)) or not voice.playable(time.time(), 120):
+        raise ValueError("시험 번호 또는 한국시간 09~21시 재생 범위를 확인하세요.")
+    prompt, change, _ = CASES[number]
+    first = voice.synthesize(prompt)
+    cut = voice.synthesize(change) if change else b""
+    pair = voice.keys()
+    with voice.connect(voice.diag.wifi()) as sock:
+        channel = voice.Channel(sock, pair)
+        channel.send(struct.pack("!cII", b"I", int(time.time()), number))
+        if channel.receive(time.monotonic() + 6) != b"R":
+            raise ValueError("시험 준비 확인 실패")
+        channel.send(struct.pack("!II", len(first) // 2, len(cut) // 2))
+        pcm = first + cut
+        for at in range(0, len(pcm), voice.MAX_FRAME):
+            channel.send(pcm[at : at + voice.MAX_FRAME])
+            time.sleep(0.006)
+        deadline = time.monotonic() + 126
+        played = 0
+        while True:
+            data = channel.receive(deadline)
+            if data[:1] == b"J":
+                row, question, reply = decode(data, number)
+                if not played or (row["answered"] and played != 2):
+                    raise ValueError("재생 확인 횟수가 다릅니다.")
+                return row, question, reply
+            if (
+                data != bytes((ord("V"), played + 1))
+                or played >= (2 if number else 1)
+                or not voice.playable(time.time(), 30)
+            ):
+                raise ValueError("재생 순서 또는 시간 확인 실패")
+            played += 1
+            channel.send(bytes((ord("Y"), played)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", type=int, choices=range(len(CASES)))
+    parser.add_argument("--robot-speaker", action="store_true", required=True)
+    args = parser.parse_args()
+    try:
+        row, _, _ = run(args.case)
+    except (OSError, ValueError, voice.InvalidTag, EOFError, voice.subprocess.SubprocessError):
+        parser.exit(2, "시험이 완료되지 않았습니다. 자동 재시도하지 않습니다.\n")
+    print(row)
+    if not (row["correct"] if args.case else row["natural"] and not row["fired"]):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

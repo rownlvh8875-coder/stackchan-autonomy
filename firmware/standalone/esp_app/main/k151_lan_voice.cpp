@@ -3,6 +3,8 @@
 #include "k151_lan_update.hpp"
 #ifdef STACKCHAN_K151_LAN_VOICE
 #include "lan_voice.hpp"
+#include "k151_talk_over.hpp"
+#include "over_trace.hpp"
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -195,6 +197,168 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
   return answer(talk,peer,start,ms,[]{ vTaskDelay(pdMS_TO_TICKS(5)); },allowed);
 }
 
+// Separate, explicit I-mode. Never accept raw audio as speaker output.
+// Play only Live responses, through the owner's ordinary guarded speaker.
+struct OverSource final : PcmSource {
+  LiveTalk& talk;
+  const OverPlayback& output;
+  size_t played = 0, pending = 0, gaps = 0, silent = 0;
+  bool stopped = false, complete = false, audible = false;
+  OverSource(LiveTalk& t, const OverPlayback& o) : talk(t), output(o) {}
+  Block next(std::span<int16_t> block) override {
+    const auto turn = talk.turn();
+    const auto buffered = talk.buffered();
+    if (turn != LiveTalk::Turn::waiting && turn != LiveTalk::Turn::done) return Block::end;
+    if (turn == LiveTalk::Turn::done && !buffered) {
+      complete = true;
+      return Block::end;
+    }
+    if (output.interrupted()) {
+      stopped = true;
+      pending = buffered;
+      return Block::end;
+    }
+    if (played+gaps >= max_answer) return Block::end;
+    if (buffered < block.size() && turn != LiveTalk::Turn::done) {
+      gaps += block.size();
+      silent += block.size();
+      return silent >= 24000*3 ? Block::end : Block::gap;
+    }
+    silent = 0;
+    const auto n = talk.read(block);
+    if (!n) return Block::end;
+    played += n;
+    audible |= std::any_of(block.begin(),block.end(),[](int16_t v){return v>96 || v< -96;});
+    return Block::sound;
+  }
+};
+
+struct Played {
+  bool complete = false, cut = false;
+  uint32_t duration = 0, pending = 0, fired = 0, blocks = 0, peak = 0, needed = 0;
+  uint64_t quiet = 0;
+};
+
+bool confirm_sound(unsigned index, const std::function<bool()>& allowed) {
+  if (!allowed() || !sound_window(std::time(nullptr))) return false;
+  peer.until = ms()+2500;
+  auto* p = peer.buf->plain.data();
+  p[0]='V'; p[1]=uint8_t(index);
+  return peer.write(2) && peer.receive()==2 && p[0]=='Y' && p[1]==index &&
+         ms()<peer.until && allowed() && sound_window(std::time(nullptr));
+}
+
+Error over_test(K151LiveConversation& live, PersistentGuard& ledger,
+                const std::function<bool()>& allowed, const OverPlayback& output) {
+  const auto active = [&] { return allowed() && sound_window(std::time(nullptr)); };
+  const unsigned id = peer.req.scenario;
+  if (!active() || !live.wireless_idle() || ms()>=peer.until) return Error::busy;
+  if (ledger.standby_wait_seconds(std::time(nullptr))!=0U) return Error::limit;
+  peer.until=ms()+12000;
+  peer.buf->plain[0]='R';
+  if (!peer.write(1) || peer.receive()!=8) return Error::input;
+  const auto* sizes=peer.buf->plain.data();
+  const size_t first=get32(sizes), second=get32(sizes+4);
+  if (!Request::valid_length(first) || (id ? !Request::valid_length(second) : second!=0))
+    return Error::input;
+  std::unique_ptr<int16_t, decltype(&heap_caps_free)> storage(
+    static_cast<int16_t*>(heap_caps_calloc(first+second,sizeof(int16_t),caps)), &heap_caps_free);
+  if (!storage) return Error::resources;
+  std::span<int16_t> data(storage.get(),first+second);
+  ScopedPcmWipe clear{data};
+  auto* bytes=reinterpret_cast<uint8_t*>(data.data());
+  for (size_t offset=0;offset<data.size_bytes();) {
+    if (!active()) return Error::offline;
+    const size_t n=peer.receive();
+    if (n!=std::min(max_frame,data.size_bytes()-offset)) return Error::input;
+    std::memcpy(bytes+offset,peer.buf->plain.data(),n);
+    offset+=n;
+  }
+  auto& talk=live.wireless_talk();
+  const auto open = [&](std::span<const int16_t> pcm) -> Error {
+    if (std::none_of(pcm.begin(),pcm.end(),[](int16_t v){return v>64 || v< -64;})) return Error::input;
+    const auto until=ms()+6000;
+    while (active() && live.connected() && ms()<until) vTaskDelay(pdMS_TO_TICKS(10));
+    if (!active() || !live.wireless_idle()) return Error::offline;
+    auto setup=isolated_setup(live.wireless_model());
+    if (setup.empty() || ledger.standby_wait_seconds(std::time(nullptr))!=0U) return Error::limit;
+    talk.prefer_small(false);
+    talk.open(std::move(setup));
+    if (!ready(talk,0,active) || !active()) return Error::offline;
+    if (!ledger.charge_live(std::time(nullptr),active(),active())) return Error::limit;
+    peer.used=ledger.live_questions();
+    if (!active()) return Error::offline;
+    talk.begin_question();
+    talk.hear(pcm);
+    talk.end_question();
+    const auto deadline=ms()+20000;
+    while (active() && ms()<deadline) {
+      const auto state=talk.turn();
+      if (state!=LiveTalk::Turn::waiting && state!=LiveTalk::Turn::done) return Error::offline;
+      if (talk.buffered()>=6000 || (state==LiveTalk::Turn::done && talk.buffered()>=2400))
+        return Error::ok;
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    return Error::short_answer;
+  };
+  const auto play = [&](unsigned index,OverInput* mix,Played& stats) -> Error {
+    if (!confirm_sound(index,allowed) || !output.show_playing() || !active()) return Error::offline;
+    OverSource source(talk,output);
+    using P=OverTrace::Part;
+    const auto before=OverTrace::get(P::answer);
+    K151OverScope injection(mix);
+    const auto done=output.speaker.play_source24k(source,ms());
+    if (!done.complete || !allowed()) return Error::offline;
+    stats.quiet=done.finished_ms;
+    stats.duration=source.played/24;
+    stats.pending=source.pending/24;
+    stats.fired=OverTrace::get(P::fired);
+    stats.blocks=OverTrace::get(P::blocks);
+    stats.peak=OverTrace::get(P::most);
+    stats.needed=OverTrace::get(P::enough);
+    if (OverTrace::get(P::answer)==before || !OverTrace::get(P::open) ||
+        !stats.blocks || !OverTrace::get(P::speaker) || !OverTrace::get(P::mic) ||
+        !source.audible) return Error::short_answer;
+    stats.complete=source.complete && !stats.fired && stats.duration>=100;
+    stats.cut=source.stopped && stats.fired && source.pending>=2400;
+    return Error::ok;
+  };
+  struct Close { LiveTalk& link; ~Close(){link.close();} } guard{talk};
+  OverInput trial{data.subspan(first), id>=4 ? 210U : 160U};
+  Played a,b;
+  if (const auto e=open(data.first(first));e!=Error::ok) return e;
+  if (const auto e=play(1,id ? &trial : nullptr,a);e!=Error::ok) return e;
+  talk.close();
+  const bool hit=id && a.cut && trial.started && trial.overlap>=2;
+  const auto tail=hit ? trial.remaining(a.quiet) : std::span<const int16_t>{};
+  std::string heard,said;
+  Error follow=Error::ok;
+  if (!tail.empty()) {
+    follow=open(tail);
+    if (follow==Error::ok) follow=play(2,nullptr,b);
+    if (follow==Error::ok) {heard=talk.heard();said=talk.said();}
+  }
+  talk.close();
+  const auto delay=trial.started && trial.started<=a.quiet ? a.quiet-trial.started : 0;
+  const uint32_t values[]{id,a.complete,hit,a.duration,a.pending,a.fired,a.blocks,a.peak,a.needed,
+    trial.overlap,static_cast<uint32_t>(delay),static_cast<uint32_t>(tail.size()/24),
+    b.complete,b.duration,b.fired,static_cast<uint32_t>(follow),peer.used};
+  auto* p=peer.buf->plain.data();
+  *p++='J';
+  for (auto value:values) {put(p,value);p+=4;}
+  put(p,uint32_t(heard.size()<<16 | said.size()));p+=4;
+  const auto size=size_t(p-peer.buf->plain.data())+heard.size()+said.size();
+  const bool fits=size<=max_frame && heard.size()<=2000 && said.size()<=2000;
+  if (fits) {
+    std::memcpy(p,heard.data(),heard.size());
+    std::memcpy(p+heard.size(),said.data(),said.size());
+  }
+  for (auto* text:{&heard,&said})
+    wipe_audio_bytes({reinterpret_cast<uint8_t*>(text->data()),text->size()});
+  peer.until=ms()+2000;
+  return fits && peer.write(size) ? Error::ok : Error::offline;
+}
+
 Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed) {
   if (!allowed() || !live.wireless_idle() || ms() >= peer.until) return Error::busy;
   const auto budget = [&] { return ledger.standby_wait_seconds(std::time(nullptr)) == 0U; };
@@ -344,10 +508,12 @@ void reject() {
   handoff.store(false);
 }
 
-void run(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed) {
+void run(K151LiveConversation& live, PersistentGuard& ledger, const std::function<bool()>& allowed,
+         OverPlayback output) {
   if (!pending()) return;
   if (active==&peer) {
-    const auto result = exchange(live,ledger,allowed);
+    const auto result = peer.req.interrupt ? over_test(live,ledger,allowed,output)
+                                           : exchange(live,ledger,allowed);
     if (result!=Error::ok) peer.error(result);
   }
 #ifdef STACKCHAN_K151_LAN_UPDATE

@@ -2,6 +2,7 @@
 // Bounded in-memory audio exchange. No filesystem, device control or owner context.
 #pragma once
 #include "lan_diag.hpp"
+#include "lan_over.hpp"
 #include "live_talk.hpp"
 #include "live_usage.hpp"
 
@@ -36,13 +37,23 @@ inline void put(uint8_t* dst, uint32_t value) {
   for (int i = 3; i >= 0; --i, value >>= 8) dst[i] = uint8_t(value);
 }
 struct Request {
-  bool echo = false, synthesizing = false;
+  bool echo = false, synthesizing = false, interrupt = false;
+  unsigned scenario = 0;
   size_t samples = 0, turns = 1;
   bool parse(std::span<const uint8_t> data, int64_t now) {
-    if (data.size() != 9 || (data[0] != 'E' && data[0] != 'Q' && data[0] != 'S' && data[0] != 'B')) return false;
+    if (data.size() != 9 || (data[0] != 'E' && data[0] != 'Q' && data[0] != 'S' &&
+                             data[0] != 'B' && data[0] != 'I')) return false;
     const int64_t age = now - get32(data.data()+1);
     if (now <= 0 || age < -12 || age > 12) return false;
     echo = data[0] == 'E';
+    interrupt = data[0] == 'I';
+    scenario = interrupt ? get32(data.data()+5) : 0;
+    if (interrupt) {
+      synthesizing = false;
+      samples = 0;
+      turns = 1;
+      return scenario <= 5 && sound_window(now);
+    }
     // S requests overlap local synthesis with opening a new isolated connection.
     // A single authenticated 4-byte length follows the ready acknowledgement.
     // B is an explicit series on this one authenticated channel. Each turn
