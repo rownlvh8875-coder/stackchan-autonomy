@@ -115,6 +115,14 @@ int main() {
   }
   std::cout << mistaken << " of 60 mistaken\n";
   assert(mistaken <= 1);
+  // A steady low fundamental without higher speech bands cannot interrupt.
+  TalkOver hum(TalkOver::Settings{.warm_up = 0});
+  hum.begin();
+  std::array<int16_t, TalkOver::kBlock> bass{}, silent{};
+  for (std::size_t i = 0; i < bass.size(); ++i)
+    bass[i] = whole(1500.0F * std::sin(2 * kPi * 200 * i / kRate));
+  for (int n = 0; n < 300; ++n)
+    assert(!hum.hear(n < 150 ? silent : bass, silent));
   // While the head turns nobody can interrupt, and then again.
   TalkOver head;
   assert(run(head, {}, 21) == -1);

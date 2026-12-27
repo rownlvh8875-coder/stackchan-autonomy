@@ -12,11 +12,12 @@ MOON = "달은 왜 모양이 바뀌는지 자세히 설명해 줘."
 CASES = (
     (MOON, "", ""),
     (STORY, "아니 그거 말고, 대한민국의 수도는 어디야?", r"서울"),
-    (MOON, "아니 그거 말고, 이 더하기 삼은 얼마야?", r"다섯|오예요|오입니다|5"),
+    (MOON, "아니 그거 말고, 이 더하기 삼은 얼마야?", r"다섯|오예요|오입니다|(?<!\d)5(?!\d)"),
     (STORY, "잠깐만, 그만해.", r"알겠|그만|멈|중단|네[,.!]|그럴게"),
-    (MOON, "아니 그거 말고, 사흘은 몇 시간이야?", r"72|일흔두|칠십이"),
-    (STORY, "아니 그거 말고, 지구의 자연 위성은 뭐야?", r"달"),
+    (MOON, "아니 그거 말고, 사흘은 몇 시간이야?", r"(?<!\d)72(?!\d)|일흔두|칠십이"),
+    (STORY, "아니 그거 말고, 지구의 자연 위성은 뭐야?", r"달(?:이|입|예|[.,!?]|$)"),
 )
+INTENT = ("", r"수도", r"(?:2|이)(?:더하기|플러스|\+)(?:3|삼)", r"잠깐|그만|멈", r"사흘|삼일|3일", r"지구")
 KEYS = (
     "case natural stopped first_ms left_ms fired blocks evidence needed overlap "
     "stop_ms tail_ms answered reply_ms self_stop error used"
@@ -44,6 +45,8 @@ def decode(data, number):
         and row["reply_ms"] >= 100
         and not row["self_stop"]
         and not row["error"]
+        and bool(re.search(INTENT[number], re.sub(r"\s+", "", question)))
+        and not (number == 2 and re.search(r"곱하|곱셈|빼기|나누기|[×÷]", reply))
         and bool(re.search(CASES[number][2], re.sub(r"\s+", "", reply)))
     )
     return row, question, reply

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -71,6 +72,8 @@ class TalkOver final {
     power_.fill(0);
     tail_.fill(0);
     evidence_ = most_ = 0;
+    strong_frames_ = broad_frames_ = 0;
+    bass_tail_ = 0;
     // What fitted the end of the last answer very closely may be some samples off now.
     // The filter would take its own echo for somebody else's voice and stop learning.
     for (std::size_t b = 0; b < kBands; ++b) left_[b] = std::max(left_[b], kFreshLeft[b]);
@@ -113,13 +116,17 @@ class TalkOver final {
     loudest_ = std::max(now, loudest_ * 0.88F); // Syllables are far apart.
     far_power_ += (power(far_) - far_power_) / 8;
     unsigned standing_out = 0, distinct = 0;
+    bool upper = false;
     for (std::size_t b = 0; b < kBands; ++b) {
       tail_[b] = std::max(played[b], tail_[b] * settings_.tail);
       const float echo = left_[b] * tail_[b];
       if (sounding) usual_[b] += 0.01F * (echo - usual_[b]);
       const float noise = settings_.room * std::min(lowest_[b], before_[b]);
-      const float threshold = settings_.margin * echo + noise + settings_.share * usual_[b];
+      // Prevent FFT leakage from counting as speech after digital silence.
+      const float threshold = std::max(0.05F * nearest_ * nearest_,
+                                       settings_.margin * echo + noise + settings_.share * usual_[b]);
       if (heard[b] > threshold) ++standing_out;
+      if (b && heard[b] > threshold) upper = true;
       if (heard[b] > 3.0F * threshold) ++distinct;
       lowest_[b] = std::min(lowest_[b], heard[b]);
       // Follow the usual rest, but another voice only slowly.
@@ -147,15 +154,27 @@ class TalkOver final {
     // expected voice. Require energy in this block, not just a recent peak.
     const bool in_gap = settled &&
                         far_power_ < 36.0F * nearest_ * nearest_ && now >= nearest_ * nearest_;
-    // Voice energy can be clear in just two bands while the speaker masks
-    // the others. Reward sustained separation without lowering the floor.
-    const bool clear = settled && distinct >= settings_.bands &&
-                       now >= nearest_ * nearest_ && !motors_;
-    const int gain = in_gap ? 6 : strong || (clear && evidence_ >= 4) ? 3 :
-                     standing_out > settings_.bands || clear ? 2 : 1;
+    const int gain = in_gap ? 6 : strong ? 3 : standing_out > settings_.bands ? 2 : 1;
     if (motors_) evidence_ = 0;
     else evidence_ = voice ? evidence_ + gain : std::max(0, evidence_ - 1);
     if (learning || since_ < kFirstBlocks) evidence_ = 0;
+    // A syllable may be visible in just one band between much shorter
+    // broadband peaks. Keep 320 ms of decisions, never the microphone
+    // signal. Require repeated multi-band support to reject a steady tone.
+    // The small speaker rolls off below 300 Hz. A voiced fundamental
+    // there can corroborate a single visible formant, but never suffice
+    // alone. Track its echo separately, including the decay of each word.
+    const bool bass = bass_voice(learning);
+    if (!settled || learning || motors_) {
+      strong_frames_ = broad_frames_ = 0;
+    } else {
+      const bool clear = (distinct || (bass && standing_out)) && now >= nearest_ * nearest_;
+      strong_frames_ = (strong_frames_ << 1) | unsigned(clear);
+      broad_frames_ = (broad_frames_ << 1) | unsigned(clear && ((bass && upper) || distinct >= settings_.bands));
+      if (clear && std::popcount(strong_frames_) >= 12 &&
+          std::popcount(broad_frames_) >= 5 + (enough_ - settings_.enough) / 2)
+        evidence_ = std::max(evidence_, enough_);
+    }
     if (evidence_ > most_) {
       most_ = evidence_;
       most_rest_ = rest_power_;
@@ -333,6 +352,29 @@ class TalkOver final {
     }
   }
 
+  // Reuse measure()'s spectrum. Bins 2..5 are below the adaptive
+  // filter. A bass-heavy speaker or a changed volume needs a higher floor.
+  bool bass_voice(bool learning) {
+    float heard = 0, played = 0;
+    for (size_t k = 2; k < kFirst; ++k) {
+      const auto [r, f] = both(k);
+      heard += r.re * r.re + r.im * r.im;
+      played += f.re * f.re + f.im * f.im;
+    }
+    constexpr float scale = 2.0F / (0.375F * kFrame * kFrame);
+    heard *= scale;
+    played *= scale;
+    bass_tail_ = std::max(played, bass_tail_ * 0.8F);
+    const float expected = std::max(180.0F * 180.0F, nearest_ * nearest_);
+    const bool above = heard > expected + 10 * bass_ratio_ * bass_tail_;
+    if (played > 10000 && played >= bass_tail_) {
+      const float up = learning ? 1.3F : above ? 1.01F : settings_.learn_up;
+      bass_ratio_ = std::clamp(bass_ratio_ * (heard > bass_ratio_ * played ? up : settings_.learn_down),
+                               0.0005F, 10.0F);
+    }
+    return above;
+  }
+
   Settings settings_;
   std::array<float, kTaps> taps_{};
   Input mic_in_{}, far_in_{};
@@ -346,6 +388,8 @@ class TalkOver final {
   bool motors_ = false;
   float loudest_ = 0, rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
+  uint32_t strong_frames_ = 0, broad_frames_ = 0;
+  float bass_ratio_ = 0.01F, bass_tail_ = 0;
   unsigned learned_ = 0, window_blocks_ = 0, since_ = 0;
   std::size_t newest_ = 0, tidy_ = 0, filled_ = 0;
 };
