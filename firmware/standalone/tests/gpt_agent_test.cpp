@@ -534,7 +534,68 @@ static void live_intent() {
   assert(agent::asks_to_look("이거 좀 봐 줘"));
 }
 
+static void conversation_boundaries() {
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  for (const auto* text : {"나 지금 바빠.", "나중에 얘기하자", "오늘은 여기까지", "이제 그만하자", "잠깐만, 이따가 얘기하자.",
+                           "미안, 나중에 얘기하자."}) {
+    a.live_question();
+    a.live_answered(text, "알겠어요.", 500);
+    assert(!a.conversation_open());
+  }
+  for (const auto* text : {"너 지금 바빠?", "지금 바빠도 하나만 알려 줘", "바빠서 힘들었어", "타이머만 그만해",
+                           "오늘은 여기까지 왔어", "내일 얘기하자는 게 무슨 뜻이야?"}) {
+    a.live_question();
+    a.live_answered(text, "네.", 600);
+    assert(a.conversation_open());
+  }
+  // A cut needs the normal guarded handoff, even after a closing phrase.
+  a.live_answered("지금 바빠", "알겠어요.", 700, 50);
+  assert(a.conversation_open());
+  for (const auto* text : {"뭘 기억하고 있어?", "내가 뭘 좋아하는지 기억해?", "전에 뭐라고 했는지 기억나?",
+                           "내 취미 기억하지?", "저장한 메모가 뭐야?", "메모 목록 읽어 줘", "나 기억해?", "제 취미 기억하세요?"}) {
+    a.live_question();
+    assert(a.live_call(call("remember", "잘못된 내용"), text, 800, kNow).starts_with("하지 못했음"));
+  }
+  assert(kv.commits == 0 && a.notes().empty());
+  assert(a.live_call(call("remember", "연습"), "이건 꼭 기억하세요.", 900, kNow) == "했음");
+  for (const auto* text : {"사진이란 뭐야?", "한국의 수도가 뭐야?", "무슨 색을 좋아해?", "오늘은 무슨 요일이야?",
+                           "부산은 어때?", "조금 있다가 다시 봐", "사진 촬영하지 말고 설명해 줘", "카메라 가격 알아봐 줘",
+                           "내 메모 좀 읽어 줘", "카메라 안 켜고 이거 뭐야?", "이거 보지 말고 알려 줘",
+                           "이거 가격 찾아봐 줘", "이거 알아봐 줘", "사진 찍어 주지 마", "카메라를 켜지 마"})
+    assert(!agent::asks_to_look(text));
+  for (const auto* text : {"내가 들고 있는 게 뭐야?", "이거 무슨 색이야?", "이 글씨 좀 읽어 줘", "지금 뭐가 보여?",
+                           "카메라로 확인해 줘", "눈앞에 뭐가 보이니?", "앞에 컵이 몇 개 있어?", "나 어때 보여?"})
+    assert(agent::asks_to_look(text));
+}
+
+static void quiet_today() {
+  Kv kv;
+  GptAgent a;
+  a.attach(kv);
+  const auto off = call("set_habit", "talk_first", 0);
+  const auto on = call("set_habit", "talk_first", 1);
+  const auto today = "오늘은 먼저 말 걸지 마";
+  assert(a.live_call(off, today, 1, kNow) == "했음");
+  assert(kv.habits.empty() && a.habits().talk_first);
+  constexpr auto midnight = kNow + (10 * 60 + 22) * 60;
+  assert(!a.can_talk_first(kNow) && !a.can_talk_first(midnight - 1));
+  assert(a.can_talk_first(midnight));
+  assert(a.live_call(on, today, 2, kNow).starts_with("하지 못했음"));
+  assert(a.live_call(off, today, 3, 0).starts_with("하지 못했음"));
+  assert(a.live_call(off, "오늘은 먼저 말 걸지 마라고 하면 어떻게 돼?", 4, kNow).starts_with("하지 못했음"));
+  assert(kv.habits.empty());
+  assert(a.live_call(on, "다시 먼저 말 걸어도 돼", 5, kNow) == "했음" && a.can_talk_first(kNow));
+  assert(a.live_call(off, "먼저 말 걸지 마", 6, kNow) == "했음");
+  const auto saved = kv.habits;
+  assert(a.live_call(off, "오늘만 먼저 말을 걸지 말아 줘", 7, kNow) == "했음");
+  assert(!a.can_talk_first(midnight) && kv.habits == saved && !saved.empty());
+}
+
 int main() {
+  quiet_today();
+  conversation_boundaries();
   everyday_korean();
   live_intent();
   speech_cleanup();

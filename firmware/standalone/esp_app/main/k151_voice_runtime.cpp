@@ -152,7 +152,7 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
     if (!live_) return false;
     talk_first_.hear(model_.loud_ms(), now);
     const auto& agent = api_.agent();
-    return talk_first_.due(agent.habits().talk_first, agent.last_talk_ms(), now, unix_seconds);
+    return talk_first_.due(agent.can_talk_first(unix_seconds), agent.last_talk_ms(), now, unix_seconds);
   };
   extras.speak_first = [this](uint64_t now, uint64_t unix_seconds) {
     talk_first_.tried(now, unix_seconds);

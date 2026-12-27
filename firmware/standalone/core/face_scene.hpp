@@ -31,7 +31,8 @@ class ExpressionTail {
                                     current == RobotFace::surprised)) {
       saved_ = current;
       since_ = now;
-    } else if (mood != Mood::listening && mood != Mood::calm && mood != Mood::speaking) {
+    } else if (mood != Mood::listening && mood != Mood::calm &&
+               (mood != Mood::speaking || current == RobotFace::thinking)) {
       saved_ = RobotFace::neutral;
     }
     if (now - since_ >= (saved_ == RobotFace::surprised ? 550U : 1400U))

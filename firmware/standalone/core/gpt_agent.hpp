@@ -297,10 +297,61 @@ inline bool asks_to_look(std::string_view question) {
   const auto s = compact(question);
   if (declines(s, {"찍", "찍어주", "보", "봐주", "켜", "켜주", "촬영하", "사용하", "쓰", "읽", "열"}) ||
       mentions(s, {"카메라꺼", "카메라를꺼", "카메라좀꺼", "카메라끄", "카메라를끄", "카메라없이", "촬영금지",
-                   "촬영취소", "사진금지", "사진찍으면안돼", "카메라켜면안돼", "안찍어도돼"})) return false;
-  return mentions(question, {"봐", "보여", "보이", "보고", "보면", "볼래", "볼 수", "뭐야", "뭐지", "뭐예요", "뭘까", "뭐게",
-                             "무슨", "사진", "찍", "카메라", "읽어", "써 있", "써있", "쓰여", "적혀", "어때", "들고", "입고",
-                             "색", "몇 개"});
+                   "촬영취소", "사진금지", "사진찍으면안돼", "카메라켜면안돼", "안찍어도돼", "안켜고",
+                   "안찍고", "안보고", "촬영없이", "사진없이", "카메라사용금지", "찾아봐", "알아봐"})) return false;
+  // A model tool call plus a generic question ("어때?", "뭐야?") is
+  // insufficient. Require a visual request or a reference to the scene.
+  if (mentions(s, {"사진찍어", "사진좀찍어", "사진한장찍어", "사진을찍어", "사진촬영해", "카메라켜줘",
+                   "카메라를켜줘", "카메라로봐줘", "카메라로좀봐줘", "카메라로확인해줘",
+                   "뭐가보여", "뭐가보이", "무엇이보이", "무엇이보여", "어때보여", "어떻게보여"}))
+    return true;
+  const bool scene = mentions(s, {"이거", "이것", "이게", "저거", "저것", "저게", "요거", "글씨", "표지판",
+                                   "앞에", "앞의", "들고", "입고", "손에", "얼굴", "화면에", "카메라로"});
+  return scene && mentions(s, {"뭐야", "뭐지", "뭐예요", "뭘까", "뭐게", "몇개", "무슨색", "어떤색",
+                               "읽어줘", "읽어줄", "써있", "적혀", "봐줘", "보이", "보여", "어때"});
+}
+
+// An owner asking for a recollection should never create a replacement
+// note if the model accidentally proposes a write.
+inline bool recall_only(std::string_view s, std::string_view heard) {
+  return mentions(s, {"무엇을기억하고있", "기억하는거말해", "저장한거말해", "뭘기억하고있", "뭐기억하고있",
+                      "무슨메모", "메모목록", "저장한메모", "기억한내용", "기억하고있는", "기억나니"}) ||
+         s == "뭘기억해" || s == "뭐기억해" || s == "무엇을기억해" || s == "나기억해" ||
+         s.ends_with("기억나") || s.ends_with("기억나요") || s.ends_with("기억하지") ||
+         s.ends_with("기억하니") ||
+         (mentions(heard, {"?", "？"}) && (s.ends_with("기억하세요") || s.ends_with("기억해요") ||
+                                              s.ends_with("기억해") || s.ends_with("기억해？"))) ||
+         (s.ends_with("기억해") && mentions(s, {"는지", "했는지", "뭘", "뭐였", "어떤", "전에"}));
+}
+
+// A short, self-contained farewell closes just this follow-up window.
+// Do not infer a preference from a question or a longer sentence.
+inline bool closes_chat(std::string_view heard) {
+  if (mentions(heard, {"?", "？"})) return false;
+  const auto words = compact(heard);
+  std::string_view s = words;
+  for (const std::string_view prefix : {"잠깐만", "미안해", "미안"})
+    if (s.starts_with(prefix)) { s.remove_prefix(prefix.size()); break; }
+  for (const auto* phrase : {"지금바빠", "나지금바빠", "지금바빠요", "이따얘기하자", "나중에얘기하자",
+                             "이따가얘기하자", "나중에말하자", "오늘은여기까지",
+                             "오늘은여기까지만", "이제그만하자", "대화그만", "이제잘게", "나잘게"})
+    if (s == phrase) return true;
+  return false;
+}
+
+inline bool quiet_today(std::string_view s) {
+  if (!s.starts_with("오늘")) return false;
+  for (const std::string_view when : {"오늘은", "오늘만", "오늘"}) {
+    if (!s.starts_with(when)) continue;
+    s.remove_prefix(when.size());
+    break;
+  }
+  for (const std::string_view action : {"먼저말걸지", "먼저말을걸지"}) {
+    if (!s.starts_with(action)) continue;
+    s.remove_prefix(action.size());
+    return s == "마" || s == "마요" || s == "마세요" || s == "말아줘" || s == "말아주세요";
+  }
+  return false;
 }
 
 inline bool declines_save(std::string_view s) {
@@ -366,6 +417,9 @@ class GptAgent final {
   bool notes_available() const { return notes_ok_; }
   const std::vector<agent::Note>& notes() const { return notes_; }
   agent::Habits habits() const { return habits_; }
+  bool can_talk_first(uint64_t unix_seconds) const {
+    return habits_.talk_first && (!quiet_day_ || (unix_seconds && agent::korea_day(unix_seconds) > *quiet_day_));
+  }
   uint8_t volume() const { return volume_; }
   size_t turns() const { return history_.size(); }
 
@@ -539,9 +593,7 @@ class GptAgent final {
       reply.note_number = whole(agent::kMaxNotes);
       if (agent::too_private(s) || agent::too_private(agent::compact(call.text)))
         refused = "민감한 정보는 메모에 남기지 않아요.";
-      else if (s.empty() || agent::declines_save(s) || agent::delete_request(s) ||
-               mentions({"무엇을기억하고있", "기억하는거말해", "저장한거말해"}) ||
-               s == "뭘기억해" || s == "뭐기억해" || s == "무엇을기억해")
+      else if (s.empty() || agent::declines_save(s) || agent::delete_request(s) || agent::recall_only(s, heard))
         refused = "메모 저장을 요청하지 않으셨어요.";
       else
         refused = apply(reply, unix_seconds, habits_.remember);
@@ -588,7 +640,12 @@ class GptAgent final {
       const bool off = memory ? agent::declines_save(s) : agent::declines(s, {"말걸", "말을걸", "말하", "대화하"});
       const bool one_note = memory && !mentions({"알아서", "스스로", "자동", "혼자"}) &&
           mentions({"기억해줘", "저장해줘", "메모해줘", "지우지", "삭제하지"});
-      if (one_note || (call.number != 0 && (off || mentions({"꺼줘", "끄자", "해제해"}))) ||
+      // A request limited to today must never change a saved preference.
+      if (call.text == "talk_first" && mentions({"오늘"})) {
+        if (call.number != 0 || !unix_seconds || !agent::quiet_today(s) || agent::mentions(heard, {"?", "？"}))
+          refused = "설정 변경 요청이 불명확해요.";
+        else quiet_day_ = agent::korea_day(unix_seconds);
+      } else if (one_note || (call.number != 0 && (off || mentions({"꺼줘", "끄자", "해제해"}))) ||
           (call.number == 0 && agent::declines(s, {"끄", "중지하", "해제하"})))
         refused = "설정 변경 요청이 불명확해요.";
       else refused = apply_habit(call.text, call.number != 0);
@@ -617,7 +674,7 @@ class GptAgent final {
       if (history_.size() > agent::kLiveTurns) drop_oldest();
     }
     last_ms_ = now_ms;
-    open_ = !live_ended_ && !answer.empty();
+    open_ = !live_ended_ && !answer.empty() && (interrupted_ || !agent::closes_chat(heard));
   }
   // The robot starts a conversation itself. The words are for the model only.
   static std::string first_words(uint64_t unix_seconds) {
@@ -817,7 +874,10 @@ class GptAgent final {
     if (!agent::asks_about_habits(question_)) return "그건 직접 말씀해 주시면 바꿀게요.";
     auto next = habits_;
     if (name == "remember") next.remember = on;
-    else if (name == "talk_first") next.talk_first = on;
+    else if (name == "talk_first") {
+      quiet_day_.reset();
+      next.talk_first = on;
+    }
     else return "무엇을 바꿀지 알아듣지 못했어요.";
     habits_ = next; // At once, even if it cannot be kept.
     if (!store_ || !store_->commit(agent::kHabitsKey, agent::encode_habits(next)))
@@ -853,6 +913,7 @@ class GptAgent final {
   AtomicKv* store_ = nullptr;
   std::vector<agent::Note> notes_;
   agent::Habits habits_;
+  std::optional<uint16_t> quiet_day_;
   bool notes_ok_ = false;
   std::deque<std::pair<std::string, std::string>> history_;
   std::string question_;

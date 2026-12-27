@@ -495,6 +495,18 @@ ready:
 
 void turn_taking() {
   {
+    Robot r; // Give an unfinished correction time to land. No stale answer or extra charge.
+    int ends = 0;
+    r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
+      if (text != livewire::kActivityEnd) return;
+      if (++ends == 1) link.incoming = {"heard:아니 서울 말고|said:서울|pcm:7200|done"};
+      else link.incoming = {"heard:부산 날씨는 어때|said:부산은 맑아요.|pcm:12000|done"};
+    };
+    const auto result = converse(r, {1000, 1160, 800});
+    assert(result.answered && result.about(600) && ends == 2);
+    assert(r.speaker.sound == 12000 && r.link.count("activityStart") == 2 && r.ledger.live_questions() == 1);
+  }
+  {
     Robot r; // A finished question is answered after a short pause, others wait longer.
     answer_with(r, {"heard:수도가 어디야?", "said:서울이에요.|pcm:12000|done"});
     auto result = converse(r, {1000});
@@ -566,7 +578,8 @@ void looking() {
     answer_with(r, {"heard:봐 줘|look", "cancel", "done", "said:취소|pcm:7200|done"});
     assert(r.ask() && !r.looks && !r.link.count("inlineData"));
   }
-  for (auto words : {"카메라 켜지 마", "사진 찍지 말아 줘", "오늘은 월요일이지?", "사진 찍으면 안 돼", "이거 봐 주지 마"}) {
+  for (auto words : {"카메라 켜지 마", "사진 찍지 말아 줘", "오늘은 월요일이지?", "사진 찍으면 안 돼", "이거 봐 주지 마",
+                     "오늘 기분이 어때?", "내일 무슨 요일이야?", "부산 날씨는 어때?", "오늘 한 번 알아봐 줘"}) {
     Robot r;
     r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
       if (text == livewire::kActivityEnd) link.incoming = {std::string("heard:") + words + "|look", "done"};

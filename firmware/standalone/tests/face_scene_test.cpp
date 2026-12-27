@@ -15,6 +15,12 @@ int main() {
   assert(tail.show(Mood::speaking, RobotFace::surprised, 1600) == RobotFace::surprised);
   assert(tail.show(Mood::oops, RobotFace::neutral, 1650) == RobotFace::neutral);
   assert(tail.show(Mood::listening, RobotFace::neutral, 1660) == RobotFace::neutral);
+  assert(tail.show(Mood::speaking, RobotFace::happy, 1800) == RobotFace::happy);
+  assert(tail.show(Mood::speaking, RobotFace::thinking, 1900) == RobotFace::thinking);
+  assert(tail.show(Mood::listening, RobotFace::neutral, 2000) == RobotFace::neutral);
+  assert(tail.show(Mood::speaking, RobotFace::sad, 2200) == RobotFace::sad);
+  assert(tail.show(Mood::alarm, RobotFace::neutral, 2210) == RobotFace::neutral);
+  assert(tail.show(Mood::calm, RobotFace::neutral, 2220) == RobotFace::neutral);
   constexpr std::array moods{Mood::asleep, Mood::calm, Mood::listening, Mood::thinking,
                              Mood::speaking, Mood::oops, Mood::alarm};
   constexpr std::array feelings{RobotFace::neutral, RobotFace::happy, RobotFace::sad,
