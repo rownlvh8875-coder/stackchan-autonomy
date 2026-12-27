@@ -187,6 +187,15 @@ int main() {
   for (auto& sample : burst) sample = static_cast<int16_t>(int(rng() % 4001) - 2000);
   for (int n = 0; n < 240; ++n)
     assert(!click.hear(n >= 160 && n < 166 ? burst : silent, silent));
+  // A broadband rustle in a pause can outlast the click guard. It has
+  // no speech harmonics, even at the gain used for a quiet question.
+  TalkOver rustle(TalkOver::Settings{.warm_up = 0});
+  rustle.expect(110);
+  rustle.begin();
+  for (int n = 0; n < 240; ++n) {
+    for (auto& sample : burst) sample = static_cast<int16_t>(int(rng() % 1601) - 800);
+    assert(!rustle.hear(n >= 160 && n < 177 ? burst : silent, silent));
+  }
   // While the head turns nobody can interrupt, and then again.
   TalkOver head;
   assert(run(head, {}, 21) == -1);

@@ -77,6 +77,7 @@ class TalkOver final {
     tail_.fill(0);
     evidence_ = most_ = 0;
     strong_frames_ = broad_frames_ = voice_frames_ = 0;
+    voiced_peaks_ = 0;
     partial_frames_ = separated_frames_ = 0;
     pitched_frames_ = supported_frames_ = vowel_frames_ = audible_frames_ = 0;
     bass_tail_ = 0;
@@ -125,7 +126,7 @@ class TalkOver final {
       return false;
     }
     std::array<float, kBands> heard, played;
-    measure(heard, played);
+    const bool peaked = measure(heard, played);
     const bool sounding = *std::max_element(played.begin(), played.end()) > kSounding;
     const bool learning = learned_ < settings_.warm_up;
     if (sounding && learning) ++learned_;
@@ -194,8 +195,16 @@ class TalkOver final {
     // block and trip the ordinary path in just 50 ms. Count real blocks
     // here, not weighted points. Between consonants the existing voice
     // gate retains a decaying syllable peak for softer speakers.
-    if (learning || motors_ || since_ < kFirstBlocks) voice_frames_ = 0;
-    else voice_frames_ = (voice_frames_ << 1) | unsigned(voice);
+    if (learning || motors_ || since_ < kFirstBlocks) {
+      voice_frames_ = voiced_peaks_ = 0;
+    } else {
+      voice_frames_ = (voice_frames_ << 1) | unsigned(voice);
+      // A rustle can clear every band for longer than the click guard.
+      // Require a few concentrated peaks in the same 160 ms as the
+      // candidate, allowing unvoiced consonants and gaps between them.
+      const bool supported = peaked && (standing_out || partial >= settings_.bands || soft_bass);
+      voiced_peaks_ = ((voiced_peaks_ << 1) | unsigned(supported)) & 0xffffU;
+    }
     if (!settled || learning || motors_) {
       strong_frames_ = broad_frames_ = 0;
       partial_frames_ = separated_frames_ = pitched_frames_ = supported_frames_ = 0;
@@ -258,7 +267,8 @@ class TalkOver final {
     // A current hit and another at least 100 ms earlier also rule out
     // a single short impulse without demanding nine consecutive hits.
     const bool sustained = std::popcount(voice_frames_) >= 9 || (voice && (voice_frames_ >> 10));
-    return evidence_ >= enough_ + caution && (syllable || sustained || quiet || vowel);
+    return evidence_ >= enough_ + caution && std::popcount(voiced_peaks_) >= 3 &&
+           (syllable || sustained || quiet || vowel);
   }
 
   // Numbers for tuning: how close it came during this answer.
@@ -434,20 +444,25 @@ class TalkOver final {
     for (std::size_t i = kFrame - kHop; i < kFrame; ++i) sum += signal[i] * signal[i];
     return sum / static_cast<float>(kHop);
   }
-  void measure(std::array<float, kBands>& heard, std::array<float, kBands>& played) {
+  bool measure(std::array<float, kBands>& heard, std::array<float, kBands>& played) {
     for (std::size_t i = 0; i < kFrame; ++i) work_[i] = {rest_[i] * window_[i], far_[i] * window_[i]};
     transform();
+    float peak = 0, total = 0;
     for (std::size_t b = 0; b < kBands; ++b) {
       float rest = 0, far = 0;
       for (std::size_t k = kEdges[b]; k < kEdges[b + 1]; ++k) {
         const auto [r, f] = both(k);
-        rest += r.re * r.re + r.im * r.im;
+        const float bin = r.re * r.re + r.im * r.im;
+        rest += bin;
+        peak = std::max(peak, bin);
         far += f.re * f.re + f.im * f.im;
       }
       const float scale = 4.0F / static_cast<float>((kEdges[b + 1] - kEdges[b]) * kFrame);
       heard[b] = rest * scale;
       played[b] = far * scale;
+      total += rest;
     }
+    return peak * (kEdges.back() - kEdges.front()) > 10.F * total;
   }
 
   // Measure the unfiltered bins below 300 Hz. A quiet low note can
@@ -490,6 +505,7 @@ class TalkOver final {
   float loudest_ = 0, rest_power_ = 0, far_power_ = 0, most_rest_ = 0, most_far_ = 0;
   int evidence_ = 0, most_ = 0, enough_ = 0;
   uint32_t strong_frames_ = 0, broad_frames_ = 0, voice_frames_ = 0;
+  uint32_t voiced_peaks_ = 0;
   uint32_t partial_frames_ = 0, separated_frames_ = 0;
   uint32_t pitched_frames_ = 0, supported_frames_ = 0;
   uint32_t vowel_frames_ = 0, audible_frames_ = 0;
