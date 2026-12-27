@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Speech-to-speech conversation with a scripted service on a second thread. No network or device.
 #include "live_voice.hpp"
+#include "lan_voice.hpp"
 #include "question_capture.hpp"
 
 #undef NDEBUG
@@ -1011,6 +1012,59 @@ void weak_link() {
 }
 
 void wire() {
+  // Wireless packets split 10 ms blocks. No prefix of an upload is a
+  // question. The whole upload must produce the original wire messages.
+  for (size_t length : {size_t{2400}, size_t{19440}, lan::voice::max_question}) {
+    std::vector<int16_t> pcm(length);
+    for (size_t i = 0; i < length; ++i)
+      pcm[i] = static_cast<int16_t>(int((i * 8317) % 65536) - 32768);
+    auto staged = pcm;
+    lan::voice::QuestionUpload upload(staged);
+    for (size_t n = 2048; n < length; n += 2048) {
+      assert(upload.advance(n) && upload.ready().empty());
+      assert(std::equal(staged.begin() + n, staged.end(), pcm.begin() + n));
+    }
+    assert(upload.advance(length) && upload.ready().size() == length / 3 * 2);
+    auto send = [&](bool buffered) {
+      ScriptedLink link;
+      WordDecoder decoder;
+      LiveTalk talk(link, decoder);
+      assert(talk.prepare());
+      talk.open("{\"setup\":{}}");
+      assert(!talk.submit_buffered(upload.ready()));
+      assert(talk.work() && talk.work() && talk.phase() == LiveTalk::Phase::open);
+      if (buffered) {
+        assert(!talk.submit_buffered({}) && !talk.submit_buffered(upload.ready().first(159)));
+        assert(talk.submit_buffered(upload.ready()));
+        assert(!talk.submit_buffered(upload.ready()));
+      } else {
+        talk.begin_question();
+        talk.hear(pcm);
+        talk.end_question();
+      }
+      for (unsigned i = 0; i < 100 && talk.sending(); ++i) assert(talk.work());
+      assert(!talk.sending() && link.sent.back() == livewire::kActivityEnd);
+      return link.sent;
+    };
+    assert(send(false) == send(true));
+  }
+  {
+    std::array<int16_t, 2400> silence{};
+    lan::voice::QuestionUpload upload(silence);
+    assert(upload.advance(silence.size()) && upload.ready().empty());
+    assert(!upload.advance(silence.size() + 1));
+  }
+  {
+    // One wireless packet may straddle the first and second prompts.
+    std::array<int16_t, 4800> pair{};
+    pair[2399] = 1000;
+    std::fill(pair.begin() + 2400, pair.end(), -125);
+    lan::voice::QuestionUpload first(std::span{pair}.first(2400));
+    assert(first.advance(2048) && first.ready().empty());
+    assert(!first.advance(2047));
+    assert(first.advance(2400) && first.ready().size() == 1600);
+    assert(std::all_of(pair.begin() + 2400, pair.end(), [](auto s){ return s == -125; }));
+  }
   std::string out;
   const int16_t pcm[]{1, -2, 300};
   livewire::audio_message(out, pcm);

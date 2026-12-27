@@ -158,6 +158,8 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
   if (!storage) return Error::resources;
   std::span<int16_t> pcm(storage.get(),count);
   ScopedPcmWipe wipe{pcm};
+  QuestionUpload upload(pcm);
+  uint64_t start = 0;
   auto* bytes = reinterpret_cast<uint8_t*>(pcm.data());
   for (size_t offset=0; offset<pcm.size_bytes();) {
     if (!allowed()) return Error::offline;
@@ -165,9 +167,10 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
     if (n != std::min(max_frame,pcm.size_bytes()-offset)) return Error::input;
     std::memcpy(bytes+offset,peer.buf->plain.data(),n);
     offset += n;
+    if (offset == pcm.size_bytes()) start = ms();
+    if (!peer.req.echo && !upload.advance(offset/sizeof(int16_t))) return Error::input;
   }
   if (!allowed() || ms() >= peer.until) return Error::offline;
-  const auto start = ms();
   peer.used = ledger.live_questions();
   if (peer.req.echo) {
     for (size_t i=0;i<count;) {
@@ -177,8 +180,7 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
     }
     return peer.finish(count,0,{},{}) ? Error::ok : Error::offline;
   }
-  if (std::none_of(pcm.begin(),pcm.end(),[](int16_t v){ return v > 64 || v < -64; }))
-    return Error::input;
+  if (upload.ready().empty()) return Error::input;
   // The response clock starts at receipt of the complete authenticated question.
   // An already failed connection is skipped. The free-tier charge still precedes
   // the first audio and is never retried after it may have reached the service.
@@ -190,9 +192,7 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
   if (!allowed()) return Error::offline;
   peer.until = start+44000;
   auto& talk = *link;
-  talk.begin_question();
-  talk.hear(pcm);
-  talk.end_question();
+  if (!talk.submit_buffered(upload.ready())) return Error::offline;
   wipe_pcm(pcm);
   return answer(talk,peer,start,ms,[]{ vTaskDelay(pdMS_TO_TICKS(5)); },allowed);
 }
@@ -266,6 +266,9 @@ Error over_test(K151LiveConversation& live, PersistentGuard& ledger,
   if (!storage) return Error::resources;
   std::span<int16_t> data(storage.get(),first+second);
   ScopedPcmWipe clear{data};
+  // Only the initial synthetic prompt can be converted ahead of time.
+  // Keep the interruption intact for the detector and guarded follow-up.
+  QuestionUpload initial(data.first(first));
   auto* bytes=reinterpret_cast<uint8_t*>(data.data());
   for (size_t offset=0;offset<data.size_bytes();) {
     if (!active()) return Error::offline;
@@ -273,10 +276,13 @@ Error over_test(K151LiveConversation& live, PersistentGuard& ledger,
     if (n!=std::min(max_frame,data.size_bytes()-offset)) return Error::input;
     std::memcpy(bytes+offset,peer.buf->plain.data(),n);
     offset+=n;
+    if (initial.ready().empty() && !initial.advance(std::min(first,offset/sizeof(int16_t))))
+      return Error::input;
   }
   auto& talk=live.wireless_talk();
-  const auto open = [&](std::span<const int16_t> pcm) -> Error {
-    if (std::none_of(pcm.begin(),pcm.end(),[](int16_t v){return v>64 || v< -64;})) return Error::input;
+  const auto open = [&](std::span<const int16_t> pcm, bool prepared) -> Error {
+    if (pcm.empty() || (!prepared && std::none_of(pcm.begin(),pcm.end(),[](int16_t v){return v>64 || v< -64;})))
+      return Error::input;
     const auto until=ms()+6000;
     while (active() && live.connected() && ms()<until) vTaskDelay(pdMS_TO_TICKS(10));
     if (!active() || !live.wireless_idle()) return Error::offline;
@@ -288,9 +294,13 @@ Error over_test(K151LiveConversation& live, PersistentGuard& ledger,
     if (!ledger.charge_live(std::time(nullptr),active(),active())) return Error::limit;
     peer.used=ledger.live_questions();
     if (!active()) return Error::offline;
-    talk.begin_question();
-    talk.hear(pcm);
-    talk.end_question();
+    if (prepared) {
+      if (!talk.submit_buffered(pcm)) return Error::offline;
+    } else {
+      talk.begin_question();
+      talk.hear(pcm);
+      talk.end_question();
+    }
     const auto deadline=ms()+20000;
     while (active() && ms()<deadline) {
       const auto state=talk.turn();
@@ -328,7 +338,7 @@ Error over_test(K151LiveConversation& live, PersistentGuard& ledger,
   trial.align_onset();
   if (id && trial.synthetic.empty()) return Error::input;
   Played a,b;
-  if (const auto e=open(data.first(first));e!=Error::ok) return e;
+  if (const auto e=open(initial.ready(),true);e!=Error::ok) return e;
   if (const auto e=play(1,id ? &trial : nullptr,a);e!=Error::ok) return e;
   talk.close();
   const bool hit=id && a.cut && trial.started && trial.overlap>=2;
@@ -337,7 +347,7 @@ Error over_test(K151LiveConversation& live, PersistentGuard& ledger,
   std::string heard,said;
   Error follow=Error::ok;
   if (!question.empty()) {
-    follow=open(question);
+    follow=open(question,false);
     if (follow==Error::ok) follow=play(2,nullptr,b);
     if (follow==Error::ok) {heard=talk.heard();said=talk.said();}
   }

@@ -201,19 +201,29 @@ def ready(lan, deadline):
         except (FileNotFoundError, ValueError):
             host = None
         pair = diag.keys()
-        while time.monotonic() < deadline:
+        # A preceding authenticated snapshot can consume the 250 ms
+        # diagnostic slot. Retry the paired address once after that slot
+        # before assuming DHCP changed it. Never extend the caller's wait.
+        quick = host is not None
+        while (started := time.monotonic()) < deadline:
+            timeout = min(0.32 if quick else 1.2, deadline - started)
             try:
-                source, row = diag.read_once(sock, pair, lan, host, 1.2)
+                source, row = diag.read_once(sock, pair, lan, host, timeout)
                 # DHCP may have changed after the restart. Only use the address
                 # returned by the existing authenticated diagnostic exchange.
                 if host != source:
                     host = diag.peer(lan, source)
                     diag.PEER.write_text(host, "ascii")
-                if row["state"] == 2:
+                if row["state"] == 2 and time.monotonic() < deadline:
                     return row
             except (TimeoutError, ConnectionResetError):
+                if quick:
+                    quick = False
+                    time.sleep(max(0, started + timeout - time.monotonic()))
+                    continue
                 host = None
-            time.sleep(1)
+            quick = False
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
     raise TimeoutError("호출 대기 확인 실패")
 
 

@@ -242,5 +242,39 @@ def test_authenticated_address_after_boot(client, monkeypatch, previous):
 
     monkeypatch.setattr(u.diag, "read_once", read_once)
     assert u.ready(u.diag.interface("192.168.1.5/24"), u.time.monotonic() + 1) == {"state": 2}
-    assert targets == ([previous, None] if previous == "192.168.1.77" else [None])
+    assert targets == ([previous, previous, None] if previous == "192.168.1.77" else [None])
     assert peer.read_text("ascii") == "192.168.1.55"
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_ready_shares_the_diagnostic_slot_and_honors_deadline(client, monkeypatch, busy):
+    from unittest.mock import MagicMock
+
+    u = client
+    peer = u.HERE / "saved-address"
+    peer.write_text("192.168.1.55", "ascii")
+    monkeypatch.setattr(u.diag, "PEER", peer)
+    monkeypatch.setattr(u.diag, "keys", lambda: None)
+    monkeypatch.setattr(u.socket, "socket", MagicMock())
+    clock = [0.0]
+    monkeypatch.setattr(u.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(u.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    probes = []
+
+    def read_once(sock, keys, lan, host, timeout):
+        probes.append((host, clock[0]))
+        if clock[0] < 0.250:
+            clock[0] += timeout
+            raise TimeoutError
+        return host, {"state": 7 if busy else 2}
+
+    monkeypatch.setattr(u.diag, "read_once", read_once)
+    lan = u.diag.interface("192.168.1.5/24")
+    if busy:
+        with pytest.raises(TimeoutError):
+            u.ready(lan, 1.0)
+    else:
+        assert u.ready(lan, 1.0) == {"state": 2}
+    assert clock[0] <= 1.0
+    assert len(probes) == 2 and probes[1][0] == probes[0][0] == "192.168.1.55"
+    assert 0.25 <= probes[1][1] < 0.5

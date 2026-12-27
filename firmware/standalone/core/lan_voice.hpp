@@ -76,6 +76,40 @@ struct Request {
   }
 };
 
+// Owner task only. Convert complete 10 ms blocks during authenticated
+// upload. Output grows more slowly than input and never reaches the next
+// unread block. The caller wipes the entire allocation on every exit.
+class QuestionUpload {
+ public:
+  explicit QuestionUpload(std::span<int16_t> storage) : pcm_(storage) {}
+  bool advance(size_t received) {
+    if (received < received_ || received > pcm_.size() || !Request::valid_length(pcm_.size())) return false;
+    received_ = received;
+    std::array<int16_t, 160> out{};
+    ScopedPcmWipe clear{out};
+    while (read_ + 240 <= received) {
+      const auto block = pcm_.subspan(read_, 240);
+      if (!audible_)
+        audible_ = std::any_of(block.begin(), block.end(), [](int16_t v){ return v > 64 || v < -64; });
+      if (!filter_.process(block, out)) return false;
+      std::copy(out.begin(), out.end(), pcm_.begin() + written_);
+      written_ += out.size();
+      read_ += block.size();
+    }
+    if (read_ == pcm_.size()) filter_.reset();
+    return true;
+  }
+  std::span<const int16_t> ready() const {
+    return pcm_.first(audible_ && read_ == pcm_.size() ? written_ : 0);
+  }
+
+ private:
+  std::span<int16_t> pcm_;
+  StreamingPcm24To16 filter_;
+  size_t received_ = 0, read_ = 0, written_ = 0;
+  bool audible_ = false;
+};
+
 inline std::string isolated_setup(std::string_view model) {
   return livewire::setup(model, "Puck",
       std::string("너는 자비스야. 들은 질문에 정확하고 친근하게 한국어 한두 문장으로 짧게 대답해. "

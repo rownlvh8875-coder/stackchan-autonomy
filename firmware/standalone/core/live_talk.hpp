@@ -172,6 +172,21 @@ class LiveTalk final {
     if (turn_ == Turn::hearing) turn_ = Turn::waiting;
     end_wanted_ = turn_ == Turn::waiting;
   }
+  // Whole wireless question, already filtered to 16 kHz. The owner
+  // checks the complete upload and durable charge before submission.
+  // Publish the samples and both activity markers in a single step.
+  bool submit_buffered(std::span<const int16_t> pcm16k) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (phase_ != Phase::open || close_wanted_ || (turn_ != Turn::none && turn_ != Turn::done) ||
+        pcm16k.empty() || pcm16k.size() % 160 || pcm16k.size() > question_.space()) return false;
+    end_turn(Turn::waiting);
+    if (!question_.push(pcm16k)) {
+      turn_ = Turn::failed;
+      return false;
+    }
+    start_wanted_ = end_wanted_ = true;
+    return true;
+  }
   // The owner goes on after end_question(). The answer so far is forgotten, and
   // what was heard stays part of the question.
   void resume_question() {
