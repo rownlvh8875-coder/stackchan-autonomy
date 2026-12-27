@@ -186,11 +186,13 @@ def test_optimized_fir_discard_emits_zero_stores(tmp_path):
     text = assembly.read_text()
     body = text.split("discard_fir:", 1)[1].split(".size", 1)[0]
     # Inspect emitted code, not source text. Old ordinary fill compiles to ret.
-    immediate_zero = re.search(r"mov[bw]\s+\$0,\s*(?:\d+)?\(", body)
+    # GCC may advance the destination first and store at -4 and -2.
+    destination = r",\s*(?:-?\d+)?\("
+    immediate_zero = re.search(r"mov[bw]\s+\$0" + destination, body)
     zero_registers = re.findall(r"xor[lq]\s+%(e[a-z]+),\s*%\1", body)
     word_alias = {"eax": "ax", "ebx": "bx", "ecx": "cx", "edx": "dx", "esi": "si", "edi": "di"}
     register_zero = any(
-        re.search(r"movw\s+%" + word_alias[r] + r",\s*(?:\d+)?\(", body)
+        re.search(r"movw\s+%" + word_alias[r] + destination, body)
         for r in zero_registers
         if r in word_alias
     )
