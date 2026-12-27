@@ -140,9 +140,11 @@ class LiveTalk final {
     const std::lock_guard<std::mutex> lock(mutex_);
     return open_wanted_ || (phase_ != Phase::closed && !close_wanted_);
   }
-  void begin_question() {
+  void begin_question(size_t lead_ms = 0) {
     const std::lock_guard<std::mutex> lock(mutex_);
     end_turn(Turn::hearing);
+    lead_ms_ = lead_ms;
+    lead_left_ = lead_ms * 16; // Samples at the ring's 16 kHz rate.
     if (!open_wanted_ && (phase_ == Phase::closed || close_wanted_)) turn_ = Turn::failed;
     start_wanted_ = true;
     resampler_.reset();
@@ -170,6 +172,21 @@ class LiveTalk final {
     if (turn_ == Turn::hearing) turn_ = Turn::waiting;
     end_wanted_ = turn_ == Turn::waiting;
   }
+  // Whole wireless question, already filtered to 16 kHz. The owner
+  // checks the complete upload and durable charge before submission.
+  // Publish the samples and both activity markers in a single step.
+  bool submit_buffered(std::span<const int16_t> pcm16k) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (phase_ != Phase::open || close_wanted_ || (turn_ != Turn::none && turn_ != Turn::done) ||
+        pcm16k.empty() || pcm16k.size() % 160 || pcm16k.size() > question_.space()) return false;
+    end_turn(Turn::waiting);
+    if (!question_.push(pcm16k)) {
+      turn_ = Turn::failed;
+      return false;
+    }
+    start_wanted_ = end_wanted_ = true;
+    return true;
+  }
   // The owner goes on after end_question(). The answer so far is forgotten, and
   // what was heard stays part of the question.
   void resume_question() {
@@ -183,7 +200,11 @@ class LiveTalk final {
     resumed_ = true;
     answer_.clear();
     OpenTrace::dropped.fetch_add(static_cast<uint32_t>(calls_.size()));
+    // Pending tools belonging to the abandoned response were never executed.
+    // The corrected question may reuse those IDs.
+    for (const auto& call : calls_) std::erase(seen_, call.id);
     calls_.clear();
+    waiting_since_.reset();
     replies_.clear();
     wipe(said_);
     called_ = alive_ = false;
@@ -204,11 +225,18 @@ class LiveTalk final {
     const std::lock_guard<std::mutex> lock(mutex_);
     return answer_.pop(pcm24k);
   }
-  std::optional<LiveCall> take_call() {
+  // Wait for the transcript, which is independent of tool arrival. Leave a
+  // short grace period for trailing negation and cancellation on the wire.
+  std::optional<LiveCall> take_call(uint64_t now_ms) {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (calls_.empty()) return std::nullopt;
+    const bool ending = calls_.front().name == "end_conversation";
+    if (turn_ != Turn::waiting && !(ending && turn_ == Turn::done)) return std::nullopt;
+    if (!waiting_since_) waiting_since_ = now_ms;
+    if (!ending && now_ms - *waiting_since_ < (heard_.empty() ? 600U : 160U)) return std::nullopt;
     auto call = std::move(calls_.front());
     calls_.pop_front();
+    if (calls_.empty()) waiting_since_.reset();
     return call;
   }
   void answer_call(const LiveCall& call, std::string_view result, std::span<const uint8_t> jpeg = {}) {
@@ -234,7 +262,7 @@ class LiveTalk final {
   // Whether a part of the finished question still waits for the network.
   bool sending() const {
     const std::lock_guard<std::mutex> lock(mutex_);
-    return turn_ == Turn::waiting && end_wanted_;
+    return turn_ == Turn::waiting && (end_wanted_ || finishing_);
   }
   std::string heard() const {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -250,7 +278,9 @@ class LiveTalk final {
     bool closing = false, opening = false;
     {
       const std::lock_guard<std::mutex> lock(mutex_);
-      closing = std::exchange(close_wanted_, false);
+      // Keep the old connection unavailable during the blocking socket close.
+      // An owner retry in that interval must enqueue the replacement setup.
+      closing = close_wanted_;
       if (!closing) opening = phase_ == Phase::closed && std::exchange(open_wanted_, false);
       if (opening) phase_ = Phase::opening;
     }
@@ -290,6 +320,7 @@ class LiveTalk final {
     std::array<int16_t, kSendSamples> pcm{};
     ScopedPcmWipe clear{pcm};
     std::size_t samples = 0;
+    size_t completed_lead_ms = 0;
     std::string reply;
     bool start = false, end = false;
     {
@@ -303,8 +334,15 @@ class LiveTalk final {
       } else if (turn_ == Turn::hearing || turn_ == Turn::waiting) {
         start = std::exchange(start_wanted_, false);
         if (!start && (question_.count() >= pcm.size() || end_wanted_)) samples = question_.pop(pcm);
+        if (lead_left_ && samples) {
+          lead_left_ -= std::min(lead_left_, samples);
+          if (!lead_left_) completed_lead_ms = lead_ms_;
+        }
         end = !start && end_wanted_ && question_.count() == 0;
-        if (end) end_wanted_ = false;
+        if (end) {
+          end_wanted_ = false;
+          finishing_ = true;
+        }
       }
     }
     if (!reply.empty()) {
@@ -318,9 +356,18 @@ class LiveTalk final {
       livewire::audio_message(outgoing_, std::span(pcm).first(samples), small_);
       const bool sent = link_.send(outgoing_);
       wipe(outgoing_);
+      wipe_pcm(pcm);
       if (!sent) return std::nullopt;
+      if (completed_lead_ms) {
+        OverTrace::lead_ms.store(static_cast<uint32_t>(completed_lead_ms));
+        OverTrace::lead_count.fetch_add(1);
+      }
     }
-    if (end && !link_.send(livewire::kActivityEnd)) return std::nullopt;
+    if (end) {
+      if (!link_.send(livewire::kActivityEnd)) return std::nullopt;
+      const std::lock_guard<std::mutex> lock(mutex_);
+      finishing_ = false;
+    }
     return start || samples || end;
   }
 
@@ -359,8 +406,18 @@ class LiveTalk final {
       if (turn_ == Turn::hearing) hear_words(news.heard);
       if (news.turn_complete) stale_ = false;
     } else {
+      for (const auto& id : news.cancelled) {
+        std::erase_if(calls_, [&](const LiveCall& call) { return call.id == id; });
+        if (std::ranges::find(seen_, id) == seen_.end()) {
+          if (seen_.size() >= kMaxIds) return false;
+          seen_.push_back(id);
+        }
+      }
       for (std::size_t i = 0; i < news.calls.size(); ++i) {
         auto& call = news.calls[i];
+        if (std::ranges::find(seen_, call.id) != seen_.end()) continue;
+        if (seen_.size() >= kMaxIds) return false;
+        seen_.push_back(call.id);
         if (found[i]) replies_.push_back(livewire::tool_response(call.id, call.name, *found[i]));
         else calls_.push_back(std::move(call));
         OpenTrace::calls.fetch_add(1);
@@ -380,19 +437,31 @@ class LiveTalk final {
   }
 
   bool drop(bool failed) {
+    if (failed) {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      close_wanted_ = true;
+    }
     link_.close();
     const std::lock_guard<std::mutex> lock(mutex_);
     phase_ = Phase::closed;
+    close_wanted_ = false;
+    finishing_ = false;
     going_away_ = stale_ = false;
     replies_.clear();
     calls_.clear();
     // A question that waits for the next connection goes on.
-    if (failed && !open_wanted_ && (turn_ == Turn::hearing || turn_ == Turn::waiting)) turn_ = Turn::failed;
+    if (failed && !open_wanted_ && (turn_ == Turn::hearing || turn_ == Turn::waiting)) {
+      if (lead_ms_) question_.clear();
+      turn_ = Turn::failed;
+    }
     return true;
   }
 
   void end_turn(Turn next) { // The caller holds the lock.
+    lead_ms_ = lead_left_ = 0;
     turn_ = next;
+    seen_.clear();
+    waiting_since_.reset();
     question_.clear();
     answer_.clear();
     calls_.clear();
@@ -403,6 +472,7 @@ class LiveTalk final {
     voiced_ = false;
   }
   void hear_words(const std::string& words) {
+    if (!words.empty() && !calls_.empty()) waiting_since_.reset();
     if (heard_.size() + words.size() + 1 > kMaxTranscript || words.empty()) return;
     if (resumed_ && !heard_.empty()) heard_ += ' ';
     resumed_ = false;
@@ -431,6 +501,10 @@ class LiveTalk final {
   StreamingPcm24To16 resampler_;
 
   mutable std::mutex mutex_; // Everything below.
+  static constexpr size_t kMaxIds = 16;
+  std::vector<std::string> seen_;
+  std::optional<uint64_t> waiting_since_;
+  bool finishing_ = false;
   Phase phase_ = Phase::closed;
   Turn turn_ = Turn::none;
   std::string setup_, text_, heard_, said_;
@@ -442,6 +516,7 @@ class LiveTalk final {
   bool voiced_ = false;
   unsigned messages_ = 0;
   PcmRing question_, answer_;
+  size_t lead_ms_ = 0, lead_left_ = 0;
   std::deque<LiveCall> calls_;
   std::deque<std::string> replies_;
 };

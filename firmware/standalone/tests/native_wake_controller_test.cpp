@@ -337,7 +337,13 @@ int main(int argc,char** argv) {
                          x.stop,x.consent,x.busy,[]{return true;}};
     NativeVoiceLoop::Extras extras;
     extras.follow_up_wanted=[]{return true;};
-    extras.question_opened=[&](bool follow){opened.push_back(follow);};
+    extras.question_opened=[&](bool follow){
+      // On a cut the new guarded stream must already be collecting audio
+      // while the connection for this follow-up is prepared.
+      assert(!x.hardware.amp);
+      if(follow && over) assert(x.hardware.mic && x.turn.active());
+      opened.push_back(follow);
+    };
     extras.first_due=[&](uint64_t,uint64_t){return std::exchange(due,0)==1;};
     extras.speak_first=[&](uint64_t,uint64_t){assert(!x.hardware.mic);++first;return true;};
     extras.talked_over=[&]{return over;};
@@ -374,7 +380,10 @@ int main(int argc,char** argv) {
     const auto quick=until(NativeVoiceStep::questioning);
     assert(quick<=60 && !x.turn.awaiting_quiet());
     until(NativeVoiceStep::answered);
-    assert(heard==(40-2*QuestionCapture::kSettleFrames+2*QuestionCapture::kKeptEndFrames)*240 && meant==std::vector<bool>{true});
+    // A confirmed interruption keeps 40 ms more of the new recording.
+    static_assert(QuestionCapture::kInterruptSettleFrames == 3);
+    assert(heard==(40-2*QuestionCapture::kInterruptSettleFrames+2*QuestionCapture::kKeptEndFrames)*240);
+    assert(meant==std::vector<bool>{true});
     // Nothing more was said after the second one, which makes the next one harder.
     x.question_mic.signal=[](int)->int16_t{return 0;};
     until(NativeVoiceStep::questioning);

@@ -989,8 +989,10 @@ void K151CodecPort::hear_along() {
       speaker[i] = ear_clock.played[at / kMaxFrames % EarClock::kPlayed][at % kMaxFrames];
     }
     ear_waiting_ = false;
-    if (ear_clock.sent.load(std::memory_order_acquire) - (ear_end_ - kMaxFrames) / kMaxFrames >= EarClock::kPlayed)
+    if (ear_clock.sent.load(std::memory_order_acquire) - (ear_end_ - kMaxFrames) / kMaxFrames >= EarClock::kPlayed) {
+      talk_over_->cancel_lead();
       continue; // Overwritten meanwhile.
+    }
     for (size_t i = 0; i < kMaxFrames; ++i) {
       ear_mic_power_ += static_cast<uint64_t>(int32_t{ear_mic_[i]} * ear_mic_[i]);
       ear_speaker_power_ += static_cast<uint64_t>(int32_t{speaker[i]} * speaker[i]);
@@ -1015,6 +1017,10 @@ void K151CodecPort::close_ear() {
   ear_clock.on = false;
   if (in_codec_) (void)in_codec_->enable(in_codec_, false);
   wipe_pcm(ear_mic_);
+  if (talk_over_) {
+    if (ear_clock.dropped.load()) talk_over_->cancel_lead();
+    talk_over_->clear_input();
+  }
   const auto level = [&](uint64_t power) {
     const auto blocks = ear_blocks_ > kSettleBlocks ? ear_blocks_ - kSettleBlocks : 1U;
     return static_cast<uint32_t>(std::sqrt(static_cast<float>(power / (uint64_t{blocks} * kMaxFrames))));

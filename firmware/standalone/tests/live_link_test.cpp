@@ -23,6 +23,12 @@ struct Frame {
   int declared = -1;
 };
 esp_transport tls, ws;
+int64_t clock_us = 1;
+int fresh = 0, upgrades = 0;
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+bool ticket_available = false;
+int saves = 0;
+#endif
 esp_http_client http;
 std::vector<Frame> frames;
 std::size_t at = 0;
@@ -47,10 +53,18 @@ void reset(std::vector<Frame> next) {
 }
 
 extern "C" {
-int64_t esp_timer_get_time() { return 1; }
+int64_t esp_timer_get_time() { return clock_us; }
 esp_err_t esp_crt_bundle_attach(void*) { return ESP_OK; }
-esp_transport_handle_t esp_transport_ssl_init() { return &tls; }
-esp_transport_handle_t esp_transport_ws_init(esp_transport_handle_t parent) { assert(parent == &tls); return &ws; }
+esp_transport_handle_t esp_transport_ssl_init() { ++fresh; return &tls; }
+esp_transport_handle_t esp_transport_ws_init(esp_transport_handle_t parent) { assert(parent == &tls); ++upgrades; return &ws; }
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+esp_err_t esp_transport_ssl_session_ticket_operation(esp_transport_handle_t handle,
+                                                      esp_transport_session_ticket_operation_t op) {
+  assert(handle == &tls);
+  if (op == ESP_TRANSPORT_SESSION_TICKET_SAVE) ++saves;
+  return op == ESP_TRANSPORT_SESSION_TICKET_SAVE || ticket_available ? ESP_OK : -1;
+}
+#endif
 void esp_transport_ssl_crt_bundle_attach(esp_transport_handle_t, esp_err_t (*)(void*)) {}
 esp_err_t esp_transport_ws_set_config(esp_transport_handle_t, const esp_transport_ws_config_t* config) {
   // The key is never part of the address.
@@ -135,6 +149,8 @@ static void decoder() {
   assert(pcm.size() == 2 && pcm[0] == -32768 && pcm[1] == 32767);
   assert(decode.decode(bytes(R"({"serverContent":{"inputTranscription":{"text":"날씨 어때?"}}})"), m, pcm) && m.heard == "날씨 어때?");
   assert(decode.decode(bytes(R"({"serverContent":{"outputTranscription":{"text":"맑아요."}}})"), m, pcm) && m.said == "맑아요.");
+  assert(decode.decode(bytes(R"({"toolCallCancellation":{"ids":["a"]}})"), m, pcm) &&
+         m.cancelled == std::vector<std::string>{"a"});
   assert(decode.decode(bytes(R"({"serverContent":{"turnComplete":true},"usageMetadata":{"totalTokenCount":3}})"), m, pcm) && m.turn_complete);
   assert(decode.decode(bytes(R"({"goAway":{"timeLeft":"50s"}})"), m, pcm) && m.going_away);
   assert(decode.decode(bytes(R"({"toolCall":{"functionCalls":[{"name":"set_timer","args":{"seconds":10},"id":"call_1"},{"name":"get_weather","args":{"place":"서울","latitude":37.5,"longitude":127},"id":"call_2"},{"name":"forget_all","id":"call_3"}]}})"), m, pcm));
@@ -168,6 +184,7 @@ static void setup_is_json() {
     LiveCall call{"x", name, "", 0, 0, 0};
     assert(agent.live_call(call, "기억 소리", 1000).find("할 수 없는") == std::string::npos);
   }
+  agent.live_question(); // The previous tool ended the conversation.
   assert(agent.live_call({"x", "launch", "", 0, 0, 0}, "", 1000).find("할 수 없는") != std::string::npos);
   std::cout << *body << '\n';
 }
@@ -232,4 +249,35 @@ int main() {
   decoder();
   setup_is_json();
   link();
+#ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
+  reset({});
+  K151WifiTimePort network;
+  K151LiveLink test(network, consent, owner, stop);
+  ticket_available = true;
+  fresh = upgrades = saves = 0;
+  assert(test.open());
+  test.close();
+  assert(closes == 1 && destroys == 1 && !test.send("x"));
+  clock_us += 299'000'000;
+  assert(test.open() && fresh == 1 && upgrades == 2 && saves == 2);
+  test.close();
+  clock_us += 1'000'000;
+  test.expire_ticket();
+  assert(destroys == 3); // Each WebSocket plus the expired TLS transport.
+  assert(test.open() && fresh == 2);
+  test.close();
+  lost_connects = connects + 1;
+  assert(test.open() && fresh == 3 && upgrades == 5);
+  test.close();
+  consent = false;
+  test.expire_ticket();
+  assert(!test.open());
+  consent = true;
+  assert(test.open() && fresh == 4);
+  test.close();
+  ticket_available = false;
+  assert(test.open() && fresh == 4);
+  test.close();
+  assert(test.open() && fresh == 5);
+#endif
 }

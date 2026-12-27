@@ -11,6 +11,9 @@ namespace stackchan::standalone {
 
 class OverTrace final {
  public:
+  // Completed prefix writes on this boot, and duration of the latest one.
+  inline static std::atomic<uint32_t> lead_count{}, lead_ms{};
+  inline static std::atomic_bool lead_ready{};
   // Answers so far, whether the microphone opened, blocks of 10 ms heard, the
   // block in which somebody talked over the robot or 0, how close it came and
   // how much was needed, the mean level of microphone and loudspeaker signal,

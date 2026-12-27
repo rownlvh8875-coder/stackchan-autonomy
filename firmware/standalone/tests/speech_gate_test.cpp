@@ -25,6 +25,7 @@ int main() {
   for (unsigned i = 0; i + 1 < SpeechGate::kQuietChunks; ++i) assert(gate.next(room(60, 0)) == Step::listen);
   assert(gate.next(room(60, 0)) == Step::rest_begins);
   for (int i = 0; i < 2000; ++i) assert(gate.next(room(60, 0)) == Step::rest); // A minute.
+  assert(gate.prefix_chunks() == 4);
   assert(gate.next(room(60, 1000)) == Step::listen); // At once.
   for (unsigned i = 0; i + 1 < SpeechGate::kQuietChunks; ++i) assert(gate.next(room(60, 0)) == Step::listen);
   assert(gate.next(room(60, 0)) == Step::rest_begins && gate.next(room(60, 0)) == Step::rest);
@@ -34,6 +35,7 @@ int main() {
   int listened = 0;
   for (int i = 0; i < 3000; ++i) listened += gate.next(room(300, 0)) == Step::listen;
   assert(listened > 100 && listened < 1200 && gate.next(room(300, 0)) == Step::rest);
+  assert(gate.prefix_chunks() == 7);
   assert(gate.next(room(300, 3000)) == Step::listen);
   // Digital silence, then the smallest noise.
   SpeechGate silent;

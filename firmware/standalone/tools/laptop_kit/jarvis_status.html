@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>자비스 · 관찰 기록</title>
+<style>
+*{box-sizing:border-box}
+:root{font:15px/1.5 system-ui,"Malgun Gothic",sans-serif;color:#182f3d;background:#f2f6f8;letter-spacing:-.025em;word-break:keep-all;font-variant-numeric:tabular-nums}
+body{margin:0}main{max-width:840px;margin:auto;padding:24px clamp(15px,4vw,32px)}
+header,.line,nav,section,footer,summary{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{margin:0 2px 20px;font-size:13px;color:#526878}
+header b{color:#102d3a;font-size:16px;letter-spacing:.13em}
+i{display:inline-block;width:18px;height:14px;border:2px solid #126f6c;border-radius:6px;vertical-align:-1px;margin-right:8px}
+i:after{content:"";display:block;width:2px;height:5px;margin:2px 3px;background:#126f6c;box-shadow:6px 0 #126f6c}
+section{position:relative;background:linear-gradient(115deg,#102e41,#15474e);border-radius:24px;color:#fff;padding:24px;overflow:hidden}
+h1,h2,p{margin:0}h1{font-size:25px;letter-spacing:-.05em;margin:5px 0}
+h2{font-size:17px}section p{font-size:13px;color:#c0d9dc}section strong{font-size:12px;color:#80f0cd;letter-spacing:.03em}
+#bot{position:absolute;width:150px;right:3%;top:50%;transform:translateY(-50%)}
+nav{border-radius:14px;background:#e3ebef;padding:4px;gap:3px;margin:16px 0}
+button{font:bold 14px system-ui,sans-serif;letter-spacing:-.03em;cursor:pointer;background:none;color:#4d6370;flex:1;border:0;border-radius:10px;min-height:40px}
+button[aria-pressed=true]{background:white;color:#0e605d;box-shadow:0 2px 6px #142f4012}
+#metrics{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:10px}
+article,details,.panel{border:1px solid #dee8ec;background:white;border-radius:18px;padding:18px;min-width:0}
+small,dt,.hint,footer{font-size:13px;color:#576e7c}
+article b{font-size:clamp(21px,4vw,28px);display:block;margin:4px 0 0;letter-spacing:-.04em}
+article:first-child b{color:#116d65}article span{font-size:12px;color:#637884}
+.panel,details{margin-top:14px}.line{flex-wrap:wrap}
+select{font:inherit;font-size:14px;color:inherit;padding:9px;border:1px solid #dce5e9;border-radius:10px;background:white;cursor:pointer}
+#summary{margin-top:12px}#median{font-size:25px;margin-right:6px}
+#plot{width:100%;height:168px;display:block;touch-action:pan-y;cursor:crosshair}
+#point{font-size:13px;min-height:22px;color:#125c60;margin:4px 0}
+.hint{margin-top:8px;line-height:1.65}
+summary{cursor:pointer;font-weight:650;list-style:none;min-height:28px}
+summary::-webkit-details-marker{display:none}summary:after{content:"＋"}details[open] summary:after{content:"－"}
+dl{margin:12px 0 0;display:grid;grid-template-columns:1fr auto;gap:10px 6px;align-items:center}
+dd{font-size:14px;text-align:right;margin:0}footer{padding:18px 2px}
+.alert,#quality{color:#a04c15}
+@media(max-width:520px){
+  main{padding-top:17px}header{margin-bottom:14px}section{padding:19px 17px}#bot{width:106px;right:2%}
+  h1{font-size:22px}article{padding:13px 10px}#metrics{gap:6px}.panel,details{padding:15px}
+  article small{font-size:12px}article:first-child b{font-size:19px;line-height:1.7}
+}
+@media(max-width:345px){#bot{width:76px;right:1%}article{padding:11px 7px}article:first-child b{font-size:16px}}
+</style>
+<main>
+<header><b><i></i>JARVIS</b><span>저장된 관찰 기록</span></header>
+<section>
+  <div><strong id="date">한국시간</strong><h1>무선 안정성</h1><p id="when">기록을 불러오는 중</p></div>
+  <svg id="bot" viewBox="0 0 150 140" aria-hidden="true">
+    <defs><linearGradient id="case" x2=".25" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#b7d6dc"/></linearGradient></defs>
+    <circle cx="78" cy="70" r="62" fill="#2d676c"/><circle cx="78" cy="70" r="49" fill="#467e81"/>
+    <ellipse cx="74" cy="119" rx="43" ry="5" fill="#0d3943"/>
+    <path d="M51 113q3-26 24-26t24 26q-26 10-48 0" fill="url(#case)"/>
+    <g transform="rotate(-7 76 68)">
+      <path d="M85 42l5-18" stroke="#c2e4e6" stroke-width="5"/><circle cx="90" cy="23" r="6" fill="#85f3d1"/>
+      <rect x="21" y="54" width="110" height="31" rx="11" fill="#9abec4"/>
+      <rect x="28" y="35" width="96" height="67" rx="24" fill="url(#case)"/>
+      <rect x="35" y="42" width="82" height="52" rx="18" fill="#0c2837"/>
+      <path d="M56 62v10m39-10v10M70 76q6 6 12 0" stroke="#88fbd8" stroke-width="5" fill="none" stroke-linecap="round"/>
+    </g>
+    <path d="M19 24v14m-7-7h14m104 66v10m-5-5h10" stroke="#b7f7e8" stroke-width="2.5" stroke-linecap="round"/>
+  </svg>
+</section>
+<nav aria-label="확인할 구간">
+  <button data-seconds="0" aria-pressed="true">전체</button>
+  <button data-seconds="3600" aria-pressed="false">최근 1시간</button>
+  <button data-seconds="600" aria-pressed="false">최근 10분</button>
+</nav>
+<div id="metrics" aria-live="polite">
+  <article><small>진단 응답</small><b id="ratio">—</b><span id="percent"></span></article>
+  <article><small>기록 누락</small><b id="missing">—</b><span>30초 간격</span></article>
+  <article><small>재부팅 징후</small><b id="reboots">—</b><span id="coverage">관찰 기준</span></article>
+</div>
+<div class="panel">
+  <div class="line"><h2>연결 품질</h2>
+    <select id="kind" aria-label="그래프 항목"><option value="rssi">Wi-Fi 신호</option><option value="rtt_ms">진단 왕복 시간</option><option value="heap">여유 메모리</option></select>
+  </div>
+  <div id="summary"><b id="median">—</b><small>중앙값</small></div>
+  <canvas id="plot" tabindex="0" role="img" aria-label="시간별 측정값. 좌우 화살표로 측정 시각 선택"></canvas>
+  <p id="point" aria-live="polite"></p>
+  <p id="hint" class="hint"></p>
+  <p id="quality" class="hint"></p>
+</div>
+<details>
+  <summary>관찰 세부 정보</summary>
+  <dl>
+    <dt>펌웨어 · 마지막 응답</dt><dd id="version"></dd>
+    <dt>마지막 응답 시각</dt><dd id="last"></dd>
+    <dt>마지막 가동 시간</dt><dd id="uptime"></dd>
+    <dt>진단 응답 실패</dt><dd id="failed"></dd>
+    <dt>선택 구간 길이</dt><dd id="duration"></dd>
+  </dl>
+  <p class="hint">진단 응답은 노트북과 로봇 간의 통신입니다. 대화 속도는 별도로 측정합니다. 기록이 비어 있는 동안의 로봇 상태는 알 수 없습니다.</p>
+</details>
+<footer><span>읽기 전용 · 오프라인</span><span>한국시간 기준</span></footer>
+<noscript>그래프와 통계를 보려면 자바스크립트를 지원하는 브라우저에서 열어 주세요.</noscript>
+</main>
+<script>
+"use strict";
+const data = /*OBSERVATIONS*/null;
+
+const el = id => document.getElementById(id);
+const write = (id, text) => el(id).textContent = text;
+const clock = ts => new Date((ts + 32400) * 1000).toISOString();
+const date = ts => clock(ts).slice(5,10).replace("-", "월 ") + "일";
+const time = ts => clock(ts).slice(11,19);
+function duration(seconds) {
+  const h = Math.floor(seconds/3600), m = Math.floor(seconds%3600/60);
+  return (h ? h+"시간 " : "") + (m || h ? m+"분" : Math.floor(seconds)+"초");
+}
+const signals = {
+  rssi: ["dBm", "0에 가까울수록 신호가 강합니다."],
+  rtt_ms: ["ms", "진단 요청이 로봇까지 갔다 돌아온 시간입니다. 대화 속도는 포함하지 않습니다."],
+  heap: ["KiB", "로봇이 사용할 수 있는 여유 메모리입니다."]
+};
+const plot = el("plot");
+let rows, left, right, key, values, cursor, fromX;
+const label = n => n == null ? "미확인" : +n.toFixed(1)+" "+signals[key][0];
+
+function selectRange(seconds) {
+  const all = data.rows;
+  right = all.at(-1).ts;
+  left = seconds ? Math.max(all[0].ts, right-seconds) : all[0].ts;
+  rows = all.filter(r => r.ts >= left);
+  const good = rows.filter(r => r.ok);
+  const last = good.at(-1);
+  const failed = rows.length-good.length;
+  const gaps = Math.floor((rows[0].ts-left)/30) + rows.slice(1).reduce((n,r) => n+(r.gap||0),0);
+  const boots = good.filter(r => r.restart === 1).length;
+  const known = good.filter(r => r.restart != null).length;
+  const partial = failed || gaps || known < good.length;
+  write("date", date(left)+(date(left) === date(right) ? "" : " – "+date(right)));
+  write("when", time(left)+" – "+time(right));
+  write("ratio", good.length+" / "+rows.length);
+  write("percent", (100*good.length/rows.length).toFixed(1)+"% 응답");
+  write("missing", gaps+"회");
+  write("reboots", known ? boots+"회" : "—");
+  write("coverage", partial ? "일부 미확인" : "관찰 기준");
+  write("quality", (partial ? "관찰이 불완전합니다. 빈 구간은 그래프에 연결하지 않았습니다. " : "")+
+    (data.skipped ? "전체 기록에서 읽을 수 없는 "+data.skipped+"줄을 제외했습니다." : ""));
+  write("version", last?.version ?? "미확인");
+  write("last", last ? date(last.ts)+" "+time(last.ts) : "응답 없음");
+  write("uptime", last?.uptime_ms == null ? "미확인" : duration(last.uptime_ms/1000));
+  write("failed", failed+"회");
+  write("duration", duration(right-left));
+  for (const b of document.querySelectorAll("nav button"))
+    b.setAttribute("aria-pressed", String(+b.dataset.seconds === seconds));
+  cursor = rows.length-1;
+  selectMetric();
+}
+
+function selectMetric() {
+  key = el("kind").value;
+  values = rows.map(r => r[key] == null ? null : r[key] / (key === "heap" ? 1024 : 1));
+  const sorted = values.filter(Number.isFinite).sort((a,b) => a-b);
+  const m = sorted.length >> 1;
+  const median = sorted.length%2 ? sorted[m] : sorted.length ? (sorted[m-1]+sorted[m])/2 : null;
+  write("median",label(median));
+  write("hint", signals[key][1]+" 그래프를 누르면 그 시각의 값을 볼 수 있습니다.");
+  draw();
+}
+
+function draw() {
+  const ctx = plot.getContext("2d");
+  const w = plot.clientWidth, h = plot.clientHeight, dpr = devicePixelRatio || 1;
+  plot.width = Math.round(w*dpr);
+  plot.height = Math.round(h*dpr);
+  ctx.scale(dpr,dpr);
+  const x0 = 43, x1 = w-7, y0 = 18, y1 = h-30;
+  let low = Infinity, high = -Infinity;
+  for (const n of values) if (n != null) { low=Math.min(n,low); high=Math.max(n,high); }
+  const pad = Math.max(1,(high-low)*.12);
+  low = Math.floor(low-pad); high = Math.ceil(high+pad);
+  const x = ts => right === left ? (x0+x1)/2 : x0+(ts-left)*(x1-x0)/(right-left);
+  fromX = px => left + (px-x0)*(right-left)/(x1-x0);
+  const y = n => y1-(n-low)*(y1-y0)/(high-low);
+  ctx.font = "12px system-ui";
+  ctx.fillStyle = "#56717d";
+  ctx.textAlign = "left";
+  ctx.fillText(time(left).slice(0,5),x0,h-6);
+  ctx.textAlign = "right";
+  ctx.fillText(time(right).slice(0,5),x1,h-6);
+  if (Number.isFinite(low)) {
+    for (const n of [low,(low+high)/2,high]) {
+      ctx.fillText(+n.toFixed(1),x0-8,y(n)+4);
+      ctx.fillStyle="#dfe8eb"; ctx.fillRect(x0,y(n),x1-x0,1); ctx.fillStyle="#56717d";
+    }
+  } else {
+    ctx.textAlign="center";
+    ctx.fillText("측정값이 없습니다",w/2,h/2);
+  }
+  ctx.strokeStyle="#0e887e";
+  ctx.lineWidth=2;
+  ctx.lineJoin="round";
+  ctx.beginPath();
+  rows.forEach((r,i) => {
+    const n = values[i], px = x(r.ts);
+    if (n == null) {
+      ctx.fillStyle="#bc5719"; ctx.fillRect(px-1,y1-4,3,6);
+      return;
+    }
+    if (values[i-1] == null || r.gap || r.restart || r.ts-rows[i-1].ts>45) {
+      ctx.moveTo(px,y(n));
+      ctx.fillStyle="#0e887e"; ctx.fillRect(px-1,y(n)-1,2,2);
+    } else ctx.lineTo(px,y(n));
+  });
+  ctx.stroke();
+  const row = rows[cursor], px = x(row.ts), n = values[cursor];
+  ctx.fillStyle="#677e9270"; ctx.fillRect(px,y0,1,y1-y0);
+  if (n != null) {
+    ctx.beginPath(); ctx.arc(px,y(n),5,0,Math.PI*2);
+    ctx.fillStyle="#143f51"; ctx.fill(); ctx.strokeStyle="#fff"; ctx.stroke();
+  }
+  write("point", time(row.ts)+"  ·  "+(row.ok ? label(n) : "진단 응답 없음"));
+}
+
+function pointAt(e) {
+  const ts = fromX(e.clientX-plot.getBoundingClientRect().left);
+  let idx = 0;
+  for (let i=1; i<rows.length; i++) {
+    if (Math.abs(rows[i].ts-ts)<Math.abs(rows[idx].ts-ts)) idx=i;
+  }
+  if (cursor !== idx) { cursor=idx; draw(); }
+}
+if (data) {
+  for (const b of document.querySelectorAll("nav button"))
+    b.addEventListener("click", () => selectRange(+b.dataset.seconds));
+  el("kind").addEventListener("change",selectMetric);
+  plot.addEventListener("pointerdown",pointAt);
+  plot.addEventListener("pointermove",e => { if (e.buttons) pointAt(e); });
+  plot.addEventListener("keydown",e => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    cursor = Math.max(0, Math.min(rows.length-1,cursor+(e.key==="ArrowLeft" ? -1 : 1)));
+    draw();
+  });
+  window.addEventListener("resize",draw);
+  selectRange(0);
+} else {
+  write("when","기록을 먼저 내보내 주세요");
+}
+</script>
+</html>

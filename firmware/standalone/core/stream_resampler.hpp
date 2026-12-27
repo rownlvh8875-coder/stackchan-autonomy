@@ -32,22 +32,26 @@ class StreamingPcm24To16 final {
     }
     size_t written=0;
     for (const int16_t sample:input) {
-      history_[position_]=sample;
+      // Mirror the ring so all 33 taps are contiguous. On a buffered
+      // question this removes over half a million wrap operations per
+      // second of audio without changing tap order or sample rounding.
+      history_[position_]=history_[position_+33]=sample;
       if (phase_<2) {
+        const auto* window=history_.data()+position_+1;
         float acc=0;
         for (size_t j=0;j<33;++j)
-          acc+=kernel_[phase_][j]*history_[(position_+1+j)%33];
+          acc+=kernel_[phase_][j]*window[j];
         output[written++]=static_cast<int16_t>(std::clamp(std::round(acc),-32768.f,32767.f));
       }
-      phase_=(phase_+1)%3;
-      position_=(position_+1)%33;
+      if (++phase_==3) phase_=0;
+      if (++position_==33) position_=0;
     }
     return written==160;
   }
   void reset() {wipe_pcm(history_);position_=0;phase_=0;}
  private:
   std::array<std::array<float,33>,2> kernel_{};
-  std::array<int16_t,33> history_{};
+  std::array<int16_t,66> history_{};
   size_t position_=0,phase_=0;
 };
 } // namespace stackchan::standalone

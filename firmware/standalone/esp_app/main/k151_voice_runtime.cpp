@@ -6,6 +6,8 @@
 #include "head_motion.hpp"
 #include "k151_audio_hold_hooks.hpp"
 #include "k151_camera.hpp"
+#include "k151_lan_diag.hpp"
+#include "k151_lan_voice.hpp"
 #include "k151_mic_wake_memory.hpp"
 #include "k151_question_pcm.hpp"
 #include "k151_talk_over.hpp"
@@ -118,6 +120,9 @@ bool K151VoiceRuntime::live_ready() const {
 
 bool K151VoiceRuntime::publish_status(K151VoiceStatus status) const {
   if (!authorized() || (show_status_ && !show_status_(status)) || !authorized()) return false;
+#ifdef STACKCHAN_K151_LAN_DIAG
+  lan::status(status);
+#endif
   last_status_ = status;
   return true;
 }
@@ -125,6 +130,7 @@ bool K151VoiceRuntime::publish_status(K151VoiceStatus status) const {
 bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
   if (phase_ != Phase::cold || !authorized()) return false;
   api_.enable_agent(notes);
+  log_store_ = &notes;
   turn_.recover_cloud_failures(true);
   dialog_.tolerate_lost_link([this] { return !network_.live_network_ready(); });
   NativeVoiceLoop::Extras extras;
@@ -146,14 +152,14 @@ bool K151VoiceRuntime::enable_agent(AtomicKv& notes, bool follow_up) {
     if (!live_) return false;
     talk_first_.hear(model_.loud_ms(), now);
     const auto& agent = api_.agent();
-    return talk_first_.due(agent.habits().talk_first, agent.last_talk_ms(), now, unix_seconds);
+    return talk_first_.due(agent.can_talk_first(unix_seconds), agent.last_talk_ms(), now, unix_seconds);
   };
   extras.speak_first = [this](uint64_t now, uint64_t unix_seconds) {
     talk_first_.tried(now, unix_seconds);
     return publish_status(K151VoiceStatus::playing) && live_->voice().speak_first(now, unix_seconds);
   };
   extras.talked_over = [this] {
-    const bool over = live_ && codec_.talked_over();
+    const bool over = live_ && live_->voice().interrupted() && codec_.talked_over();
     head::Quiet::hold = over;
     return over;
   };
@@ -202,8 +208,26 @@ bool K151VoiceRuntime::start_live() {
                                                  [this](float level) { codec_.expect_voice(level); },
                                                  [this] { return codec_.talked_over(); });
   if (!ledger_.use_live_limits() || !live_->start(models_.speech)) return false;
+  if (log_store_) {
+    live_log.load(*log_store_);
+    live_log_ready = true;
+#ifdef STACKCHAN_K151_LAN_DIAG
+    lan::start(network_.admission_flag(), stop_);
+#endif
+  }
   turn_.use_live(&live_->voice());
-  (void)codec_.listen_while_speaking(k151_hear_talk_over); // Without it, answers cannot be interrupted.
+  const bool listening = codec_.listen_while_speaking(k151_hear_talk_over);
+#ifdef STACKCHAN_K151_DIRECT_LEAD
+  if (listening && lead_.prepare(k151_allocate_question_pcm, [] {
+        return static_cast<uint64_t>(esp_timer_get_time() / 1000);
+      })) {
+    codec_.attach(lead_);
+    live_->voice().attach(lead_);
+    OverTrace::lead_ready.store(true);
+  }
+#else
+  (void)listening;
+#endif
   return true;
 }
 
@@ -236,8 +260,43 @@ NativeVoiceStep K151VoiceRuntime::poll() {
       const auto step = loop_.poll(static_cast<uint64_t>(now_us / 1000),
                                   static_cast<uint64_t>(unix_time), models_);
       // Nothing stays connected once the robot waits to be called again.
-      if (live_ && (step == NativeVoiceStep::listening || step == NativeVoiceStep::budget_wait ||
-                    step == NativeVoiceStep::waiting_network)) live_->rest();
+      if (live_) {
+        if (step != NativeVoiceStep::answered && step != NativeVoiceStep::questioning &&
+            step != NativeVoiceStep::cooldown) live_->voice().discard_lead();
+        if (step == NativeVoiceStep::answered && !api_.agent().conversation_open())
+          live_->voice().discard_lead();
+        live_->voice().expire_lead();
+        live_->record_result();
+#ifdef STACKCHAN_K151_LAN_VOICE
+        if (lan::voice::pending()) {
+          if (step != NativeVoiceStep::listening || !wake_.active() || busy_.load() ||
+              !live_->wireless_idle() || session_.state() != State::wake_wait) {
+            lan::voice::reject();
+          } else {
+            if (!wake_.pause() || !publish_status(K151VoiceStatus::generating)) {
+              stop();
+              return NativeVoiceStep::stopped;
+            }
+            lan::voice::run(*live_, ledger_, [this] {
+              return authorized() && !busy_.load() && audio_.state() == AudioState::idle &&
+                     !audio_.stopped() && !ledger_.fatal() && network_.live_network_ready();
+            }, {speaker_, [this]{ return codec_.talked_over(); },
+                 [this]{ return publish_status(K151VoiceStatus::playing); }});
+          }
+        }
+#endif
+        if (step == NativeVoiceStep::listening || step == NativeVoiceStep::budget_wait ||
+            step == NativeVoiceStep::waiting_network) {
+          live_->rest();
+          if (log_store_ && authorized()) live_log.flush(*log_store_);
+        }
+#ifdef STACKCHAN_K151_LAN_DIAG
+        if (step == NativeVoiceStep::answered || step == NativeVoiceStep::turn_failed ||
+            (step == NativeVoiceStep::listening && last_status_ != K151VoiceStatus::listening) ||
+            (step == NativeVoiceStep::budget_wait && last_status_ != K151VoiceStatus::budget_wait))
+          lan::snapshot();
+#endif
+      }
       if ((api_.model_check() || (live_ && live_->model_check())) && authorized()) {
         (void)loop_.cancel();
         return release_ports() && authorized() ? NativeVoiceStep::model_check
@@ -290,6 +349,12 @@ bool K151VoiceRuntime::finish_trial() {
 
 bool K151VoiceRuntime::release_ports() {
   phase_ = Phase::stopped;
+  OverTrace::lead_ready.store(false);
+  if (live_) live_->voice().discard_lead();
+#ifdef STACKCHAN_K151_LAN_DIAG
+  lan::stop();
+#endif
+  if (live_) live_log_ready = false;
   model_pack_ = {};
   // A network step that never ends still uses this object. Leave it to the restart.
   if (live_ && !live_->shutdown()) (void)live_.release();

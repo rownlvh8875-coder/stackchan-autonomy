@@ -47,7 +47,6 @@ class K151PhraseWakePort final : public NativeWakePort {
   bool work(); // One step of the recognizer, on its own task.
   void forget_sound();
 
-  static constexpr std::size_t kBeforeSpeech = 4; // 128 ms.
 
   const std::atomic_bool* owner_ = nullptr;
   const std::atomic_bool* stop_ = nullptr;

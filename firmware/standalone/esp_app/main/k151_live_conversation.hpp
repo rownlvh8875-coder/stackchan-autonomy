@@ -33,16 +33,35 @@ class K151LiveConversation final {
   bool connected() const { return talk_.phase() != LiveTalk::Phase::closed; }
   bool model_check() const { return link_.model_check(); }
   LiveVoice& voice() { return voice_; }
+#ifdef STACKCHAN_K151_LAN_VOICE
+  // Called only by the owner with the wake microphone paused and the previous
+  // WebSocket closed. No memory or tool handlers participate in this turn.
+  bool wireless_idle() const { return !talk_.usable() && !connected(); }
+  std::string_view wireless_model() const { return model_; }
+  LiveTalk& wireless_talk() { isolated_.store(true); return talk_; }
+#endif
   // False if the network task did not end. This object must then stay alive.
   bool shutdown();
+  void record_result() {
+    if (auto result = voice_.take_result()) {
+      result->signal = signal_;
+      quality_.observe(*result);
+      live_log.append(*result);
+    }
+  }
 
  private:
+#ifdef STACKCHAN_K151_LAN_VOICE
+  std::atomic_bool isolated_{false};
+#endif
   GptAgent& agent_;
   K151LiveLink link_;
   K151LiveDecoder decoder_;
   LiveTalk talk_;
   LiveVoice voice_;
   K151LiveTask task_;
+  LiveQuality quality_;
+  uint8_t signal_ = 0;
   std::string model_;
 };
 

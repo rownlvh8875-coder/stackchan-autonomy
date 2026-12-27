@@ -289,6 +289,11 @@ int main() {
     // The crack of a microphone that has just opened is no part of a question.
     std::array<int16_t, QuestionCapture::kFrame> crack{};
     crack.fill(20000);
+    cap.reset(QuestionCapture::Start::going_on);
+    (void)feed(crack, 3);
+    (void)feed(first, 1);
+    assert(feed(near, 4) == CaptureResult::speech_started);
+    assert(std::ranges::find(cap.recorded(), 1777) != cap.recorded().end());
     for (const auto start : {QuestionCapture::Start::going_on, QuestionCapture::Start::after_answer}) {
       cap.reset(start);
       (void)feed(crack, 12);

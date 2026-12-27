@@ -200,6 +200,7 @@ std::vector<uint8_t> k151_take_picture(i2c_master_bus_handle_t bus, const std::a
   LookTrace::bytes = static_cast<uint32_t>(jpeg.size());
   LookTrace::took_ms = static_cast<uint32_t>((esp_timer_get_time() - started) / 1000);
   LookTrace::step = static_cast<uint32_t>(step);
+  ++LookTrace::attempts; // Two consecutive captures can take the same number of ms.
   return jpeg;
 }
 

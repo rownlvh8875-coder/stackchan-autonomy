@@ -190,10 +190,14 @@ class NativeVoiceLoop final {
   }
   bool open_question(uint64_t epoch, uint64_t now_ms, bool follow_up) {
     going_on_ = std::exchange(talked_over_, false) && follow_up;
-    if (extras_.question_opened) extras_.question_opened(follow_up);
-    return turn_.arm(epoch, now_ms, going_on_ ? QuestionCapture::Start::going_on :
-                     follow_up ? QuestionCapture::Start::after_answer : QuestionCapture::Start::after_quiet) &&
-           (network_down() || live_ready());
+    // After a cut the person is still talking. Start the guarded RX stream
+    // before the Wi-Fi query and Live setup so these overlap with settling.
+    if (!going_on_ && extras_.question_opened) extras_.question_opened(follow_up);
+    const auto start = going_on_ ? QuestionCapture::Start::going_on :
+                       follow_up ? QuestionCapture::Start::after_answer : QuestionCapture::Start::after_quiet;
+    if (!turn_.arm(epoch, now_ms, start)) return false;
+    if (going_on_ && extras_.question_opened) extras_.question_opened(true);
+    return network_down() || live_ready();
   }
   void quiesce() {
     faulted_ = true; // No implicit resume, retry, or re-use of a pending epoch.
