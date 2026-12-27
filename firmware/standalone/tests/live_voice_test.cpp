@@ -445,7 +445,7 @@ struct Heard {
   // The words travel in real time while the sound runs faster.
   bool about(std::size_t ms) const { return pause_ms >= ms && pause_ms < ms + 200; }
 };
-Heard converse(Robot& r, std::initializer_list<int> lengths_ms) {
+Heard converse(Robot& r, std::initializer_list<int> lengths_ms, bool immediate_correction = true) {
   r.link.ack_start = true; // Normal service, not the dead connection test.
   // Match VoiceTurnCoordinator::use_live for both recording deadlines.
   r.audio_time = r.now();
@@ -457,6 +457,8 @@ Heard converse(Robot& r, std::initializer_list<int> lengths_ms) {
   capture.answer_long_questions(true);
   std::vector<int16_t> frame(QuestionCapture::kFrame);
   bool loud = true, started = false;
+  bool expect_words = false;
+  std::string received;
   const auto step = [&] {
     std::ranges::fill(frame, static_cast<int16_t>(loud ? 1000 : 3));
     const auto event = capture.push(frame, false, false);
@@ -464,17 +466,22 @@ Heard converse(Robot& r, std::initializer_list<int> lengths_ms) {
       assert(r.voice.question_started(epoch, r.unix_now));
     r.voice.hear(capture.recorded());
     if (event == CaptureResult::speech_started) {
+      if (capture.voice_run() >= LiveVoice::kGoesOnFrames) expect_words = true;
       const auto pause = r.voice.pause(capture.pause_frames(), capture.voice_run());
       capture.end_after(pause.frames, pause.words);
       // This script models an immediate transcript. A busy build host may
       // otherwise consume the entire pause window before scheduling the
       // network thread. Delayed and missing responses have separate tests.
-      if (capture.pause_frames() == LiveVoice::kAskPause) {
+      // A resumed question keeps the old transcript. Wait for new words
+      // once per real speech segment, never for a click inside a pause.
+      if ((received.empty() || immediate_correction) && expect_words && capture.pause_frames() == LiveVoice::kAskPause) {
         const auto deadline = std::chrono::steady_clock::now() + 1s;
-        while (r.talk.heard().empty()) {
+        while (r.talk.heard() == received) {
           assert(std::chrono::steady_clock::now() < deadline);
           std::this_thread::sleep_for(1ms);
         }
+        received = r.talk.heard();
+        expect_words = false;
       }
     }
     r.audio_time += 20;
@@ -494,16 +501,22 @@ ready:
 }
 
 void turn_taking() {
-  {
+  for (const bool immediate : {true, false}) {
     Robot r; // Give an unfinished correction time to land. No stale answer or extra charge.
     int ends = 0;
     r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
       if (text != livewire::kActivityEnd) return;
       if (++ends == 1) link.incoming = {"heard:아니 서울 말고|said:서울|pcm:7200|done"};
-      else link.incoming = {"heard:부산 날씨는 어때|said:부산은 맑아요.|pcm:12000|done"};
+      else {
+        // Make the old text visible for a few scheduled audio frames.
+        std::this_thread::sleep_for(18ms);
+        link.incoming = {"heard:부산 날씨는 어때|said:부산은 맑아요.|pcm:12000|done"};
+      }
     };
-    const auto result = converse(r, {1000, 1160, 800});
-    assert(result.answered && result.about(600) && ends == 2);
+    const auto result = converse(r, {1000, 1160, 800}, immediate);
+    assert(result.answered && ends == 2 && r.talk.said() == "부산은 맑아요.");
+    if (immediate) assert(result.about(600));
+    else assert(result.pause_ms >= 600 && result.pause_ms <= 1400);
     assert(r.speaker.sound == 12000 && r.link.count("activityStart") == 2 && r.ledger.live_questions() == 1);
   }
   {
@@ -579,7 +592,8 @@ void looking() {
     assert(r.ask() && !r.looks && !r.link.count("inlineData"));
   }
   for (auto words : {"카메라 켜지 마", "사진 찍지 말아 줘", "오늘은 월요일이지?", "사진 찍으면 안 돼", "이거 봐 주지 마",
-                     "오늘 기분이 어때?", "내일 무슨 요일이야?", "부산 날씨는 어때?", "오늘 한 번 알아봐 줘"}) {
+                     "오늘 기분이 어때?", "내일 무슨 요일이야?", "부산 날씨는 어때?", "오늘 한 번 알아봐 줘",
+                     "카메라 안 쓰고 이거 뭐야?", "사진 찍어도 돼?", "사진 찍어 줘 취소", "사진 필요 없어. 지금 뭐가 보여?"}) {
     Robot r;
     r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
       if (text == livewire::kActivityEnd) link.incoming = {std::string("heard:") + words + "|look", "done"};

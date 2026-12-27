@@ -478,9 +478,11 @@ class LiveVoice final {
   }
   // The camera opens only for words that ask for it, for one picture.
   void look(const LiveCall& call, std::string_view heard, bool speaking) {
-    if (!agent::asks_to_look(heard)) OpenTrace::unasked.fetch_add(1);
-    else if (speaking) OpenTrace::busy.fetch_add(1);
-    if (!agent::asks_to_look(heard)) return talk_.answer_call(call, "하지 못했음: 봐 달라고 말씀해 주셔야 볼 수 있어요.");
+    if (!agent::asks_to_look(heard)) {
+      OpenTrace::unasked.fetch_add(1);
+      return talk_.answer_call(call, "하지 못했음: 봐 달라고 말씀해 주셔야 볼 수 있어요.");
+    }
+    if (speaking) OpenTrace::busy.fetch_add(1);
     // Taking a picture would interrupt the loudspeaker's clock.
     if (speaking || !ports_.look) return talk_.answer_call(call, "하지 못했음: 지금은 볼 수 없어요.");
     if (std::exchange(looked_, true)) return talk_.answer_call(call, "이번 질문의 촬영 기회를 이미 사용했어요.");

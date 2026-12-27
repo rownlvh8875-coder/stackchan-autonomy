@@ -294,16 +294,30 @@ inline bool declines(std::string_view text, std::initializer_list<std::string_vi
   return false;
 }
 inline bool asks_to_look(std::string_view question) {
-  const auto s = compact(question);
+  const auto words = compact(question);
+  std::string_view s = words;
+  while (s.ends_with("？") || s.ends_with("！") || s.ends_with("。")) s.remove_suffix(std::string_view("？").size());
   if (declines(s, {"찍", "찍어주", "보", "봐주", "켜", "켜주", "촬영하", "사용하", "쓰", "읽", "열"}) ||
-      mentions(s, {"카메라꺼", "카메라를꺼", "카메라좀꺼", "카메라끄", "카메라를끄", "카메라없이", "촬영금지",
-                   "촬영취소", "사진금지", "사진찍으면안돼", "카메라켜면안돼", "안찍어도돼", "안켜고",
-                   "안찍고", "안보고", "촬영없이", "사진없이", "카메라사용금지", "찾아봐", "알아봐"})) return false;
+      mentions(s, {"카메라꺼", "카메라를꺼", "카메라는꺼", "카메라좀꺼", "카메라끄", "카메라를끄", "카메라없이",
+                   "촬영금지", "사진금지", "찍으면안돼", "켜면안돼", "안찍어도돼", "안켜고", "안쓰고",
+                   "안찍고", "안보고", "촬영없이", "사진없이", "카메라사용금지", "찾아봐", "알아봐",
+                   "필요없", "필요가없", "취소", "라는뜻", "라고하면", "라고말"})) return false;
+  // A discussion about taking a photo (permission, past tense, quotation)
+  // isn't a command. Require an imperative or a direct request at the end.
+  for (const std::string_view verb : {"사진찍어", "사진좀찍어", "사진한장찍어", "사진을찍어", "사진촬영해",
+                                      "카메라켜줘", "카메라를켜줘", "카메라로봐줘", "카메라로좀봐줘", "카메라로확인해줘"}) {
+    const auto at = s.find(verb);
+    if (at == s.npos) continue;
+    const auto tail = s.substr(at + verb.size());
+    if (tail.empty()) return true;
+    if (verb.ends_with("줘")) return tail == "요";
+    for (const auto* ending : {"줘", "줘요", "주세요", "줄래", "줄래요", "줄수있어", "주실래요"})
+      if (tail == ending) return true;
+    return false;
+  }
   // A model tool call plus a generic question ("어때?", "뭐야?") is
   // insufficient. Require a visual request or a reference to the scene.
-  if (mentions(s, {"사진찍어", "사진좀찍어", "사진한장찍어", "사진을찍어", "사진촬영해", "카메라켜줘",
-                   "카메라를켜줘", "카메라로봐줘", "카메라로좀봐줘", "카메라로확인해줘",
-                   "뭐가보여", "뭐가보이", "무엇이보이", "무엇이보여", "어때보여", "어떻게보여"}))
+  if (mentions(s, {"뭐가보여", "뭐가보이", "무엇이보이", "무엇이보여", "어때보여", "어떻게보여"}))
     return true;
   const bool scene = mentions(s, {"이거", "이것", "이게", "저거", "저것", "저게", "요거", "글씨", "표지판",
                                    "앞에", "앞의", "들고", "입고", "손에", "얼굴", "화면에", "카메라로"});

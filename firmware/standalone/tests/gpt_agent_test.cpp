@@ -570,6 +570,21 @@ static void conversation_boundaries() {
     assert(agent::asks_to_look(text));
 }
 
+static void visual_request_boundaries() {
+  for (auto prefix : {"촬영하지 말고 ", "사진 찍지 말고 ", "카메라 쓰지 말고 ", "카메라 없이 ", "카메라 안 쓰고 ",
+                      "사진 없이 ", "카메라 켜지 말고 ", "카메라 켤 필요 없어. ", "사진 필요 없어. ", "찍으면 안 돼. ",
+                      "카메라는 꺼 줘. ", "카메라 켜면 안 돼. ", "사진 찍을 필요 없어. ", "카메라 사용하지 마. "})
+    for (auto request : {"이거 뭐야?", "이 글씨 좀 읽어 줘", "지금 뭐가 보여?"})
+      assert(!agent::asks_to_look(std::string(prefix) + request));
+  for (auto text : {"사진 찍어도 돼?", "사진 찍어 본 적 있어?", "사진 찍어 주지 않아도 돼", "사진 찍어 달라는 뜻이 아니야",
+                    "내가 사진 찍어 줄게", "내가 사진 찍어 봤어", "오늘 기분이 어때?", "이거 얼마인지 알아봐 줘",
+                    "사진 찍어 줘를 영어로 뭐라고 해?", "사진 찍어 줘 취소", "카메라 켜 줘 취소"})
+    assert(!agent::asks_to_look(text));
+  for (auto text : {"카메라로 좀 봐 줘", "내 손에 든 게 뭐야?", "이거 사진 한 장 찍어 줘", "이거 뭐라고 써 있어?",
+                    "앞에 무슨 색이 보여?", "이거 무슨 색이야?", "이거 봐줘", "지금 뭐가 보이니?"})
+    assert(agent::asks_to_look(text));
+}
+
 static void quiet_today() {
   Kv kv;
   GptAgent a;
@@ -594,6 +609,7 @@ static void quiet_today() {
 }
 
 int main() {
+  visual_request_boundaries();
   quiet_today();
   conversation_boundaries();
   everyday_korean();
