@@ -53,12 +53,13 @@ struct Scene {
   float louder = 1;   // The echo from the fifth second on.
   int moved = 0;      // Samples by which the echo comes later or earlier.
   float fundamental = 0; // Low note accompanying a quiet vowel.
+  bool short_vowels = false;
 };
 int16_t whole(float v) { return static_cast<int16_t>(std::clamp(v, -32768.0F, 32767.0F)); }
 
 // Milliseconds until it noticed somebody, counted from their first word. -1 if never.
 int run(TalkOver& ear, const Scene& scene, unsigned seed) {
-  const auto robot = voice(210, seed, 9), other = voice(120, seed + 50, 3);
+  const auto robot = voice(210, seed, scene.short_vowels ? 3.5F : 9.F), other = voice(120, seed + 50, 3);
   std::mt19937 random(seed);
   std::normal_distribution<float> hiss(0, 1);
   // The way from the loudspeaker to the microphone, with a few reflections.
@@ -74,7 +75,13 @@ int run(TalkOver& ear, const Scene& scene, unsigned seed) {
         if (const auto late = static_cast<std::size_t>(static_cast<int>(usual) + scene.moved); n >= late) echo += gain * std::tanh(robot[n - late] / 2) * 2;
       if (n > 5 * kRate) echo *= scene.louder;
       float extra = 0;
-      if (scene.user > 0 && n >= start && n - start < other.size()) {
+      if (scene.short_vowels && n >= start) {
+        // A 100 ms vowel followed by a 100 ms gap, with two harmonics.
+        const auto t = (n - start) % (kRate / 5);
+        const float envelope = std::max(0.F, std::sin(2 * kPi * t * 5 / kRate));
+        const float p = 2 * kPi * (150 + seed % 8 * 10) * ((n - start) % kRate) / kRate;
+        extra = scene.user * envelope * (std::sin(p) + 0.65F * std::sin(3*p) + 0.45F * std::sin(7*p));
+      } else if (scene.user > 0 && n >= start && n - start < other.size()) {
         const float note = std::sin(2 * kPi * 190.0F * ((n - start) % kRate) / kRate);
         extra = scene.user * (other[n - start] + scene.fundamental * note);
       }
@@ -89,6 +96,23 @@ int run(TalkOver& ear, const Scene& scene, unsigned seed) {
 } // namespace
 
 int main() {
+  // Leave room within 1.2 s to drain the speaker and qualify fresh
+  // speech. Neither the preceding echo nor a single short peak suffices.
+  unsigned in_time = 0;
+  for (unsigned seed = 1; seed <= 20; ++seed) {
+    for (float gain : {0.F, 0.35F, 0.5F}) {
+      TalkOver ear;
+      ear.expect(500);
+      const int ms = run(ear, {.user = gain, .from = 2.F, .noise = 80, .short_vowels = true}, seed);
+      if (!gain) assert(ms == -1);
+      else {
+        assert(ms == -1 || ms >= 100);
+        in_time += ms >= 100 && ms <= 700;
+      }
+    }
+  }
+  std::cout << in_time << " of 40 short vowels noticed by 700 ms" << std::endl;
+  assert(in_time >= 15);
   {
     // The optional filter reuses the detector's FFT. Its inverse transform
     // must not alter the next decision or expose the microphone on its own.
