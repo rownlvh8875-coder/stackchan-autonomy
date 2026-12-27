@@ -94,6 +94,24 @@ def test_hours_before_synthesis(over, monkeypatch):
         over.run(1)
 
 
+def test_whole_question_needs_opt_in_and_exact_length(over):
+    original = frame(over, question="아니, 그거 말고 대한민국 수도는?")
+    raw = b"K" + original[1:]
+    with pytest.raises(ValueError):
+        over.decode(raw, 1)
+    with pytest.raises(ValueError):
+        over.decode(original, 1, original_ms=1700)
+    with pytest.raises(ValueError):
+        over.decode(raw, 1, original_ms=1750)
+    with pytest.raises(ValueError):
+        over.decode(b"K" + frame(over, stopped=0)[1:], 1, original_ms=1700)
+    with pytest.raises(ValueError):
+        over.run(0, whole_synthetic=True)
+    result, _, _ = over.decode(raw, 1, original_ms=1700)
+    assert "tail_ms" not in result and result["whole_ms"] == 1700
+    assert result["full_input"] == result["onset"] == result["correct"] == 1
+
+
 def test_authenticated_playback_order(over, monkeypatch):
     v = over.voice
     sent = []
@@ -127,9 +145,15 @@ def test_authenticated_playback_order(over, monkeypatch):
         incoming = iter([b"R", *(bytes([86, i]) for i in pattern), frame(over)])
         if mode == "complete":
             assert over.run(1)[0]["correct"]
+            assert sent[0][:1] == b"I"
             assert sent[-2:] == [b"Y\x01", b"Y\x02"]
         else:
             with pytest.raises(ValueError):
                 over.run(1)
             if mode == "late":
                 assert sent[-1] == b"Y\x01"
+    sent.clear()
+    hours = iter([True, True, True])
+    incoming = iter([b"R", b"V\x01", b"V\x02", b"K" + frame(over, tail_ms=100)[1:]])
+    assert over.run(1, soft=True, whole_synthetic=True)[0]["full_input"]
+    assert sent[0][:1] == b"F" and sent[-2:] == [b"Y\x01", b"Y\x02"]

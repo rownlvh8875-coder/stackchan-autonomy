@@ -197,7 +197,7 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
   return answer(talk,peer,start,ms,[]{ vTaskDelay(pdMS_TO_TICKS(5)); },allowed);
 }
 
-// Separate, explicit I-mode. Never accept raw audio as speaker output.
+// Separate, explicit I/F modes. Never accept raw audio as speaker output.
 // Play only Live responses, through the owner's ordinary guarded speaker.
 struct OverSource final : PcmSource {
   LiveTalk& talk;
@@ -332,21 +332,22 @@ Error over_test(K151LiveConversation& live, PersistentGuard& ledger,
   if (const auto e=play(1,id ? &trial : nullptr,a);e!=Error::ok) return e;
   talk.close();
   const bool hit=id && a.cut && trial.started && trial.overlap>=2;
-  const auto tail=hit ? trial.remaining(a.quiet) : std::span<const int16_t>{};
+  const bool whole=peer.req.whole_synthetic;
+  const auto question=trial.follow_up(whole,hit,a.quiet);
   std::string heard,said;
   Error follow=Error::ok;
-  if (!tail.empty()) {
-    follow=open(tail);
+  if (!question.empty()) {
+    follow=open(question);
     if (follow==Error::ok) follow=play(2,nullptr,b);
     if (follow==Error::ok) {heard=talk.heard();said=talk.said();}
   }
   talk.close();
   const auto delay=trial.started && trial.started<=a.quiet ? a.quiet-trial.started : 0;
   const uint32_t values[]{id,a.complete,hit,a.duration,a.pending,a.fired,a.blocks,a.peak,a.needed,
-    trial.overlap,static_cast<uint32_t>(delay),static_cast<uint32_t>(tail.size()/24),
+    trial.overlap,static_cast<uint32_t>(delay),static_cast<uint32_t>(question.size()/24),
     b.complete,b.duration,b.fired,static_cast<uint32_t>(follow),peer.used};
   auto* p=peer.buf->plain.data();
-  *p++='J';
+  *p++=whole ? 'K' : 'J';
   for (auto value:values) {put(p,value);p+=4;}
   put(p,uint32_t(heard.size()<<16 | said.size()));p+=4;
   const auto size=size_t(p-peer.buf->plain.data())+heard.size()+said.size();

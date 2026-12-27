@@ -22,6 +22,9 @@ struct OverInput {
   size_t consumed = 0;
   unsigned blocks = 0, overlap = 0;
   bool started_playing = false;
+  // Keep only a view of the original authenticated laptop PCM. The
+  // working view moves past leading silence for detection latency.
+  std::span<const int16_t> original = synthetic;
 
   static bool audible(std::span<const int16_t> samples, int gain_divisor) {
     return std::any_of(samples.begin(),samples.end(),[gain_divisor](int16_t s) {
@@ -30,8 +33,8 @@ struct OverInput {
   }
   // Align the *voiced* onset to playback. A TTS pre-roll of 120 ms
   // could put the entire first syllable inside the speaker's next pause.
-  // Run once outside the real-time path. The discarded prefix cannot
-  // become part of the follow-up, even when the speaker drains early.
+  // Run once outside the real-time path. This affects only the detector
+  // and the legacy tail-only mode.
   void align_onset() {
     if (started || consumed) return;
     while (synthetic.size() >= block && !audible(synthetic.first(block),4))
@@ -62,6 +65,14 @@ struct OverInput {
     if (tail.size()<2400 || tail.size()%block ||
         std::none_of(tail.begin(),tail.end(),[](int16_t v){ return v>64 || v< -64; })) return {};
     return tail;
+  }
+
+  // Called only after guarded playback (including verified standby)
+  // succeeds. Neither the microphone nor the mixed blocks are candidates.
+  std::span<const int16_t> follow_up(bool whole, bool stopped, uint64_t quiet) const {
+    if (!stopped || !started || quiet < started || overlap < 2 || !consumed ||
+        quiet - started >= 8000 || quiet - started > synthetic.size()/24 + 250) return {};
+    return whole ? original : remaining(quiet);
   }
 };
 } // namespace stackchan::standalone::lan::voice

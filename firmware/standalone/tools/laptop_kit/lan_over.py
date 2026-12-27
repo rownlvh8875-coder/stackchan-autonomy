@@ -33,13 +33,24 @@ KEYS = (
 REPORT = struct.Struct("!c17IHH")
 
 
-def decode(data, number):
+def decode(data, number, *, original_ms=0):
     if len(data) < REPORT.size:
         raise ValueError("불완전한 시험 결과입니다.")
     tag, *values, heard, said = REPORT.unpack_from(data)
-    if tag != b"J" or values[0] != number or len(data) != REPORT.size + heard + said:
+    expected = b"K" if original_ms else b"J"
+    if tag != expected or values[0] != number or len(data) != REPORT.size + heard + said:
         raise ValueError("시험 번호 또는 결과 길이가 다릅니다.")
     row = dict(zip(KEYS, values, strict=True))
+    sent = row["tail_ms"]
+    if original_ms:
+        if (
+            sent not in (0, original_ms)
+            or (sent and not row["stopped"])
+            or (row["answered"] and not sent)
+        ):
+            raise ValueError("합성 질문 원본과 후속 입력의 길이가 다릅니다.")
+        row["whole_ms"] = row.pop("tail_ms")
+        row["full_input"] = int(sent == original_ms and not row["error"])
     body = data[REPORT.size :]
     question = body[:heard].decode("utf8")
     reply = body[heard:].decode("utf8")
@@ -54,7 +65,7 @@ def decode(data, number):
         and row["fired"] > 0
         and row["overlap"] >= 2
         and row["left_ms"] >= 100
-        and row["tail_ms"] >= 100
+        and sent >= 100
         and row["reply_ms"] >= 100
         and not row["self_stop"]
         and not row["error"]
@@ -70,7 +81,9 @@ def half_level(pcm):
     return array("h", (int(sample / 2) for sample in memoryview(pcm).cast("h"))).tobytes()
 
 
-def run(number, *, soft=False):
+def run(number, *, soft=False, whole_synthetic=False):
+    if whole_synthetic and not number:
+        raise ValueError("대조 시험에는 후속 질문이 없습니다.")
     if number not in range(len(CASES)) or not voice.playable(time.time(), 120):
         raise ValueError("시험 번호 또는 한국시간 09~21시 재생 범위를 확인하세요.")
     prompt, change, _ = CASES[number]
@@ -81,7 +94,8 @@ def run(number, *, soft=False):
     pair = voice.keys()
     with voice.connect(voice.diag.wifi()) as sock:
         channel = voice.Channel(sock, pair)
-        channel.send(struct.pack("!cII", b"I", int(time.time()), number))
+        mode = b"F" if whole_synthetic else b"I"
+        channel.send(struct.pack("!cII", mode, int(time.time()), number))
         if channel.receive(time.monotonic() + 6) != b"R":
             raise ValueError("시험 준비 확인 실패")
         channel.send(struct.pack("!II", len(first) // 2, len(cut) // 2))
@@ -93,8 +107,10 @@ def run(number, *, soft=False):
         played = 0
         while True:
             data = channel.receive(deadline)
-            if data[:1] == b"J":
-                row, question, reply = decode(data, number)
+            if data[:1] in (b"J", b"K"):
+                row, question, reply = decode(
+                    data, number, original_ms=len(cut) // 48 if whole_synthetic else 0
+                )
                 row["soft"] = int(bool(cut) and soft)
                 if not played or (row["answered"] and played != 2):
                     raise ValueError("재생 확인 횟수가 다릅니다.")
@@ -116,9 +132,14 @@ def main():
     parser.add_argument(
         "--soft", action="store_true", help="끼어드는 합성 음성만 진폭을 절반으로 낮춤"
     )
+    parser.add_argument(
+        "--whole-synthetic",
+        action="store_true",
+        help="실제 중단 및 앰프 대기 확인 뒤 노트북 합성 질문 전체를 Gemini로 한 번 전송",
+    )
     args = parser.parse_args()
     try:
-        row, _, _ = run(args.case, soft=args.soft)
+        row, _, _ = run(args.case, soft=args.soft, whole_synthetic=args.whole_synthetic)
     except (OSError, ValueError, voice.InvalidTag, EOFError, voice.subprocess.SubprocessError):
         parser.exit(2, "시험이 완료되지 않았습니다. 자동 재시도하지 않습니다.\n")
     print(row)

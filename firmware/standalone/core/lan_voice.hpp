@@ -37,22 +37,24 @@ inline void put(uint8_t* dst, uint32_t value) {
   for (int i = 3; i >= 0; --i, value >>= 8) dst[i] = uint8_t(value);
 }
 struct Request {
-  bool echo = false, synthesizing = false, interrupt = false;
+  bool echo = false, synthesizing = false, interrupt = false, whole_synthetic = false;
   unsigned scenario = 0;
   size_t samples = 0, turns = 1;
   bool parse(std::span<const uint8_t> data, int64_t now) {
     if (data.size() != 9 || (data[0] != 'E' && data[0] != 'Q' && data[0] != 'S' &&
-                             data[0] != 'B' && data[0] != 'I')) return false;
+                             data[0] != 'B' && data[0] != 'I' && data[0] != 'F')) return false;
     const int64_t age = now - get32(data.data()+1);
     if (now <= 0 || age < -12 || age > 12) return false;
     echo = data[0] == 'E';
-    interrupt = data[0] == 'I';
+    // Opt-in per authenticated request. Never upgrade legacy I requests.
+    whole_synthetic = data[0] == 'F';
+    interrupt = data[0] == 'I' || whole_synthetic;
     scenario = interrupt ? get32(data.data()+5) : 0;
     if (interrupt) {
       synthesizing = false;
       samples = 0;
       turns = 1;
-      return scenario <= 5 && sound_window(now);
+      return scenario <= 5 && (!whole_synthetic || scenario != 0) && sound_window(now);
     }
     // S requests overlap local synthesis with opening a new isolated connection.
     // A single authenticated 4-byte length follows the ready acknowledgement.
