@@ -261,7 +261,9 @@ class LiveTalk final {
     bool closing = false, opening = false;
     {
       const std::lock_guard<std::mutex> lock(mutex_);
-      closing = std::exchange(close_wanted_, false);
+      // Keep the old connection unavailable during the blocking socket close.
+      // An owner retry in that interval must enqueue the replacement setup.
+      closing = close_wanted_;
       if (!closing) opening = phase_ == Phase::closed && std::exchange(open_wanted_, false);
       if (opening) phase_ = Phase::opening;
     }
@@ -408,9 +410,14 @@ class LiveTalk final {
   }
 
   bool drop(bool failed) {
+    if (failed) {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      close_wanted_ = true;
+    }
     link_.close();
     const std::lock_guard<std::mutex> lock(mutex_);
     phase_ = Phase::closed;
+    close_wanted_ = false;
     finishing_ = false;
     going_away_ = stale_ = false;
     replies_.clear();

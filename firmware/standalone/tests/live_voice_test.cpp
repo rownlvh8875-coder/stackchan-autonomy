@@ -72,6 +72,7 @@ struct ScriptedLink final : LiveLink {
   bool can_open = true, connected = false, broken = false;
   int opens = 0, closes = 0;
   std::chrono::milliseconds slow_open{0};
+  std::function<void()> on_close;
   std::function<void(ScriptedLink&, std::string_view)> on_send; // Called with the lock held.
 
   bool open() override {
@@ -106,6 +107,7 @@ struct ScriptedLink final : LiveLink {
     }
   }
   void close() override {
+    if (on_close) on_close();
     const std::lock_guard<std::mutex> lock(mutex);
     if (connected) ++closes;
     connected = false;
@@ -809,6 +811,26 @@ void limits() {
 
 // An idle connection that died without a word. The robot notices while the owner speaks.
 void dead_connection() {
+  {
+    // Interleave an owner retry with the slow socket close on the other task.
+    ScriptedLink link;
+    WordDecoder decoder;
+    LiveTalk talk(link, decoder);
+    assert(talk.prepare());
+    talk.open("{\"setup\":{}}");
+    assert(talk.work() && talk.work() && talk.phase()==LiveTalk::Phase::open);
+    talk.close();
+    link.on_close = [&] {
+      assert(!talk.usable());
+      talk.open("{\"setup\":{}}");
+      talk.begin_question();
+      talk.end_question();
+    };
+    assert(talk.work() && talk.usable());
+    assert(talk.work() && talk.work() && talk.phase()==LiveTalk::Phase::open);
+    assert(talk.work() && talk.work() && !talk.sending());
+    assert(link.opens==2 && link.closes==1 && link.count("activityEnd")==1);
+  }
   Robot r;
   bool dead = true;
   r.link.on_send = [&](ScriptedLink& link, std::string_view text) {
