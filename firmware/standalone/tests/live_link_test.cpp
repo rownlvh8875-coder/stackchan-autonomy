@@ -27,6 +27,7 @@ int64_t clock_us = 1;
 int fresh = 0, upgrades = 0;
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
 bool ticket_available = false;
+int saves = 0;
 #endif
 esp_http_client http;
 std::vector<Frame> frames;
@@ -60,6 +61,7 @@ esp_transport_handle_t esp_transport_ws_init(esp_transport_handle_t parent) { as
 esp_err_t esp_transport_ssl_session_ticket_operation(esp_transport_handle_t handle,
                                                       esp_transport_session_ticket_operation_t op) {
   assert(handle == &tls);
+  if (op == ESP_TRANSPORT_SESSION_TICKET_SAVE) ++saves;
   return op == ESP_TRANSPORT_SESSION_TICKET_SAVE || ticket_available ? ESP_OK : -1;
 }
 #endif
@@ -252,12 +254,12 @@ int main() {
   K151WifiTimePort network;
   K151LiveLink test(network, consent, owner, stop);
   ticket_available = true;
-  fresh = upgrades = 0;
+  fresh = upgrades = saves = 0;
   assert(test.open());
   test.close();
   assert(closes == 1 && destroys == 1 && !test.send("x"));
   clock_us += 299'000'000;
-  assert(test.open() && fresh == 1 && upgrades == 2);
+  assert(test.open() && fresh == 1 && upgrades == 2 && saves == 2);
   test.close();
   clock_us += 1'000'000;
   test.expire_ticket();
@@ -272,5 +274,10 @@ int main() {
   assert(!test.open());
   consent = true;
   assert(test.open() && fresh == 4);
+  test.close();
+  ticket_available = false;
+  assert(test.open() && fresh == 4);
+  test.close();
+  assert(test.open() && fresh == 5);
 #endif
 }

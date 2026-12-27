@@ -3,6 +3,7 @@
 import argparse
 import base64
 import os
+import re
 import secrets
 import socket
 import struct
@@ -83,6 +84,12 @@ def validate(text):
         raise ValueError("짧은 한국어 질문 한 문장을 입력하세요.")
 
 
+def speech_text(text):
+    # The Windows Korean voice can merge the introductory word into the
+    # duration. A prosodic boundary preserves the words and the number.
+    return re.sub(r"^(그럼|그러면|그렇다면) +(?=사흘)", r"\1, ", text)
+
+
 def synthesize(text):
     validate(text)
     # Either path uses System.Speech with the same voice, rate and PCM format.
@@ -98,7 +105,7 @@ def synthesize(text):
         command = [str(LOCAL_TTS)]
     result = subprocess.run(
         command,
-        input=base64.b64encode(text.encode("utf-8")) + b"\n",
+        input=base64.b64encode(speech_text(text).encode("utf-8")) + b"\n",
         capture_output=True,
         timeout=25,
     )

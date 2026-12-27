@@ -198,11 +198,17 @@ def test_speech_engine_input_and_pcm(client, monkeypatch, tmp_path, helper):
     def run(command, *, input, **kwargs):
         assert command[0] == (str(tool) if helper else "powershell.exe")
         assert all(text not in arg for arg in command)
-        assert base64.b64decode(input).decode("utf8") == text
+        assert base64.b64decode(input).decode("utf8") == "그럼, 사흘은 몇 시간이야?"
         return SimpleNamespace(returncode=0, stdout=base64.b64encode(pcm))
 
     monkeypatch.setattr(client.subprocess, "run", run)
     assert client.synthesize(text) == pcm
+
+
+def test_spoken_day_boundary_only(client):
+    assert client.speech_text("그러면 사흘 동안은?") == "그러면, 사흘 동안은?"
+    for text in ["그럼 4일은?", "사흘 전", "그럼, 사흘은?", "그럼 나흘은?", "그럼 사 일은?"]:
+        assert client.speech_text(text) == text
 
 
 def test_synthesis_after_authenticated_ready(client, monkeypatch):

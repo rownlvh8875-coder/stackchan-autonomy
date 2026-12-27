@@ -216,7 +216,9 @@ Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::f
   const auto began = ms();
   uint64_t next_at = 0;
   for (size_t i=0; i<peer.req.turns; ++i) {
-    if (session.talk && i) {
+    // Only S/B need synthesis overlap. Keep Q's original setup-ready
+    // acknowledgement so a raw PCM client can time service admission.
+    if (session.talk && (i || !peer.req.synthesizing)) {
       if (!ready(*session.talk,next_at,allowed)) return Error::offline;
       if (!budget()) return Error::limit;
     }

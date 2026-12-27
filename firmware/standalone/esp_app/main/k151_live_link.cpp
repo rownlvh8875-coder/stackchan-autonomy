@@ -126,11 +126,13 @@ bool K151LiveLink::open() {
   if (fd >= 0) (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &immediate, sizeof(immediate));
 #endif
 #ifdef CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
-  // SAVE can succeed without a usable ticket. USE must also succeed. Keep
-  // a non-sliding five-minute lifetime measured from the full handshake.
-  if (!socket->expires &&
-      esp_transport_ssl_session_ticket_operation(socket->tls, ESP_TRANSPORT_SESSION_TICKET_SAVE) == ESP_OK &&
-      esp_transport_ssl_session_ticket_operation(socket->tls, ESP_TRANSPORT_SESSION_TICKET_USE) == ESP_OK)
+  // A server can accept the connection but replace the offered session.
+  // Always pick up its latest ticket, without extending the original deadline.
+  // SAVE can succeed without a usable ticket. Never retain that transport.
+  if (esp_transport_ssl_session_ticket_operation(socket->tls, ESP_TRANSPORT_SESSION_TICKET_SAVE) != ESP_OK ||
+      esp_transport_ssl_session_ticket_operation(socket->tls, ESP_TRANSPORT_SESSION_TICKET_USE) != ESP_OK)
+    socket->expires = 0;
+  else if (!socket->expires)
     socket->expires = esp_timer_get_time() + 300'000'000LL;
 #endif
   socket_ = std::move(socket);
