@@ -56,11 +56,12 @@ class K151CodecPort final {
   bool speaker_on(const std::atomic_bool& consent);
   bool speaker_off(const std::atomic_bool* consent = nullptr);
   // From the next start of the speaker, the microphone also listens for somebody
-  // who talks over the robot. The sound is only measured and then dropped. False
+  // who talks over the robot. Detection only unless explicitly armed. False
   // without the memory for it. `hear` is TalkOver::hear, compiled for speed.
   using HearTalkOver = bool (*)(TalkOver&, std::span<const int16_t, TalkOver::kBlock>,
                                 std::span<const int16_t, TalkOver::kBlock>);
   bool listen_while_speaking(HearTalkOver hear);
+  void attach(InterruptionLead& lead) { if (talk_over_) talk_over_->attach(lead); }
   // During this answer, or the latest one.
   bool talked_over() const { return talked_over_; }
   // The level of the question, at the microphone's usual gain.

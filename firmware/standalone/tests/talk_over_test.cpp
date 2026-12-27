@@ -89,6 +89,28 @@ int run(TalkOver& ear, const Scene& scene, unsigned seed) {
 } // namespace
 
 int main() {
+  {
+    // The optional filter reuses the detector's FFT. Its inverse transform
+    // must not alter the next decision or expose the microphone on its own.
+    InterruptionLead lead;
+    assert(lead.prepare(QuestionCapture::allocate_host_pcm, [] { return uint64_t{1000}; }));
+    TalkOver reference, direct;
+    direct.attach(lead);
+    assert(run(reference, {}, 21) == -1 && run(direct, {}, 21) == -1);
+    lead.begin();
+    const int cut = run(direct, {.user = 1}, 1);
+    assert(cut >= 0 && cut == run(reference, {.user = 1}, 1));
+    direct.clear_input();
+    lead.seal(5);
+    size_t samples = 0, audible = 0;
+    const size_t ms = lead.consume(5, [](size_t) {}, [&](auto block) {
+      samples += block.size();
+      for (auto s : block) audible += std::abs(int(s)) > 100;
+      return true;
+    });
+    assert(ms && ms <= 1200 && samples == ms * 24 && audible > 240);
+    assert(!lead.active());
+  }
   unsigned noticed = 0, tried = 0;
   for (unsigned seed = 1; seed <= 6; ++seed) {
     for (const float noise : {5.0F, 100.0F, 400.0F}) {

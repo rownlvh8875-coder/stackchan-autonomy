@@ -42,6 +42,7 @@ class VoiceTurnCoordinator final {
     if (session_.state() != State::ready || session_.epoch() != epoch)
       return false;
     capture_.reset(start);
+    if (live_ && start != QuestionCapture::Start::going_on) live_->discard_lead();
     if (!capture_.prepare() || !audio_allowed() || !audio_.capture_begin()) {
       abort();
       return false;
@@ -60,12 +61,14 @@ class VoiceTurnCoordinator final {
     if (faulted_) return VoiceTurnStep::aborted;
     if (!active_) return VoiceTurnStep::inactive;
     if (!audio_allowed()) return abort();
+    if (live_) live_->expire_lead();
     session_.tick(now_ms);
     if (session_.epoch() != epoch_) return abort();
     if (!speech_started_ && session_.state() == State::cooldown &&
         capture_.start_policy() != QuestionCapture::Start::immediate) {
       // A native wake without a question expired at the normal ready deadline.
       // Retire this epoch's unused permission and release the microphone.
+      if (live_) live_->discard_lead();
       capture_.reset();
       ledger_.cancel_permit();
       if (!audio_.capture_end() || !ready(live_readiness) ||
@@ -89,7 +92,8 @@ class VoiceTurnCoordinator final {
       speech_started_ = true;
       for (std::size_t i = 0; i < OpenTrace::level.size(); ++i)
         OpenTrace::level[i].store(static_cast<uint32_t>(std::sqrt(static_cast<float>(capture_.opening()[i]))));
-      if (live_ && !live_->question_started(epoch_, unix_seconds)) return abort();
+      if (live_ && !live_->question_started(epoch_, unix_seconds,
+          capture_.start_policy() == QuestionCapture::Start::going_on)) return abort();
     }
     if (live_) {
       live_->hear(capture_.recorded());

@@ -74,6 +74,9 @@ class K151VoiceRuntime final {
   const i2c_master_bus_handle_t board_bus_;
   std::function<bool(K151VoiceStatus)> show_status_;
   mutable std::optional<K151VoiceStatus> last_status_;
+#ifdef STACKCHAN_K151_DIRECT_LEAD
+  InterruptionLead lead_;
+#endif
   K151CodecPort codec_;
   AudioGuard audio_;
   std::atomic_bool busy_{false};

@@ -2,8 +2,11 @@
 // Notices that somebody speaks while the robot speaks. The loudspeaker's own signal
 // comes back through the microphone, so an adaptive filter first learns that way and
 // takes the echo out. What is left is then compared, in eight frequency bands, with
-// what is usually left. No sound is kept, recognized or sent by this class.
+// what is usually left. A separately armed direct conversation may take
+// an echo-reduced prefix. This detector never sends or recognizes speech.
 #pragma once
+
+#include "interruption_lead.hpp"
 
 #include <algorithm>
 #include <array>
@@ -66,6 +69,7 @@ class TalkOver final {
 
   // A new answer. What was learned about the loudspeaker and the room stays.
   void begin() {
+    clean_blocks_ = 0;
     for (auto* history : {&far_, &rest_}) history->fill(0);
     for (auto* history : {&mic_in_, &far_in_}) history->fill(0);
     for (auto& part : x_) part.fill({});
@@ -95,6 +99,16 @@ class TalkOver final {
 
   // The head turns, and its motors are as loud as a voice. Nothing counts meanwhile.
   void motors(bool turning) { motors_ = turning; }
+  void attach(InterruptionLead& lead) { lead_ = &lead; }
+  void cancel_lead() { if (lead_) lead_->discard(); }
+  void clear_input() {
+    const auto erase = [](auto& a) {
+      wipe_audio_bytes({reinterpret_cast<uint8_t*>(a.data()), sizeof(a)});
+    };
+    erase(mic_in_);
+    erase(rest_);
+    erase(work_);
+  }
 
   // One block of the microphone and of the loudspeaker's own signal at the same
   // time. True once somebody has talked over the robot long enough.
@@ -104,6 +118,8 @@ class TalkOver final {
     std::copy(far_.begin() + kHop, far_.end(), far_.begin());
     halve(far_in_, speaker, std::span<float, kHop>(far_.end() - kHop, kHop));
     remove_echo(near);
+    if (lead_ && lead_->active())
+      wipe_audio_bytes({reinterpret_cast<uint8_t*>(near.data()), sizeof(near)});
     if (filled_ < 2 * kFrame / kHop) {
       ++filled_;
       return false;
@@ -228,6 +244,13 @@ class TalkOver final {
     constexpr unsigned settle = kEarlyBlocks + 2 * kEarlyCaution;
     if (since_ < settle) ++since_;
     const int caution = std::min(kEarlyCaution, static_cast<int>((settle-since_+1)/2));
+    if (lead_ && lead_->active()) {
+      if (motors_ || learning || since_ < kFirstBlocks) {
+        lead_->discontinuity();
+        clean_blocks_ = 0;
+      } else if (clean_blocks_ < 3) ++clean_blocks_;
+      else keep_voice(voice || distinct || (soft_bass && upper_hint));
+    }
     // Quieter speakers sometimes surface only in two separate gaps.
     // A current hit and another at least 100 ms earlier also rule out
     // a single short impulse without demanding nine consecutive hits.
@@ -247,6 +270,33 @@ class TalkOver final {
  private:
   struct Complex { float re = 0, im = 0; };
   using Spectrum = std::array<Complex, kBins>;
+  // Reuse the analysis FFT after all detection decisions. Attenuate bins
+  // explained by the reference and its decaying echo, then overlap-add.
+  void keep_voice(bool voice) {
+    static_assert(kHop == InterruptionLead::kHop);
+    size_t band = 0;
+    load([&](size_t k) {
+      if (k < 2 || k >= kEdges.back()) return Complex{};
+      const auto [r, f] = both(k);
+      while (band + 1 < kBands && k >= kEdges[band + 1]) ++band;
+      const float power = r.re * r.re + r.im * r.im;
+      const bool low = k < kEdges.front();
+      const float ratio = low ? bass_ratio_ : left_[band];
+      // Invert the power normalizations in bass_voice() and measure().
+      const float tail = low ? bass_tail_ * 1800.F : tail_[band] * (kFrame / 4.F);
+      const float echo = ratio * 0.5F * (f.re * f.re + f.im * f.im + tail);
+      const float gain = std::max(0.05F, power / (power + 2.5F * echo + 1.F));
+      return Complex{r.re * gain, r.im * gain};
+    }, [](size_t) { return Complex{}; });
+    transform();
+    lead_->append(voice, [&](size_t i, float& previous) {
+      constexpr auto half = kFrame / 2;
+      const auto at = i + half - kHop;
+      const float value = (work_[at].re / kFrame + previous) / (window_[at] + window_[half + i]);
+      previous = work_[half + i].re / kFrame;
+      return value;
+    });
+  }
   using Signal = std::array<float, kFrame>;
   static constexpr std::size_t kTaps = 24;
   using Input = std::array<float, kTaps - 1 + kBlock>;
@@ -422,6 +472,8 @@ class TalkOver final {
   }
 
   Settings settings_;
+  InterruptionLead* lead_ = nullptr;
+  unsigned clean_blocks_ = 0;
   std::array<float, kTaps> taps_{};
   Input mic_in_{}, far_in_{};
   Signal far_{}, rest_{}, window_{};

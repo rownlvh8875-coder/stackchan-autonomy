@@ -251,16 +251,19 @@ def decode(cipher, packet, request):
     message = cipher.decrypt(packet[4:16], packet[16:], request)
     prefix, log = message.split(b"\n", 1)
     fields = prefix.split()
+    names = FIELDS + ("lead_count", "lead_ms") if fields[:1] == [b"J2"] else FIELDS
     if (
-        len(fields) != 2 + len(FIELDS)
-        or fields[0] != b"J1"
+        len(fields) != 2 + len(names)
+        or fields[0] not in (b"J1", b"J2")
         or not re.fullmatch(rb"[0-9a-f]{12}", fields[1])
         or any(not re.fullmatch(rb"-?\d{1,16}", x) for x in fields[2:])
     ):
         raise ValueError
-    data = dict(zip(FIELDS, map(int, fields[2:]), strict=True))
+    data = dict(zip(names, map(int, fields[2:]), strict=True))
     if (
         not 0 <= data["state"] < len(STATES)
+        or data.get("lead_ms", 0) > 1200
+        or data.get("lead_ms", 0) % 10
         or not -127 <= data["rssi"] <= 0
         or any(v < 0 for k, v in data.items() if k != "rssi")
     ):

@@ -157,14 +157,23 @@ def test_authenticated_roundtrip_and_rejection(client):
     decoded = read.decrypt(req[4:16], req[16:], req[:4])
     assert struct.unpack("!I4sH", decoded)[1:] == (socket.inet_aton(origin[0]), origin[1])
 
-    def response(log):
+    def response(log, extension=None):
         text = b"J1 abcdef123456 1 3210 2 -65 100 1 0 2 2 0 2 30 0 0 0 0 0\n" + log
+        if extension is not None:
+            text = text.replace(b"J1", b"J2", 1).replace(b"\n", extension + b"\n", 1)
         nonce = os.urandom(12)
         return b"JDR1" + nonce + write.encrypt(nonce, text, req)
 
     packet = response(b"K151_LOG_V1 1 0 1 65 0 16 2110 0 343 1100 0\n")
     row = client.decode(write, packet, req)
     assert (row["rssi"], row["state"], row["turns"]) == (-65, 2, 2)
+    assert "lead_ms" not in row
+    log = row["log"].encode("ascii")
+    lead = client.decode(write, response(log, b" 3 1200"), req)
+    assert (lead["lead_count"], lead["lead_ms"]) == (3, 1200)
+    for invalid in (b"", b" 1", b" -1 20", b" 1 1201", b" 2 1210", b" 3 35", b" 0 0 0"):
+        with pytest.raises(ValueError):
+            client.decode(write, response(log, invalid), req)
     for key, frame, request in (
         (read, packet, req),
         (write, packet[:-1], req),

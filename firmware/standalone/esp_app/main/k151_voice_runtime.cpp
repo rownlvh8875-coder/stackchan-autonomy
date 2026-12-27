@@ -216,7 +216,18 @@ bool K151VoiceRuntime::start_live() {
 #endif
   }
   turn_.use_live(&live_->voice());
-  (void)codec_.listen_while_speaking(k151_hear_talk_over); // Without it, answers cannot be interrupted.
+  const bool listening = codec_.listen_while_speaking(k151_hear_talk_over);
+#ifdef STACKCHAN_K151_DIRECT_LEAD
+  if (listening && lead_.prepare(k151_allocate_question_pcm, [] {
+        return static_cast<uint64_t>(esp_timer_get_time() / 1000);
+      })) {
+    codec_.attach(lead_);
+    live_->voice().attach(lead_);
+    OverTrace::lead_ready.store(true);
+  }
+#else
+  (void)listening;
+#endif
   return true;
 }
 
@@ -250,6 +261,11 @@ NativeVoiceStep K151VoiceRuntime::poll() {
                                   static_cast<uint64_t>(unix_time), models_);
       // Nothing stays connected once the robot waits to be called again.
       if (live_) {
+        if (step != NativeVoiceStep::answered && step != NativeVoiceStep::questioning &&
+            step != NativeVoiceStep::cooldown) live_->voice().discard_lead();
+        if (step == NativeVoiceStep::answered && !api_.agent().conversation_open())
+          live_->voice().discard_lead();
+        live_->voice().expire_lead();
         live_->record_result();
 #ifdef STACKCHAN_K151_LAN_VOICE
         if (lan::voice::pending()) {
@@ -333,6 +349,8 @@ bool K151VoiceRuntime::finish_trial() {
 
 bool K151VoiceRuntime::release_ports() {
   phase_ = Phase::stopped;
+  OverTrace::lead_ready.store(false);
+  if (live_) live_->voice().discard_lead();
 #ifdef STACKCHAN_K151_LAN_DIAG
   lan::stop();
 #endif

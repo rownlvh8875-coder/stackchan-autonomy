@@ -5,6 +5,7 @@
 #pragma once
 
 #include "gpt_agent.hpp"
+#include "interruption_lead.hpp"
 #include "live_talk.hpp"
 #include "live_health.hpp"
 #include "over_trace.hpp"
@@ -72,20 +73,48 @@ class LiveVoice final {
       : session_(session), ledger_(ledger), talk_(talk), agent_(agent), speaker_(speaker), stop_(stop),
         consent_(consent), time_(trusted_time), ports_(std::move(ports)) {}
 
+  void attach(InterruptionLead& lead) { lead_ = &lead; }
+  void discard_lead() { if (lead_) lead_->discard(); }
+  void expire_lead() { if (lead_) lead_->expire(); }
+
   // The owner has just started to speak. The durable budget is charged before the
   // first sound leaves. False ends the session, as in the three-step path.
-  bool question_started(uint64_t epoch, uint64_t unix_seconds) {
+  bool question_started(uint64_t epoch, uint64_t unix_seconds, bool going_on = false) {
+    if (!going_on || !interrupted_) discard_lead();
+    prefix_ms_ = 0;
     interrupted_ = false;
     sent_ = 0;
     looked_ = charged_ = asked_ = noise_ = renewed_ = false;
     open_from_ = ports_.now_ms();
-    if (link_lost()) return true; // answer() fails this one question.
+    if (link_lost()) { discard_lead(); return true; } // answer() fails this one question.
     if (!allowed() || !ledger_.reserve(unix_seconds, time_.load(), consent_.load(), epoch) ||
         !ledger_.authorize_step(PaidStage::transcribe, consent_.load(), time_.load()) ||
         !ledger_.authorize_step(PaidStage::respond, consent_.load(), time_.load()) ||
-        !ledger_.authorize_step(PaidStage::synthesize, consent_.load(), time_.load())) return false;
+        !ledger_.authorize_step(PaidStage::synthesize, consent_.load(), time_.load())) {
+      discard_lead();
+      return false;
+    }
     charged_ = true;
-    talk_.begin_question();
+    // Only after fresh speech on the guarded post-standby microphone.
+    // Feed the prefix directly to the normal resampler, never the retry copy.
+    bool begun = false;
+    if (lead_ && going_on && allowed() && !link_lost()) {
+      prefix_ms_ = lead_->consume(epoch, [&](size_t ms) {
+        begun = true;
+        talk_.begin_question(ms);
+      }, [&](std::span<const int16_t> part) {
+        if (!allowed() || link_lost() || !time_.load()) return false;
+        talk_.hear(part);
+        return talk_.turn() == Turn::hearing;
+      });
+    }
+    if (begun && !prefix_ms_) {
+      // A lost socket can race the handoff. Retire this charged question
+      // through the normal unsent path without retrying its tail.
+      cancel();
+      return allowed() && time_.load();
+    }
+    if (!begun) { discard_lead(); talk_.begin_question(); }
     return true;
   }
   // Ask already in a short pause. The words then say whether the owner is done,
@@ -151,7 +180,7 @@ class LiveVoice final {
     result_.emplace();
     auto& stats = *result_;
     stats.rate = talk_.prefers_small() ? 8 : 16;
-    stats.question = static_cast<uint16_t>(recorded.size() / 24U);
+    stats.question = static_cast<uint16_t>(recorded.size() / 24U + prefix_ms_);
     if (!charged_ || link_lost()) {
       if (link_lost()) stats.end = LiveEnd::link_lost;
       session_.question_unsent(now_ms, epoch);
@@ -217,7 +246,7 @@ class LiveVoice final {
         talk_.close();
         return closed;
       }
-      if (!repeated && !link_lost() && ports_.connect && !talk_.alive() && (silent || turn == Turn::failed)) {
+      if (!prefix_ms_ && !repeated && !link_lost() && ports_.connect && !talk_.alive() && (silent || turn == Turn::failed)) {
         // The same question on a new connection. It was charged once and stays so.
         repeated = true;
         stats.retry = silent ? 1 : 2;
@@ -256,6 +285,7 @@ class LiveVoice final {
     }
     show_feeling();
     Source source(*this);
+    if (lead_ && allowed() && !link_lost()) lead_->begin();
     const auto played = speaker_.play_source24k(source, now_ms);
     stats.gaps = static_cast<uint16_t>(source.gap_ms);
     stats.played = static_cast<uint16_t>(source.length / 24 - source.gap_ms);
@@ -265,6 +295,8 @@ class LiveVoice final {
     const bool complete = played.complete && played.finished_ms >= now_ms;
     if (!session_.played(complete ? played.finished_ms : now_ms, epoch, complete)) return give_up();
     interrupted_ = complete && source.interrupted;
+    if (lead_ && interrupted_ && allowed() && !link_lost()) lead_->seal(epoch + 1);
+    else discard_lead();
     stats.end = source.interrupted ? LiveEnd::interrupted : source.cut ? LiveEnd::truncated : LiveEnd::finished;
     if (source.cut && !source.interrupted) {
       ledger_.cancel_permit();
@@ -278,6 +310,7 @@ class LiveVoice final {
   // question of the free limits. False when nothing was said; nothing is broken then.
   static constexpr uint64_t kFirstWaitMs = 6000;
   bool speak_first(uint64_t now_ms, uint64_t unix_seconds) {
+    discard_lead();
     interrupted_ = false;
     if (!allowed() || link_lost() || !ports_.connect ||
         !ledger_.charge_live(unix_seconds, time_.load(), consent_.load())) return false;
@@ -308,6 +341,8 @@ class LiveVoice final {
 
   // A cancelled or failed question must not be continued by the service.
   void cancel() {
+    discard_lead();
+    prefix_ms_ = 0;
     interrupted_ = false;
     charged_ = asked_ = false;
     talk_.close();
@@ -412,6 +447,7 @@ class LiveVoice final {
   // While the owner still speaks, so that nobody notices. Everything said so far is
   // sent again. The question was charged once and stays so.
   void renew_dead_connection() {
+    if (prefix_ms_) return; // Never retransmit the prefix or ask with just its tail.
     const auto now = ports_.now_ms();
     if (talk_.phase() != LiveTalk::Phase::open) open_from_ = now;
     if (renewed_ || now - open_from_ < kDeadMs || talk_.messages() || talk_.turn() != Turn::hearing ||
@@ -467,6 +503,8 @@ class LiveVoice final {
   const std::atomic_bool& time_;
   Ports ports_;
   std::size_t sent_ = 0;
+  InterruptionLead* lead_ = nullptr;
+  size_t prefix_ms_ = 0;
   std::optional<LiveResult> result_;
   bool looked_ = false;
   bool interrupted_ = false;

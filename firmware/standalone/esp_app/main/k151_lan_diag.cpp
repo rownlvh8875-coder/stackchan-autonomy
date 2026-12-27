@@ -84,6 +84,13 @@ size_t describe(std::span<char> text) {
       unsigned(LookTrace::bright.load()), unsigned(LookTrace::spread.load()),
       unsigned(LookTrace::bytes.load()));
   if (n <= 0 || size_t(n) >= text.size()) return 0;
+  if (OverTrace::lead_ready.load()) {
+    const int added = std::snprintf(text.data() + n, text.size() - n, " %u %u",
+        unsigned(OverTrace::lead_count.load()), unsigned(OverTrace::lead_ms.load()));
+    if (added <= 0 || size_t(added) >= text.size() - n) return 0;
+    text[1] = '2';
+    n += added;
+  }
   size_t len = log.format(text.subspan(n));
   return len ? size_t(n) + len : 0;
 }

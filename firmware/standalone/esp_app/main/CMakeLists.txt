@@ -41,6 +41,11 @@ if(k151_review)
                        "${CMAKE_CURRENT_BINARY_DIR}/k151_private_policy.inc" COPYONLY)
         target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_PRIVATE_POLICY=1)
+        # Only the owner's explicitly opted-in conversation build.
+        if(K151_DIRECT_LEAD_MS STREQUAL "1200" AND NOT k151_setup_probe AND
+           "$ENV{K151_DIRECT_LEAD_MS}" STREQUAL "1200")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE STACKCHAN_K151_DIRECT_LEAD=1)
+        endif()
     endif()
     if(K151_LAN_KEYFILE AND K151_CONVERSATION_PRIVATE_POLICY AND NOT k151_setup_probe)
         file(SIZE "${K151_LAN_KEYFILE}" k151_lan_bytes)

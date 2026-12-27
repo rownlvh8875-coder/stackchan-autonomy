@@ -212,9 +212,9 @@ struct Robot {
     unix_now += 61;
     return *epoch;
   }
-  bool ask(std::size_t seconds = 2) {
+  bool ask(std::size_t seconds = 2, bool going_on = false) {
     const auto epoch = start();
-    if (!voice.question_started(epoch, unix_now)) return false;
+    if (!voice.question_started(epoch, unix_now, going_on)) return false;
     std::vector<int16_t> speech(seconds * 24000, 500);
     for (std::size_t at = 480; at <= speech.size(); at += 480) voice.hear(std::span(speech).first(at));
     return voice.answer(epoch, now(), speech, [] { return true; });
@@ -657,7 +657,98 @@ void only_noise() {
   assert(!fan.voice.hears_only_noise(4 * 24000) && fan.voice.hears_only_noise(5 * 24000));
 }
 
+void one_use_lead() {
+  static uint64_t now = 1000;
+  static std::array<int16_t, InterruptionLead::kSamples> ram;
+  const auto empty = [] { return std::ranges::all_of(ram, [](int16_t v) { return !v; }); };
+  InterruptionLead lead;
+  assert(lead.prepare([](size_t n) noexcept -> QuestionCapture::Buffer {
+    assert(n == ram.size());
+    return {ram.data(), [](int16_t*) {}};
+  }, [] { return now; }));
+  const auto push = [&](int value, bool voiced = true) {
+    now += 10;
+    lead.append(voiced, [&](size_t, float& overlap) { overlap = 1; return float(value); });
+  };
+  const auto refuse = [&](uint64_t epoch) {
+    assert(!lead.consume(epoch, [](size_t) { assert(false); }, [](auto) { assert(false); return false; }));
+    assert(empty());
+  };
+  push(1); // Unarmed, including remote trials.
+  assert(empty());
+  lead.begin();
+  push(1);
+  refuse(12); // Not sealed by guarded playback.
+  lead.begin();
+  push(1);
+  lead.seal(12);
+  refuse(13); // Cannot jump a question.
+  lead.begin();
+  push(1);
+  lead.seal(12);
+  now += 1200;
+  lead.expire();
+  assert(empty());
+  lead.begin();
+  push(1);
+  lead.discontinuity();
+  assert(empty());
+  push(1, false);
+  lead.seal(12);
+  refuse(12);
+  lead.begin();
+  for (int b = 1; b <= 150; ++b) push(b);
+  lead.seal(12);
+  now += 180;
+  int expected = 51;
+  assert(lead.consume(12, [](size_t ms) { assert(ms == 1000); }, [&](auto samples) {
+    assert(samples.size() == 240 && samples.back() == 4 * expected++);
+    return true;
+  }) == 1000);
+  assert(expected == 151 && empty());
+  refuse(12);
+
+  // An actual playback cut in the scripted conversation. No prefix
+  // packets during playback, and exactly two additional 100 ms packets
+  // before fresh speech in the next question.
+  const auto before = OverTrace::lead_count.load();
+  Robot r;
+  r.voice.attach(lead);
+  answer_with(r, {"heard:이야기|said:옛날에|pcm:48000"});
+  r.speaker.on_block = [&](size_t sound) {
+    assert(lead.active());
+    if (sound > 19200) push(750);
+    r.talked_over = sound >= 24000;
+  };
+  assert(r.ask() && r.voice.interrupted() && !empty());
+  assert(r.link.count("audio/pcm;rate=16000") == 20 && OverTrace::lead_count.load() == before);
+  r.talked_over = false;
+  r.speaker.on_block = nullptr;
+  r.session.go_on();
+  answer_with(r, {"heard:일본의 수도는|said:도쿄|pcm:12000|done"});
+  assert(r.ask(2, true) && empty());
+  assert(r.link.count("audio/pcm;rate=16000") == 42);
+  std::array<int16_t, 1600> prefix{};
+  prefix.fill(3000);
+  std::string marker;
+  livewire::audio_message(marker, prefix);
+  assert(r.link.count(marker) == 1 && OverTrace::lead_count.load() == before + 1);
+  assert(OverTrace::lead_ms.load() == 200 && r.ledger.live_questions() == 2);
+  assert(r.ask() && r.link.count(marker) == 1);
+  Robot failure;
+  failure.voice.attach(lead);
+  answer_with(failure, {"heard:질문|said:답|pcm:24000|done"});
+  failure.speaker.on_block = [&](size_t sound) {
+    push(22);
+    failure.talked_over = sound >= 12000;
+  };
+  failure.speaker.finish_ok = false;
+  assert(!failure.ask() && empty() && !lead.active());
+  assert(OverTrace::lead_count.load() == before + 1);
+}
+
 void interrupted() {
+  one_use_lead();
   Robot r;
   answer_with(r, {"heard:옛날이야기 해 줘|said:옛날 옛적에 산골 마을에 나무꾼이 살았어요.|pcm:96000"}); // More would follow.
   r.speaker.on_block = [&](std::size_t sound) { r.talked_over = sound >= 48000; };

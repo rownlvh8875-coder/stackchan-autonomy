@@ -5,6 +5,7 @@ Nothing here writes to the robot. The owner's policy is not in this repository:
 """
 
 import hashlib
+import os
 import sys
 
 import phase1 as p1
@@ -36,6 +37,8 @@ def private_build():
     env, python, out, csv = p1.build(
         "private",
         f"-DK151_CONVERSATION_PRIVATE_POLICY={policy.as_posix()}",
+        "-DK151_DIRECT_LEAD_MS="
+        + ("1200" if os.environ.get("K151_DIRECT_LEAD_MS") == "1200" else "0"),
         f"-DK151_LAN_KEYFILE={pair.as_posix() if pair.is_file() else ''}",
         f"-DK151_VOICE_KEYFILE={voice.as_posix() if voice.is_file() else ''}",
         f"-DK151_UPDATE_KEYFILE={update.as_posix() if update.is_file() else ''}",
