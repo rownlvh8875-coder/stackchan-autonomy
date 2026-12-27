@@ -135,6 +135,29 @@ int main() {
   }
   std::cout << soft << " of 10 quiet voices noticed by 1.2 s\n";
   assert(soft >= 6);
+  // A missing follow-up may be a network failure. One inconclusive stop
+  // must not disable detection of a nearby voice between syllables.
+  unsigned recovered = 0, prompt = 0;
+  for (unsigned seed = 1; seed <= 24; ++seed) {
+    TalkOver ear;
+    ear.expect(500);
+    assert(run(ear, {}, seed + 20) == -1);
+    ear.doubt();
+    assert(ear.enough() == TalkOver::Settings{}.enough + 8);
+    const int ms = run(ear, {.user = 0.25F}, seed);
+    assert(ms != -2);
+    recovered += ms >= 0;
+    prompt += ms >= 0 && ms <= 1200;
+  }
+  std::cout << recovered << " of 24 quiet voices after one doubt, " << prompt << " by 1.2 s\n";
+  assert(recovered >= 21 && prompt >= 14);
+  for (unsigned seed = 31; seed <= 40; ++seed) {
+    TalkOver ear;
+    ear.expect(500);
+    ear.doubt();
+    assert(run(ear, {.noise = 100}, seed) == -1);
+    assert(run(ear, {.noise = 100, .louder = 1.2F}, seed + 10) == -1);
+  }
   // Someone much farther away than the one who asked does not count.
   TalkOver near;
   assert(run(near, {}, 21) == -1);

@@ -81,7 +81,7 @@ class TalkOver final {
   // The loudspeaker plays louder or softer from now on.
   void forget() { learned_ = 0; }
   // Nobody said anything after an interruption: be harder to interrupt. Or somebody did.
-  void doubt() { enough_ = std::min(enough_ + 8, settings_.enough + 24); }
+  void doubt() { enough_ = std::min(enough_ + kDoubtStep, settings_.enough + 3 * kDoubtStep); }
   void trust() { enough_ = settings_.enough; }
 
   // How loud the person who asked was, at this microphone gain. Others who talk
@@ -135,14 +135,15 @@ class TalkOver final {
       lowest_.fill(kLoudest);
     }
     const bool voice = standing_out >= settings_.bands && loudest_ >= nearest_ * nearest_;
-    // Only speed up a sustained, broad, nearby voice after the echo has
-    // settled. Never carry evidence across a servo movement or a false stop.
-    const bool strong = since_ >= kEarlyBlocks && enough_ == settings_.enough &&
+    // The first unanswered follow-up already raises the threshold. Keep the
+    // near-voice cues until a second miss: a lost reply alone is not proof of echo.
+    const bool settled = since_ >= kEarlyBlocks && enough_ <= settings_.enough + kDoubtStep;
+    const bool strong = settled &&
                         standing_out >= settings_.bands + 2 && now >= 2.25F * nearest_ * nearest_;
     // A quieter talker may only clear the echo in short gaps between syllables.
     // Count that evidence faster only while the speaker is low relative to the
     // expected voice. Require energy in this block, not just a recent peak.
-    const bool in_gap = since_ >= kEarlyBlocks && enough_ == settings_.enough &&
+    const bool in_gap = settled &&
                         far_power_ < 36.0F * nearest_ * nearest_ && now >= nearest_ * nearest_;
     const int gain = in_gap ? 6 : strong ? 3 : standing_out > settings_.bands ? 2 : 1;
     if (motors_) evidence_ = 0;
@@ -178,7 +179,7 @@ class TalkOver final {
   static constexpr float kStartLeft = 0.01F, kLoudest = 1e12F;
   static constexpr float kSounding = 2000.0F; // Mean power of a band, in units of samples squared.
   static constexpr unsigned kNoiseBlocks = 100, kFirstBlocks = 40, kEarlyBlocks = 100;
-  static constexpr int kEarlyCaution = 15;
+  static constexpr int kEarlyCaution = 15, kDoubtStep = 8;
   static constexpr float kNearly = 0.55F, kQuietest = 60.0F, kLoudVoice = 1500.0F;
   // Power ratios, a little below what the robot usually reaches: the rest of the echo to
   // expect at the start of an answer, and the least to rely on at any time.
