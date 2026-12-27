@@ -69,13 +69,32 @@ int main() {
   data[0]='Q';
   assert(request.parse(data,1000) && !request.synthesizing && !request.length(size));
   data[0]='B';
-  for (unsigned n : {0u,1u,9u,0xffffffffu}) {
+  for (unsigned n : {0u,1u,21u,0xffffffffu}) {
     put(data.data()+5,n);
     assert(!request.parse(data,1000));
   }
   put(data.data()+5,8);
   assert(request.parse(data,1000) && request.turns==8 && request.synthesizing);
   assert(request.length(size));
+  put(data.data()+5,20);
+  assert(request.parse(data,1000) && request.turns==20 && request.synthesizing);
+  assert(series_spacing_ms(8)==0 && series_spacing_ms(20)*15>60000);
+  assert(series_deadline_ms(8)==120000 && series_deadline_ms(20)==240000);
+  uint64_t now = 0;
+  bool available = true, permitted = true;
+  auto wait = [&](uint64_t earliest) {
+    return wait_ready(earliest, [&]{return now;}, [&]{now+=10;}, [&]{return permitted;},
+                      [&]{return available;}, [&]{return now>=40;});
+  };
+  assert(wait(0) && now==40);
+  assert(wait(4200) && now==4200);
+  available=false;
+  assert(!wait(5000) && now==4200);
+  available=true;
+  permitted=false;
+  assert(!wait(0));
+  permitted=true;
+  assert(!wait(24000) && now==4200+ready_timeout_ms);
   data[0]='Z';
   assert(!request.parse(data,1000));
   assert(!request.parse(std::span(data).first<7>(),1000));

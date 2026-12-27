@@ -128,7 +128,8 @@ bool import_key(const uint8_t* bytes, psa_key_usage_t use, psa_key_id_t& out) {
   return result == PSA_SUCCESS;
 }
 
-Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool()>& allowed) {
+Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool()>& allowed,
+               uint64_t& next_at) {
   const auto budget = [&] { return ledger.standby_wait_seconds(std::time(nullptr)) == 0U; };
   peer.until = ms()+10000;
   peer.buf->plain[0]='R';
@@ -174,6 +175,7 @@ Error one_turn(LiveTalk* link, PersistentGuard& ledger, const std::function<bool
   if (!link || !link->usable()) return Error::offline;
   if (!budget() || !allowed()) return Error::limit;
   if (!ledger.charge_live(std::time(nullptr), allowed(), allowed())) return Error::limit;
+  next_at = ms() + series_spacing_ms(peer.req.turns);
   peer.used = ledger.live_questions();
   if (!allowed()) return Error::offline;
   peer.until = start+44000;
@@ -204,14 +206,18 @@ Error exchange(K151LiveConversation& live, PersistentGuard& ledger, const std::f
     session.talk->open(std::move(setup));
   }
   const auto began = ms();
+  uint64_t next_at = 0;
   for (size_t i=0; i<peer.req.turns; ++i) {
-    if (!allowed() || ms()-began >= 120000) return Error::offline;
-    if (i) {
-      if (!session.talk || !session.talk->usable()) return Error::offline;
+    if (session.talk) {
+      if (!wait_ready(next_at, ms, []{vTaskDelay(pdMS_TO_TICKS(10));}, allowed,
+                      [&]{return session.talk->usable();},
+                      [&]{return session.talk->phase()==LiveTalk::Phase::open;}))
+        return Error::offline;
       if (!budget()) return Error::limit;
-      peer.req.samples = 0;
     }
-    const auto result = one_turn(session.talk,ledger,allowed);
+    if (!allowed() || ms()-began >= series_deadline_ms(peer.req.turns)) return Error::offline;
+    if (i) peer.req.samples = 0;
+    const auto result = one_turn(session.talk,ledger,allowed,next_at);
     if (result != Error::ok) return result;
   }
   return Error::ok;
@@ -266,20 +272,24 @@ void stop() {
   if (peer.buf) { heap_caps_free(peer.buf); peer.buf=nullptr; }
 }
 
-void accept_one(unsigned station, unsigned mask, bool listening) {
-  if (listener<0 || handoff.load()) return;
+// Wait on the UDP and TCP sockets together. A voice connection following
+// discovery no longer has to wait for an unrelated recvfrom timeout.
+bool diagnostic_ready(int udp, unsigned station, unsigned mask, bool listening) {
+  if (listener<0 || handoff.load()) return true;
   fd_set fds;
   FD_ZERO(&fds);
+  FD_SET(udp,&fds);
   FD_SET(listener,&fds);
-  int high=listener;
+  int high=std::max(listener,udp);
 #ifdef STACKCHAN_K151_LAN_UPDATE
   if (install_listener>=0) {
     FD_SET(install_listener,&fds);
     high=std::max(high,install_listener);
   }
 #endif
-  timeval poll{};
-  if (select(high+1,&fds,nullptr,nullptr,&poll) <= 0) return;
+  timeval poll{0,200000};
+  if (select(high+1,&fds,nullptr,nullptr,&poll) <= 0) return false;
+  const bool diagnostic = FD_ISSET(udp,&fds);
   int server=listener;
   active=&peer;
 #ifdef STACKCHAN_K151_LAN_UPDATE
@@ -288,11 +298,12 @@ void accept_one(unsigned station, unsigned mask, bool listening) {
     active=&installer;
   }
 #endif
+  if (!FD_ISSET(server,&fds)) return diagnostic;
   auto& incoming=*active;
   sockaddr_in from{};
   socklen_t len=sizeof(from);
   incoming.fd=accept(server,reinterpret_cast<sockaddr*>(&from),&len);
-  if (incoming.fd < 0) return;
+  if (incoming.fd < 0) return diagnostic;
   const timeval timeout{2,0};
   incoming.until=ms()+3000;
   if (from.sin_family==AF_INET && neighbor(ntohl(from.sin_addr.s_addr),station,mask) &&
@@ -307,10 +318,11 @@ void accept_one(unsigned station, unsigned mask, bool listening) {
     if (active==&installer)
       ok=update::authenticate(proposal,header,installer.aad.data()+4);
 #endif
-    if (ok && listening) { handoff.store(true); return; }
+    if (ok && listening) { handoff.store(true); return diagnostic; }
     if (ok) incoming.error(Error::busy);
   }
   incoming.close_client();
+  return diagnostic;
 }
 
 bool pending() { return handoff.load(); }

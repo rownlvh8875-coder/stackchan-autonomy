@@ -9,7 +9,7 @@ import struct
 import subprocess
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -174,6 +174,7 @@ class Result:
     used: int
     reconnected: bool = False
     arrival_ms: int = 0
+    total_first_ms: int = 0
 
 
 @dataclass
@@ -181,10 +182,12 @@ class Spoken:
     text: str
     on_audio: Callable[[bytes], None] | None = None
     pcm: bytes = b""
+    pending: Future | None = None
+    started: float | None = None
 
     def materialize(self):
         if not self.pcm:
-            self.pcm = synthesize(self.text)
+            self.pcm = self.pending.result() if self.pending is not None else synthesize(self.text)
         return self.pcm
 
 
@@ -202,10 +205,11 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
         if channel is None:
             mode = b"S" if spoken else b"E" if echo else b"Q"
             ch.send(struct.pack("!cII", mode, int(time.time()), 0 if spoken else len(pcm) // 2))
-        if ch.receive(time.monotonic() + 5) != b"R":
+        if ch.receive(time.monotonic() + 10) != b"R":
             raise ValueError("인증된 준비 응답이 없습니다.")
         if spoken:
-            # The robot now opens its isolated session concurrently with SAPI.
+            # Synthesis can finish while the robot waits for setupComplete.
+            # Never transmit the length or any PCM before authenticated readiness.
             pcm = spoken.materialize()
             ch.send(struct.pack("!I", len(pcm) // 2))
         # Avoid bursting an entire utterance into the ESP32 TCP receive window.
@@ -220,6 +224,7 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
     ch.send(pcm[last:])
     sent = time.monotonic()
     arrival = None
+    total_first = 0
     deadline = sent + 48
     audio = bytearray()
     while True:
@@ -229,7 +234,10 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
             if len(audio) > MAX_ANSWER * 2:
                 raise ValueError("답변이 너무 깁니다.")
             if arrival is None:
-                arrival = round((time.monotonic() - sent) * 1000)
+                received = time.monotonic()
+                arrival = round((received - sent) * 1000)
+                if spoken and spoken.started is not None:
+                    total_first = round((received - spoken.started) * 1000)
             if spoken and spoken.on_audio:
                 spoken.on_audio(frame[1:])
             continue
@@ -244,19 +252,23 @@ def exchange(sock, pair, pcm, echo, *, spacing=0.0, channel=None):
             raise ValueError("답변 음성을 확인할 수 없습니다.")
         heard = frame[17 : 17 + a].decode("utf-8")
         said = frame[17 + a :].decode("utf-8")
-        return Result(heard, said, bytes(audio), ms, used, arrival_ms=arrival or 0)
+        return Result(
+            heard, said, bytes(audio), ms, used, arrival_ms=arrival or 0, total_first_ms=total_first
+        )
 
 
 def ask_text(text, on_audio=None):
     validate(text)
-    return ask(Spoken(text, on_audio))
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return ask(Spoken(text, on_audio, pending=pool.submit(synthesize, text), started=started))
 
 
 def ask(pcm, echo=False):
     pair = keys()
     lan = diag.wifi()
     try:
-        return attempt(pcm, echo, pair, lan, spacing=0.012)
+        return attempt(pcm, echo, pair, lan, spacing=0.006 if isinstance(pcm, Spoken) else 0.012)
     except NotSubmitted:
         time.sleep(0.8)
         result = attempt(pcm, echo, pair, lan, spacing=0.028)
@@ -271,28 +283,34 @@ def attempt(pcm, echo, pair, lan, *, spacing):
 
 def ask_series(texts):
     """One bounded test series. Prepare only the next known prompt, locally."""
-    if isinstance(texts, str) or not 2 <= len(texts) <= 8:
-        raise ValueError("연속 시험은 2~8문항만 가능합니다.")
+    if isinstance(texts, str) or not 2 <= len(texts) <= 20:
+        raise ValueError("연속 시험은 2~20문항만 가능합니다.")
     texts = tuple(texts)
     for text in texts:
         validate(text)
+    started = time.monotonic()
     pair = keys()
-    with ThreadPoolExecutor(max_workers=1) as pool, connect(diag.wifi()) as sock:
-        channel = Channel(sock, pair)
-        channel.send(struct.pack("!cII", b"B", int(time.time()), len(texts)))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(synthesize, texts[0])
+        with connect(diag.wifi()) as sock:
+            yield from _series(sock, pair, texts, pool, pending, started)
+
+
+def _series(sock, pair, texts, pool, pending, started):
+    channel = Channel(sock, pair)
+    channel.send(struct.pack("!cII", b"B", int(time.time()), len(texts)))
+
+    def prepare_next(_):
+        nonlocal pending
+        if pending is None and following is not None:
+            pending = pool.submit(synthesize, following)
+
+    for i, text in enumerate(texts):
+        spoken = Spoken(text, prepare_next, pending=pending, started=started)
         pending = None
-
-        def prepare_next(_):
-            nonlocal pending
-            if pending is None and following is not None:
-                pending = pool.submit(synthesize, following)
-
-        for i, text in enumerate(texts):
-            pcm = pending.result() if pending is not None else b""
-            pending = None
-            following = texts[i + 1] if i + 1 < len(texts) else None
-            spoken = Spoken(text, prepare_next, pcm)
-            yield exchange(sock, pair, spoken, False, spacing=0.012, channel=channel)
+        following = texts[i + 1] if i + 1 < len(texts) else None
+        yield exchange(sock, pair, spoken, False, spacing=0.006, channel=channel)
+        started = time.monotonic()
 
 
 @contextmanager
@@ -325,6 +343,8 @@ def connect(lan, *, update=False):
         sock.settimeout(4)
         try:
             sock.connect((diag.peer(lan, host), 45153 if update else PORT))
+            if not update:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError as exc:
             raise NotSubmitted("로봇에 음성 연결을 열지 못했습니다.") from exc
         yield sock
@@ -377,6 +397,7 @@ def main():
             f"답변 음성 {len(result.pcm) / (RATE * 2):.2f}초  첫 음성까지 {result.first_ms}ms  최근 사용량 {result.used}/1000"
         )
         print(f"질문 전송 완료부터 노트북에 첫 음성이 도착할 때까지 {result.arrival_ms}ms")
+        print(f"연결 준비와 음성 합성을 포함한 첫 음성 수신까지 {result.total_first_ms}ms")
     except (InvalidTag, UnicodeError):
         parser.exit(2, "응답 인증 또는 형식 검사가 실패했습니다.\n")
     except (OSError, subprocess.SubprocessError, EOFError):

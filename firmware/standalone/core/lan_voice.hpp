@@ -3,11 +3,34 @@
 #pragma once
 #include "lan_diag.hpp"
 #include "live_talk.hpp"
+#include "live_usage.hpp"
 
 namespace stackchan::standalone::lan::voice {
 inline constexpr uint16_t tcp_port = 45152;
 inline constexpr size_t max_frame = 4096, max_question = 24000 * 8, max_answer = 24000 * 19;
 enum class Error : uint8_t { ok, busy, limit, input, offline, short_answer, resources };
+inline constexpr size_t max_turns = 20;
+inline constexpr uint64_t ready_timeout_ms = 8000;
+inline constexpr uint64_t series_spacing_ms(size_t turns) {
+  // Leave headroom for the second-resolution rolling ledger. The ledger
+  // always authorizes each charge separately, including other recent uses.
+  return turns > LiveUsage::kPerMinute ? 60000 / LiveUsage::kPerMinute + 200 : 0;
+}
+inline constexpr uint64_t series_deadline_ms(size_t turns) {
+  return turns <= 8 ? 120000 : 240000;
+}
+
+// Only accept a question on a usable session with acknowledged setup.
+// No unanswered wake-up prompts or audio are used to prime the service.
+template<class Clock, class Pause, class Allowed, class Usable, class Open>
+bool wait_ready(uint64_t earliest, Clock now, Pause pause, Allowed allowed, Usable usable, Open open) {
+  const uint64_t deadline = now() + ready_timeout_ms;
+  while (now() < deadline && allowed() && usable()) {
+    if (now() >= earliest && open()) return true;
+    pause();
+  }
+  return false;
+}
 
 inline void put(uint8_t* dst, uint32_t value) {
   for (int i = 3; i >= 0; --i, value >>= 8) dst[i] = uint8_t(value);
@@ -25,7 +48,7 @@ struct Request {
     // B is an explicit series on this one authenticated channel. Each turn
     // still needs its own length, complete PCM, readiness and durable charge.
     turns = data[0] == 'B' ? get32(data.data()+5) : 1;
-    if (data[0] == 'B' && (turns < 2 || turns > 8)) return false;
+    if (data[0] == 'B' && (turns < 2 || turns > max_turns)) return false;
     synthesizing = data[0] == 'S' || data[0] == 'B';
     samples = data[0] == 'B' ? 0 : get32(data.data()+5);
     return synthesizing ? samples == 0 : valid_length(samples);

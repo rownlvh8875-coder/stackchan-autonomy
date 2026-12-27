@@ -62,6 +62,23 @@ def test_pair_does_not_replace_existing_material(client):
         client.prepare()
 
 
+def test_wifi_filters_and_fallback(client, monkeypatch):
+    monkeypatch.setattr(client, "os", type("Windows", (), {"name": "nt"}))
+    monkeypatch.setattr(client, "_windows_wifi", lambda: ["192.168.1.5/24"])
+    assert client.wifi() == client.interface("192.168.1.5/24")
+    for rows in [[], ["192.168.1.5/24", "192.168.1.6/24"], ["8.8.8.8/24"]]:
+        monkeypatch.setattr(client, "_windows_wifi", lambda values=rows: values)
+        with pytest.raises(ValueError):
+            client.wifi()
+
+    def unavailable():
+        raise OSError
+
+    monkeypatch.setattr(client, "_windows_wifi", unavailable)
+    monkeypatch.setattr(client, "_powershell_wifi", lambda: ["192.168.1.7/24"])
+    assert client.wifi() == client.interface("192.168.1.7/24")
+
+
 def test_private_wifi_only(client):
     lan = client.interface("192.168.1.5/24")
     assert client.peer(lan, "192.168.1.2") == "192.168.1.2"

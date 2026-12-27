@@ -45,7 +45,8 @@ def client(monkeypatch):
 
 
 class Device:
-    def __init__(self, client, mode):
+    def __init__(self, client, mode, turns=2):
+        self.turns = turns
         self.pair = tuple(client.AESGCM(secrets.token_bytes(32)) for _ in range(2))
         self.challenge = secrets.token_bytes(16)
         self.data = self.challenge
@@ -79,7 +80,7 @@ class Device:
             kind, _, self.count = struct.unpack("!cII", plain)
             if self.mode in ("S", "B"):
                 assert kind == self.mode.encode()
-                assert self.count == (0 if self.mode == "S" else 2)
+                assert self.count == (0 if self.mode == "S" else self.turns)
                 self.left = self.count or 1
                 self.count = 0
             else:
@@ -215,8 +216,11 @@ def test_bounded_series(client, monkeypatch):
     monkeypatch.setattr(client, "synthesize", local_tts)
     assert [r.pcm for r in client.ask_series(["ab", "cd"])] == [b"ab" * 7200, b"cd" * 7200]
     assert dev.left == 0 and not dev.data
-    assert calls == [("ab", True), ("cd", False)]
-    for bad in [[], ["one"], ["x"] * 9]:
+    assert calls == [("ab", False), ("cd", False)]
+    dev = Device(client, "B", 20)
+    assert len(list(client.ask_series(["ab"] * 20))) == 20
+    assert dev.left == 0 and not dev.data
+    for bad in [[], ["one"], ["x"] * 21]:
         with pytest.raises(ValueError):
             list(client.ask_series(bad))
 

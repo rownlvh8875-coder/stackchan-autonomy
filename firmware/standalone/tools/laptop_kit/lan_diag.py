@@ -99,7 +99,82 @@ def interface(text):
     return lan
 
 
-def wifi():
+def _windows_wifi():
+    """Same filter as NetworkInterface, without launching PowerShell per turn."""
+    import ctypes as c
+
+    # iptypes.h: IP_ADAPTER_ADDRESSES_LH through OperStatus, and
+    # IP_ADAPTER_UNICAST_ADDRESS_LH through OnLinkPrefixLength.
+    u32, ptr = c.c_uint32, c.c_void_p
+
+    class Adapter(c.Structure):
+        _fields_ = [
+            ("length", u32),
+            ("index", u32),
+            ("next", ptr),
+            ("name", ptr),
+            ("unicast", ptr),
+            ("unused", ptr * 6),
+            ("reserved", u32 * 5),
+            ("kind", u32),
+            ("status", u32),
+        ]
+
+    class Address(c.Structure):
+        _fields_ = [
+            ("sockaddr", ptr),
+            ("size", c.c_int),
+        ]
+
+    class Unicast(c.Structure):
+        _fields_ = [
+            ("length", u32),
+            ("flags", u32),
+            ("next", ptr),
+            ("address", Address),
+            ("origin", u32 * 2),
+            ("dad", u32),
+            ("lifetime", u32 * 3),
+            ("prefix", c.c_uint8),
+        ]
+
+    query = c.WinDLL("iphlpapi").GetAdaptersAddresses
+    query.argtypes = [u32, u32, ptr, ptr, c.POINTER(u32)]
+    query.restype = u32
+    size = u32(15360)
+    for _ in range(3):
+        buf = c.create_string_buffer(size.value)
+        rc = query(socket.AF_INET, 0x0E, None, buf, c.byref(size))
+        if rc == 0:
+            break
+        if rc != 111 or size.value > 4 * 1024 * 1024:  # ERROR_BUFFER_OVERFLOW
+            raise OSError("adapter query failed")
+    else:
+        raise OSError("adapter list changed")
+    rows = []
+    at = c.addressof(buf)
+    while at:
+        nic = Adapter.from_address(at)
+        if nic.length < c.sizeof(Adapter):
+            raise OSError("unsupported adapter record")
+        at = nic.next
+        if nic.kind != 71 or nic.status != 1:  # IEEE 802.11, Up
+            continue
+        item = nic.unicast
+        while item:
+            u = Unicast.from_address(item)
+            if u.length < c.sizeof(Unicast):
+                raise OSError("unsupported address record")
+            item = u.next
+            if u.dad != 4 or not u.address.sockaddr or u.address.size < 16:  # Preferred
+                continue
+            raw = c.string_at(u.address.sockaddr, 8)
+            if int.from_bytes(raw[:2], "little") == socket.AF_INET:
+                rows.append(f"{socket.inet_ntoa(raw[4:])}/{u.prefix}")
+    return rows
+
+
+def _powershell_wifi():
     command = (
         "[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | "
         "Where-Object { $_.OperationalStatus -eq 'Up' -and "
@@ -109,7 +184,7 @@ def wifi():
         "$_.DuplicateAddressDetectionState -eq 'Preferred' } | ForEach-Object { "
         "$_.Address.IPAddressToString + '/' + $_.IPv4Mask.IPAddressToString } }"
     )
-    rows = (
+    return (
         subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
             capture_output=True,
@@ -119,6 +194,13 @@ def wifi():
         .stdout.decode("ascii")
         .split()
     )
+
+
+def wifi():
+    try:
+        rows = _windows_wifi() if os.name == "nt" else _powershell_wifi()
+    except (OSError, AttributeError):
+        rows = _powershell_wifi()
     if len(rows) != 1:
         raise ValueError("Wi-Fi를 하나만 연결하거나 --interface IPv4/접두사길이를 지정하세요.")
     return interface(rows[0])

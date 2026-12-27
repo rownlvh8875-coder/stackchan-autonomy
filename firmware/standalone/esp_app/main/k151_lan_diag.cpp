@@ -95,8 +95,8 @@ bool service(void*) {
   }
 #ifdef STACKCHAN_K151_LAN_VOICE
   const auto local_info = address();
-  voice::accept_one(ntohl(local_info.ip.addr), ntohl(local_info.netmask.addr),
-                    shown.load() == unsigned(K151VoiceStatus::listening)+1);
+  if (!voice::diagnostic_ready(sock,ntohl(local_info.ip.addr),ntohl(local_info.netmask.addr),
+                               shown.load()==unsigned(K151VoiceStatus::listening)+1)) return false;
 #endif
   sockaddr_in from{};
   socklen_t len = sizeof(from);
