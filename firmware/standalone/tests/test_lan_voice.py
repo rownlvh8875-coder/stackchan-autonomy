@@ -183,6 +183,41 @@ def test_retry_before_charge_only(client, monkeypatch, mode):
         assert len(trials) == (2 if mode == "again" else 1)
 
 
+def test_voice_discovery_just_after_status(client, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    # A status query has just occupied the robot's 250 ms diagnostic
+    # slot. A lost first probe must not add a second to speech startup.
+    peer = tmp_path / "paired"
+    peer.write_text("127.0.0.1", encoding="ascii")
+    monkeypatch.setattr(client.diag, "PEER", peer)
+    monkeypatch.setattr(client.diag, "peer", lambda lan, host: host)
+    monkeypatch.setattr(client.diag, "keys", lambda: None)
+    elapsed = 0.0
+    attempts = []
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def probe(sock, pair, lan, target, timeout):
+        attempts.append((target, elapsed))
+        if elapsed < 0.25:
+            advance(timeout)
+            raise TimeoutError
+        return target, {"state": 7}
+
+    monkeypatch.setattr(client.time, "sleep", advance)
+    monkeypatch.setattr(client.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(client.diag, "read_once", probe)
+    with pytest.raises(ValueError, match="사용 중"):
+        with client.connect(SimpleNamespace(ip="127.0.0.1")):
+            pytest.fail("busy robot was admitted")
+    assert len(attempts) == 2
+    assert 0.25 <= attempts[1][1] < 0.6
+    assert attempts[1][0] == "127.0.0.1"
+
+
 @pytest.mark.parametrize("helper", [True, False])
 def test_speech_engine_input_and_pcm(client, monkeypatch, tmp_path, helper):
     import base64

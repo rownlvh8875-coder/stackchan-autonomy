@@ -340,10 +340,18 @@ def connect(lan, *, update=False):
         udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         udp.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
         for attempt in range(3):
+            # An immediately preceding status query can occupy the
+            # 250 ms diagnostic slot. Retry the known robot once after
+            # that slot, before falling back to network discovery.
+            quick = not update and attempt == 0 and target is not None
+            started = time.monotonic()
             try:
-                host, state = diag.read_once(udp, diag.keys(), lan, target, 1.4)
+                host, state = diag.read_once(udp, diag.keys(), lan, target, 0.32 if quick else 1.4)
                 break
             except (TimeoutError, ConnectionResetError):
+                if quick:
+                    time.sleep(max(0, started + 0.32 - time.monotonic()))
+                    continue
                 target = None
                 if attempt == 2:
                     raise
